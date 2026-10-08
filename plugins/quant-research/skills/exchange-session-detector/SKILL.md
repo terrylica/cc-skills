@@ -174,7 +174,7 @@ The `exchange_calendars` library is ~10MB installed and has no heavy dependencie
 
 Validated implementation: `~/work/exness-data-preprocess/src/exness_data_preprocess/session_detector.py` + `exchanges.py`
 
-Simplified predecessor: `~/work/opendeviationbar/python/opendeviationbar/ouroboros.py` (Tier 1 only)
+Simplified predecessor: `<project>/python/<package>/ouroboros.py` (Tier 1 only)
 
 ## Post-Execution Reflection
 
