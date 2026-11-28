@@ -1,3 +1,16 @@
+# [35.1.0](https://github.com/terrylica/cc-skills/compare/v35.0.0...v35.1.0) (2026-11-28)
+
+
+### Features
+
+* **tlg:** refuse bare GitHub links; linked text in the publishing standard ([bf29523](https://github.com/terrylica/cc-skills/commit/bf295235922f976b75d1f8ff007409b4eeabb26a)), closes [#N](https://github.com/terrylica/cc-skills/issues/N)
+
+A link a person reads shows its title, and the URL lives in the href: "Title, then the reference", as in &lt;a href="a link to a private repository">Lineage in the ledger's shape (#36)&lt;/a>. tlg's send, draft, edit and send-file captions now refuse (exit 2, nothing sent) a text whose visible part, outside &lt;a>, &lt;code> and &lt;pre>, shows a github.com URL (a label equal to the URL counts) or a bare #N, repo#N or owner/repo#N. --show-url sends it anyway; bare links to other hosts only get an Advice line on stderr.
+
+- safe-links.ts: bareLinks(text, { html }) -> BareLink[], bareGithubLinks, bareLinksInMessage({ message, entities }), linkedTextVerdict(bare, { showUrl }), isGithubHost, describeBareLinks, LINKED_TEXT_HINT. Dependency-free, so other senders import the same check.
+- tg-cli.ts: --show-url; plain text is checked after GramJS's parse. GramJS's markdown has no link syntax, so send-file captions gain --html (caption limits count visible text).
+- Skills: a "Linked text" section in send-message with English and Chinese examples and the 2026-11-28 measurement of labelled links; draft-message, send-media and the plugin CLAUDE.md updated.
+
 # [35.0.0](https://github.com/terrylica/cc-skills/compare/v34.31.0...v35.0.0) (2026-11-27)
 
 
