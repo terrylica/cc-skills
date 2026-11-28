@@ -154,7 +154,7 @@ interface Args {
 }
 
 export const USAGE =
-  "usage: gmail-draft.ts --account <tokenbase> --body <file> --from '<Name <addr>>' [--reply-to <msgId>] [--to …] [--cc …] [--subject …] [--replace <draftId>] [--prune-superseded] [--html <file.html>] [--attach <file>]... [--github-repo <owner/repo>] [--github-reader <login>]... [--github-access-ok '<reason>'] [--no-github-access-note] [--google-authuser <email>]";
+  "usage: gmail-draft.ts --account <tokenbase> --body <file> --from '<Name <addr>>' [--reply-to <msgId>] [--to …] [--cc …]... [--subject …] [--replace <draftId>] [--prune-superseded] [--html <file.html>] [--attach <file>]... [--github-repo <owner/repo>] [--github-reader <login>]... [--github-access-ok '<reason>'] [--no-github-access-note] [--google-authuser <email>]";
 
 /** Parse the command line. Throws with USAGE when a required flag is missing (main prints it and exits 1). */
 export function parseArgs(argv: string[] = process.argv): Args {
@@ -185,7 +185,7 @@ export function parseArgs(argv: string[] = process.argv): Args {
   const googleAuthuser = authusers[0];
   if (googleAuthuser !== undefined && !GOOGLE_AUTHUSER_EMAIL.test(googleAuthuser)) throw new Error(`--google-authuser ${JSON.stringify(googleAuthuser)} is not an email address\n${USAGE}`);
   return {
-    account, body, from, replyTo: get("reply-to"), to: get("to"), cc: get("cc"), subject: get("subject"), replace: get("replace"),
+    account, body, from, replyTo: get("reply-to"), to: get("to"), cc: repeated("cc", "an address").join(", ") || undefined, subject: get("subject"), replace: get("replace"),
     pruneSuperseded: argv.includes("--prune-superseded"), html: get("html"), attach,
     githubRepo, githubReaders, githubAccessOk, noGithubAccessNote: argv.includes("--no-github-access-note"), googleAuthuser,
   };
@@ -901,6 +901,55 @@ export function encodeHeaderValueAsRfc2047EncodedWordIfNonAscii(headerValue: str
 }
 
 /**
+ * RFC 5322 §3.2.3 `specials`: "Special characters that do not appear in atext". A display name that
+ * contains one is valid only as a quoted-string (`display-name = phrase`, `phrase = 1*word / obs-phrase`,
+ * `word = atom / quoted-string`); unquoted, it parses only as the obsolete `obs-phrase`, which §4 says
+ * "MUST NOT be generated".
+ */
+const RFC5322_SPECIALS = /[()<>[\]:;@\\,."]/;
+
+/** Split an address list on the commas that separate mailboxes, not those inside quotes or `<…>`. */
+export function splitAddressList(value: string): string[] {
+  const out: string[] = [];
+  let current = "", inQuote = false, inAngle = false;
+  for (let i = 0; i < value.length; i++) {
+    const c = value[i];
+    if (inQuote && c === "\\" && i + 1 < value.length) { current += c + value[++i]; continue; }
+    if (c === '"' && !inAngle) inQuote = !inQuote;
+    else if (c === "<" && !inQuote) inAngle = true;
+    else if (c === ">" && !inQuote) inAngle = false;
+    else if (c === "," && !inQuote && !inAngle) { out.push(current.trim()); current = ""; continue; }
+    current += c;
+  }
+  out.push(current.trim());
+  return out.filter(Boolean);
+}
+
+/**
+ * Write every mailbox of an address header so its display name is valid RFC 5322: a name holding a
+ * special (a period, a comma) is put in quotes, with backslash and `"` escaped; names already quoted, plain
+ * names and bare addresses are left as they are.
+ *
+ * Why (2026-11-28): `From: Dr. Example W. Name Inc. <…@gmail.com>` sent through smtp.gmail.com left
+ * WITHOUT a DKIM signature, and gmail.com receivers rejected it, "550 5.7.30 Your email has been blocked
+ * because DKIM authentication didn't pass for this message". The same name in quotes was signed
+ * (`d=gmail.com`) and passed dkim, spf and dmarc.
+ */
+export function formatAddressHeader(value: string): string {
+  return splitAddressList(value)
+    .map((mailbox) => {
+      const m = mailbox.match(/^(.*?)\s*<([^<>]*)>$/s);
+      if (!m) return mailbox;
+      const name = m[1].trim();
+      const addr = m[2].trim();
+      if (!name) return `<${addr}>`;
+      if (/^"(?:[^"\\]|\\.)*"$/.test(name) || !RFC5322_SPECIALS.test(name)) return `${name} <${addr}>`;
+      return `"${name.replace(/[\\"]/g, (c) => `\\${c}`)}" <${addr}>`;
+    })
+    .join(", ");
+}
+
+/**
  * Headers whose ENTIRE value is free text and may therefore be encoded wholesale.
  *
  * Address headers (From/To/Cc/Bcc/Reply-To) are deliberately EXCLUDED. RFC 2047 forbids an
@@ -1311,9 +1360,9 @@ if (import.meta.main) {
 
   const mime = buildMime(
     {
-      From: args.from,
-      To: to ?? "",
-      Cc: args.cc ?? "",
+      From: formatAddressHeader(args.from),
+      To: formatAddressHeader(to ?? ""),
+      Cc: formatAddressHeader(args.cc ?? ""),
       Subject: subject,
       "In-Reply-To": inReplyTo ?? "",
       References: references ?? "",
