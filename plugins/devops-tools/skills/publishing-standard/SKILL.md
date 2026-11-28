@@ -1,6 +1,6 @@
 ---
 name: publishing-standard
-description: The must-haves for every HTML page an agent creates or publishes, on any host (Cloudflare Pages or Workers, an Orca artifact, GitHub Pages, any static host) - a live "changed N ago" marker with a heat dot, the exact build time, version and commit, the source path, a link to the site's index, one record in exactly one registry, and a place on the sitemap that links every site together. Principle-based; styling is free. TRIGGERS - create an HTML page, publish a page, deploy a static site, wrangler pages deploy, wrangler deploy, orca artifacts share, page provenance, last updated, changed ago, published registry, sitemap of all pages.
+description: The must-haves for every HTML page an agent creates or publishes, on any host (Cloudflare Pages or Workers, an Orca artifact, GitHub Pages, any static host) - a live "changed N ago" marker with a heat dot, the exact build time, version and commit, the source path, a link to the site's index, link text that says what each link opens (the URL in the href, never as the text), one record in exactly one registry, and a place on the sitemap that links every site together. Principle-based; styling is free. TRIGGERS - create an HTML page, publish a page, deploy a static site, wrangler pages deploy, wrangler deploy, orca artifacts share, page provenance, last updated, changed ago, published registry, sitemap of all pages, link text, bare URL, click here.
 allowed-tools: Read, Write, Edit, Bash, Grep, Glob
 ---
 
@@ -19,6 +19,7 @@ Every page a reader opens should answer three questions without anyone asking: *
 | **Version and commit** | The release version and the commit the page was built from                                                                                                                                                                                                                    | Lets anyone rebuild the page or find the change that produced it                                                                                             |
 | **Source**             | The repository path of the page's file or of the script that builds it                                                                                                                                                                                                        | Answers "where do I change this"                                                                                                                             |
 | **Way back**           | A bar on the page linking to its site's index; every index appears on the sitemap                                                                                                                                                                                             | A single page link passed around still leads to everything else                                                                                              |
+| **Linked text**        | Every link's text says what it opens, and the URL lives in the `href`: "Title, then the reference", as in `<a href="https://github.com/example/repo/issues/36">Lineage in the ledger's shape (#36)</a>`. A bare URL, "click here" or a bare `#N` is not link text             | A reader, a screen reader and a scanning eye learn where a link goes without decoding an address; the same rule tlg enforces for Telegram messages           |
 
 The live age marker needs no library: the browser's own `Intl.RelativeTimeFormat` words it in any language (Baseline 2020: Chrome 71, Firefox 65, Safari 14), and nine pre-computed heat colours carry the age. Copy the snippet in [references/age-marker.md](references/age-marker.md); it is about 40 lines of inline CSS and script, so it works on hosts and in regions where a CDN is blocked.
 
@@ -29,6 +30,8 @@ Rules for the marker:
 - **Log scale of age.** Minutes and hours need finer steps than weeks.
 - **A legend wherever markers appear in a list** (the index).
 - **No-script fallback.** The page still shows the exact moment; the marker shows a neutral word until the script runs.
+
+The linked-text rule holds on every host: Cloudflare Workers and Pages, Orca artifacts, GitHub Pages and any other. A reference goes inside the title, with the repository when the context does not make it obvious (`(repo#36)`). An address that is itself the point (a URL to copy) is shown on purpose: mark its anchor `data-show-url`. `mailto:` and `tel:` links may show their address.
 
 ## One source of truth for what is published
 
@@ -48,7 +51,7 @@ A sitemap shows every link it knows. Link it only from pages whose every possibl
 ## Sequence for a publish
 
 1. Build the pages from committed sources (refuse, or mark the page, when the working tree differs).
-2. Check the must-haves above on every page, and the index's legend.
+2. Check the must-haves above on every page, and the index's legend. Link text is checked by a script: `bun "$(cc-plugin-root devops-tools)/skills/publishing-standard/scripts/link-text-check.ts" <built-dir>` lists every anchor whose text is a URL, a bare `#N`/`repo#N` or a placeholder ("click here", "here", "点击这里"), and exits 1 if there are any (`--json` for a machine-readable list; tests beside it).
 3. Deploy.
 4. Verify every page URL answers 200 (and, for pages behind a secret path, that the root and other paths answer 404). To check how a page looks, take a screenshot with chrome-headless-shell (tier 2 of `Skill(chrome-profiles:browser-automation)`), not Lightpanda, which draws no CSS layout.
 5. Record the deployed links in the repository's registry (`published.v1`), commit and merge.
@@ -61,6 +64,7 @@ A sitemap shows every link it knows. Link it only from pages whose every possibl
 - Converting a fixed past moment to local time in the browser.
 - A link recorded in two registries, or a sitemap that keeps its own copy of another registry's entries.
 - A page with no way back to its index.
+- A link whose text is its URL, "click here" or a bare `#36`.
 - Loading a date or colour library from a CDN for this.
 
 ## Related skills

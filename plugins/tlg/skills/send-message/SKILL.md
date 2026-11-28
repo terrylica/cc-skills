@@ -95,9 +95,35 @@ So `send`, `draft`, `send-file` captions and `edit` give every bare link an expl
 
 E-mail addresses are linkified greedily too: on 2026-11-23 an e-mail entity in a group message ran from the Chinese 是 before the address to its `.com`. The read-back check covers `MessageEntityEmail` as well, and `relink` replaces such an entity with one over the address alone.
 
+Labelled links pass the same check. Measured on 2026-11-28 (a group message sent through a relay that imports `safe-links.ts`, read back, then deleted): three labelled GitHub links, one with a Chinese label followed directly by Chinese text, were stored with only their labels visible, with no link preview, and `badLinks` passed. So linked text (next section) is both the readable form and the safe one.
+
 You need not add spaces around links. A URL that really contains ideographs is not supported: send it percent-encoded. Other code imports the same functions from `"$(cc-plugin-root tlg)/scripts/safe-links.ts"`: `exactLinks(text, { html })` before sending and `badLinks(message)` on the read-back message.
 
 The same greedy cut is a known bug class: [openai/codex#55722](https://github.com/openai/codex/issues/55722), [NousResearch/hermes-agent#144736](https://github.com/NousResearch/hermes-agent/issues/144736), [earendil-works/pi#10933](https://github.com/earendil-works/pi/issues/10933), [egoist/mygo#980](https://github.com/egoist/mygo/issues/980), [eight04/linkify-plus-plus#78](https://github.com/eight04/linkify-plus-plus/issues/78).
+
+## Linked text, not bare links — tlg refuses bare GitHub links
+
+A link is shown as its title, and the URL lives in the `href`: **"Title, then the reference."**
+
+```html
+<a href="https://github.com/example/repo/issues/36"
+  >Lineage in the ledger's shape (#36)</a
+>
+<a href="https://github.com/example/repo/pull/37"
+  >账本血缘按台账结构呈现 (repo#37)</a
+>已合并。
+```
+
+Put the repository in the reference, as `(repo#36)` or `(owner/repo#36)`, when the context does not make it obvious. A `#N` inside an `<a>` label is fine: that is the reference.
+
+`send`, `draft`, `edit` and `send-file` captions **refuse** (exit 2, nothing sent) a text whose visible part, outside `<a>`, `<code>` and `<pre>`, shows either of these:
+
+- a `github.com` URL (or `www.`/`gist.github.com`), with or without `https://`, as `exactLinks` would linkify it. An `<a>` whose label shows the URL (`<a href="u">u</a>`) counts as visible;
+- a bare GitHub reference: `#N`, `repo#N` or `owner/repo#N`.
+
+The error names each one and its offset. **`--show-url`** sends it anyway, when showing the address is the point (a link to copy, a URL being discussed). A bare link to any other host is not refused: the command prints `Advice: bare link(s) shown as raw text` on stderr and sends. Plain-text sends are checked too, after GramJS's parse (inline code passes), but plain text has no link syntax, so write linked text with `--html`.
+
+Other code uses the same check from `"$(cc-plugin-root tlg)/scripts/safe-links.ts"`: `bareLinks(text, { html })` (or `bareLinksInMessage({ message, entities })` for text plus entities) gives every bare link with `refused` set for GitHub, `bareGithubLinks` only the refused ones, and `linkedTextVerdict(bare, { showUrl })` the send decision.
 
 ## Usage: tg-cli.ts (when session is valid)
 
@@ -116,7 +142,10 @@ bun "$SCRIPT" send @username "Hello"
 # HTML formatting — the recommended default for any structured message
 bun "$SCRIPT" send --html -1003958083153 "<b>Bold header</b>
 
-Body with <code>inline code</code> and <a href='https://example.com'>a link</a>."
+Body with <code>inline code</code> and <a href='https://github.com/example/repo/issues/1'>What the issue is about (#1)</a>."
+
+# Show the address itself on purpose (otherwise refused)
+bun "$SCRIPT" send --html --show-url @username "Clone it: <code>git clone</code> https://github.com/example/repo"
 
 # By chat ID (groups use negative IDs)
 bun "$SCRIPT" send -1003958083153 "Hello group"
@@ -230,20 +259,22 @@ To send a message to a specific topic, pass `reply_to=<root_msg_id>` in `send_me
 
 ## Anti-Patterns (NEVER DO)
 
-| Anti-Pattern                                        | Why It Fails                                                         |
-| --------------------------------------------------- | -------------------------------------------------------------------- |
-| Running `bun "$SCRIPT"` without checking auth first | If session expired, auth will fail                                   |
-| Checking only session file existence in preflight   | Session file can exist but be expired — must check with `check-auth` |
-| Using plain text for formatted messages             | GramJS uses HTML, not Markdown. Use `--html` flag for formatting     |
+| Anti-Pattern                                         | Why It Fails                                                         |
+| ---------------------------------------------------- | -------------------------------------------------------------------- |
+| Running `bun "$SCRIPT"` without checking auth first  | If session expired, auth will fail                                   |
+| Checking only session file existence in preflight    | Session file can exist but be expired — must check with `check-auth` |
+| Using plain text for formatted messages              | GramJS uses HTML, not Markdown. Use `--html` flag for formatting     |
+| A bare URL, "click here" or a bare `#N` as link text | The reader sees an address, not what it is; GitHub ones are refused  |
 
 ## Error Handling
 
-| Error                     | Cause                   | Fix                                                         |
-| ------------------------- | ----------------------- | ----------------------------------------------------------- |
-| `Unknown profile`         | Invalid `-p` value      | Use `work` or `personal`                                    |
-| `Cannot find any entity`  | Bad username/ID         | Verify with `dialogs` command or use `find-user` to resolve |
-| `message cannot be empty` | Empty string passed     | Provide message text                                        |
-| `Session expired`         | Session no longer valid | Run `/tlg:setup` to re-authenticate non-interactively       |
+| Error                                                  | Cause                                                              | Fix                                                                                       |
+| ------------------------------------------------------ | ------------------------------------------------------------------ | ----------------------------------------------------------------------------------------- |
+| `Unknown profile`                                      | Invalid `-p` value                                                 | Use `work` or `personal`                                                                  |
+| `Cannot find any entity`                               | Bad username/ID                                                    | Verify with `dialogs` command or use `find-user` to resolve                               |
+| `message cannot be empty`                              | Empty string passed                                                | Provide message text                                                                      |
+| `Session expired`                                      | Session no longer valid                                            | Run `/tlg:setup` to re-authenticate non-interactively                                     |
+| `refusing to send bare GitHub link(s)`                 | A github.com URL or `#N` shown as raw text (exit 2, nothing sent)  | Write linked text with `--html` (see "Linked text"), or pass `--show-url`                 |
 | `Telegram stored a link that covers more than its URL` | The server linked more than the URL (exit 1, message already sent) | Run `relink <chat> <id>`; if it persists, report the text, it is a gap in `safe-links.ts` |
 
 ## Post-Execution Reflection

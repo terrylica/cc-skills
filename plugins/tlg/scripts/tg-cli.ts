@@ -36,7 +36,16 @@ import { StringSession } from "./vendor/telegram.js";
 import { OP_SA_TOKEN_UNCONFIGURED_HINT, resolveOpSaToken } from "./op-sa-token.ts";
 import { PROFILES_RELATIVE_PATH, unknownProfileMessage } from "./profile-hint.ts";
 import { applyFooter } from "./session-footer.ts";
-import { badLinks, describeBadLinks, exactLinks } from "./safe-links.ts";
+import {
+  badLinks,
+  bareLinks,
+  bareLinksInMessage,
+  describeBadLinks,
+  describeBareLinks,
+  exactLinks,
+  LINKED_TEXT_HINT,
+  linkedTextVerdict,
+} from "./safe-links.ts";
 import { climb, formatLine, type LineOptions, recordOf, viewOf } from "./message-format.ts";
 import { editableEntities, inputUserFromPeer, relinkedEntities, withExactLinkEntities } from "./link-entities.ts";
 
@@ -361,6 +370,30 @@ export function exactOutgoing(client: TelegramClient, text: string, mode: string
 }
 
 /**
+ * Linked text, not bare links (safe-links.ts `bareLinks`): refuse a text whose visible part shows a
+ * github.com URL or a bare `#N` / `repo#N` / `owner/repo#N` reference, unless `--show-url` is given, and
+ * advise on stderr about bare links to other hosts. Runs on the composed text before anything is sent;
+ * plain text is checked after the client's own parse, so `[Title (#36)](https://…)` and `code` pass.
+ */
+function checkLinkedText(client: TelegramClient, text: string, mode: string | undefined, flags: Flags): void {
+  let bare;
+  if (mode === "html") {
+    bare = bareLinks(text, { html: true });
+  } else {
+    const parser: any = (client as any).parseMode;
+    const [raw, entities]: [string, any[]] = parser ? parser.parse(text) : [text, []];
+    bare = bareLinksInMessage({ message: raw, entities });
+  }
+  const { refused, advised } = linkedTextVerdict(bare, { showUrl: flags.has("--show-url") });
+  if (advised.length > 0) {
+    process.stderr.write(`Advice: bare link(s) shown as raw text; prefer linked text.\n${describeBareLinks(advised)}\n`);
+  }
+  if (refused.length > 0) {
+    throw new UsageError(`refusing to send bare GitHub link(s); nothing was sent.\n${describeBareLinks(refused)}\n  Fix: ${LINKED_TEXT_HINT}`);
+  }
+}
+
+/**
  * Read the messages back and describe every stored link that covers more than its URL
  * (badLinks in safe-links.ts), or return undefined when every link is exact.
  */
@@ -478,6 +511,7 @@ const BOOLEAN_FLAGS = new Set([
   "--json",
   "--utc",
   "--replies",
+  "--show-url",
 ]);
 const FLAG_ALIASES: Record<string, string> = {
   "-c": "--caption",
@@ -570,11 +604,13 @@ interface Ctx {
 
 async function handleSend({ profile, pos, flags }: Ctx): Promise<RunResult> {
   const recipient = parseEntity(requirePos(pos, 0, "recipient"));
-  const message = withFooter(requirePos(pos, 1, "message"), flags);
+  const text = requirePos(pos, 1, "message");
+  const message = withFooter(text, flags);
   const mode = htmlParseMode(flags);
   const replyTo = optNum(flags, "--reply-to");
   const client = await connectAuthed(profile);
   try {
+    checkLinkedText(client, text, mode, flags);
     const chunks = splitLongMessage(message, mode);
     const ids: number[] = [];
     for (let i = 0; i < chunks.length; i += 1) {
@@ -603,6 +639,7 @@ async function handleDraft({ profile, pos, flags }: Ctx): Promise<RunResult> {
   const mode = htmlParseMode(flags);
   const client = await connectAuthed(profile);
   try {
+    checkLinkedText(client, message, mode, flags);
     let label = String(recipient);
     try {
       label = entityLabel(await client.getEntity(recipient as any), String(recipient));
@@ -642,22 +679,30 @@ async function handleSendFile({ profile, pos, flags }: Ctx): Promise<RunResult> 
     ? flags.get("--caption")
     : withFooter(flags.get("--caption") ?? "", flags).replace(/^\n+/, "");
   // Telegram cuts nothing silently here: it refuses a caption over its limit (MEDIA_CAPTION_TOO_LONG) after the
-  // upload. Check first, with the footer counted.
-  if (caption && caption.length > TELEGRAM_MAX_CAPTION_CHARS_PREMIUM) {
-    throw new UsageError(captionTooLong(caption.length, TELEGRAM_MAX_CAPTION_CHARS_PREMIUM));
+  // upload. Check first, with the footer counted (an --html caption by its visible length).
+  const captionLen = caption ? effectiveLen(caption, htmlParseMode(flags)) : 0;
+  if (captionLen > TELEGRAM_MAX_CAPTION_CHARS_PREMIUM) {
+    throw new UsageError(captionTooLong(captionLen, TELEGRAM_MAX_CAPTION_CHARS_PREMIUM));
   }
   const client = await connectAuthed(profile);
   try {
-    if (caption && caption.length > TELEGRAM_MAX_CAPTION_CHARS) {
+    checkLinkedText(client, flags.get("--caption") ?? "", htmlParseMode(flags), flags);
+    if (captionLen > TELEGRAM_MAX_CAPTION_CHARS) {
       const me: any = await client.getMe();
       if (!me?.premium) {
-        throw new UsageError(captionTooLong(caption.length, TELEGRAM_MAX_CAPTION_CHARS));
+        throw new UsageError(captionTooLong(captionLen, TELEGRAM_MAX_CAPTION_CHARS));
       }
     }
-    const out = caption ? exactOutgoing(client, caption, undefined) : undefined;
+    const out = caption ? exactOutgoing(client, caption, htmlParseMode(flags)) : undefined;
     const sent: any = await client.sendFile(recipient as any, {
       file,
-      ...(out ? { caption: out.message, ...(out.formattingEntities ? { formattingEntities: out.formattingEntities } : {}) } : {}),
+      ...(out
+        ? {
+            caption: out.message,
+            ...(out.parseMode ? { parseMode: out.parseMode as any } : {}),
+            ...(out.formattingEntities ? { formattingEntities: out.formattingEntities } : {}),
+          }
+        : {}),
       voiceNote: flags.has("--voice"),
       videoNote: flags.has("--video-note"),
       forceDocument: flags.has("--document"),
@@ -689,6 +734,7 @@ async function handleEdit({ profile, pos, flags }: Ctx): Promise<RunResult> {
   const newText = requirePos(pos, 2, "new_text");
   const client = await connectAuthed(profile);
   try {
+    checkLinkedText(client, newText, htmlParseMode(flags), flags);
     const out = exactOutgoing(client, newText, htmlParseMode(flags));
     await client.editMessage(chat as any, {
       message: msgId,
@@ -1409,9 +1455,11 @@ Usage: bun tg-cli.ts [-p <profile>] <command> [args]
 Profiles: ${Object.keys(PROFILES).join(", ")} (default: ${DEFAULT_PROFILE})
 
 Messaging:   send <to> <text> [--html] [--reply-to ID] | draft <to> <text> [--html]
-             send-file <to> <path> [-c CAP] [--voice|--video-note|--document]
+             send-file <to> <path> [-c CAP] [--html] [--voice|--video-note|--document]
              forward <from> <ids> <to> | edit <chat> <id> <text> [--html]
              relink <chat> <ids>   (make every link in sent messages cover exactly its URL)
+             send, draft, edit and send-file captions refuse a bare GitHub URL or #N outside a link label:
+             write <a href="https://github.com/o/r/issues/36">Title (#36)</a>; --show-url sends it anyway
              delete <chat> <ids> [--self-only] | pin <chat> [id] [--unpin] [--silent]
 Reading:     read <chat> [-n N] [--preview C] [--around ID | --after ID | --before ID] [--topic ID] [--json] [--utc]
              thread <chat> <id> [--depth N] [--replies] [--scan N] [--preview C] [--json] [--utc]
