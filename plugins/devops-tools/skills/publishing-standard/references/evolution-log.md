@@ -4,6 +4,14 @@ Reverse-chronological log of skill improvements.
 
 ---
 
+## 2026-11-28: Linked text is a must-have
+
+**Source**: A ruling that every link a person reads shows its title, with the URL in the `href`, made first for Telegram messages (tlg now refuses bare GitHub links) and extended here to every published page.
+
+**Change**: a "Linked text" row on every page, a note that it holds on every host, `scripts/link-text-check.ts` (with `link-text-check.test.ts`) in step 2 of the publish sequence, and an anti-pattern.
+
+---
+
 ## 2026-11-15: Initial skill creation
 
 **Source**: The operator found the "last updated" line on a published index poorly presented: hand-written relative words, one flat colour for every age, and no age at all on a second index. He asked for the age to be rendered in the browser with a heat colour scale and the lightest possible tooling. He also asked that every page carry its provenance and a way back to its index, that a sitemap link every site together, and that each published link have a single source of truth.

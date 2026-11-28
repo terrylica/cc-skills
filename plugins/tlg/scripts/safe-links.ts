@@ -21,6 +21,10 @@
  * unbalanced ) ] }). URLs that really contain ideographs are not supported; send
  * them percent-encoded. `badLinks` checks what the server stored.
  *
+ * Linked text (2026-11-28): `bareLinks` / `bareGithubLinks` / `bareLinksInMessage` find links the
+ * reader would see as a raw URL or a bare `#N` instead of as a titled label, and `linkedTextVerdict`
+ * turns them into the send policy (GitHub refused unless `--show-url`, other hosts advised).
+ *
  * Dependency-free on purpose: importable from any Bun/TS code through
  * `$(cc-plugin-root tlg)/scripts/safe-links.ts`.
  */
@@ -355,3 +359,194 @@ export function describeBadLinks(bad: readonly BadLink[]): string {
     .map((b) => `  ${b.type} at ${b.offset}+${b.length} over ${JSON.stringify(b.text)} → ${b.url}: ${b.reason}`)
     .join("\n");
 }
+
+// ── Linked text: no bare GitHub link in what the reader sees (CPC ruling, 2026-11-28) ──
+
+/**
+ * One link the reader would see as raw text rather than as linked text. `refused` is true for GitHub
+ * (a github.com URL, or a bare `#N`, `repo#N` or `owner/repo#N` reference): tlg refuses to send those
+ * unless `--show-url` is given. Links to other hosts are only advised against.
+ */
+export interface BareLink {
+  readonly kind: "github-url" | "github-ref" | "url";
+  /** UTF-16 offset in the checked text (the HTML source for `{ html: true }`, the raw text otherwise). */
+  readonly offset: number;
+  readonly length: number;
+  /** The text as the reader would see it. */
+  readonly text: string;
+  readonly refused: boolean;
+}
+
+/** true for github.com and its subdomains (www., gist.); github.io and other hosts are not GitHub links here. */
+export function isGithubHost(host: string): boolean {
+  const h = host.toLowerCase();
+  return h === "github.com" || h.endsWith(".github.com");
+}
+
+const REF_NAME_RE = /[A-Za-z0-9_.-]/;
+
+/** Bare GitHub references (`#N`, `repo#N`, `owner/repo#N`) in a visible text segment. */
+function githubRefs(segment: string): Array<{ offset: number; length: number }> {
+  const refs: Array<{ offset: number; length: number }> = [];
+  for (const m of segment.matchAll(/#(\d+)(?![A-Za-z0-9_])/g)) {
+    const hash = m.index ?? 0;
+    let start = hash;
+    while (start > 0 && REF_NAME_RE.test(segment[start - 1] ?? "")) {
+      start -= 1;
+    }
+    if (start > 1 && segment[start - 1] === "/" && REF_NAME_RE.test(segment[start - 2] ?? "")) {
+      start -= 1;
+      while (start > 0 && REF_NAME_RE.test(segment[start - 1] ?? "")) {
+        start -= 1;
+      }
+    }
+    const before = start > 0 ? (segment[start - 1] ?? "") : "";
+    // `&#35;` is an HTML character reference, a `#` after `/` belongs to a path, `##1` to something else.
+    if (before === "&" || before === "/" || before === "#" || (start === hash && before !== "" && /[A-Za-z0-9_]/.test(before))) {
+      continue;
+    }
+    refs.push({ offset: start, length: hash + m[0].length - start });
+  }
+  return refs;
+}
+
+/** Bare URLs and GitHub references in one visible segment; `base` is the segment's offset in the full text. */
+function scanVisible(segment: string, base: number, html: boolean, out: BareLink[]): void {
+  const spans = linkSpans(segment, html);
+  for (const s of spans) {
+    const github = isGithubHost(hostOf(s.url));
+    out.push({ kind: github ? "github-url" : "url", offset: base + s.offset, length: s.length, text: s.visible, refused: github });
+  }
+  for (const r of githubRefs(segment)) {
+    const inUrl = spans.some((s) => r.offset < s.offset + s.length && s.offset < r.offset + r.length);
+    if (!inUrl) {
+      out.push({ kind: "github-ref", offset: base + r.offset, length: r.length, text: segment.slice(r.offset, r.offset + r.length), refused: true });
+    }
+  }
+}
+
+/**
+ * A link label that shows a URL: the label is what the reader sees, so `<a href="u">u</a>` counts as a
+ * bare URL. A `#N` inside a label is the label's reference and is fine.
+ */
+function scanLabel(label: string, base: number, html: boolean, out: BareLink[]): void {
+  for (const s of linkSpans(label, html)) {
+    const github = isGithubHost(hostOf(s.url));
+    out.push({ kind: github ? "github-url" : "url", offset: base + s.offset, length: s.length, text: s.visible, refused: github });
+  }
+}
+
+/**
+ * Every link in `text` that the reader would see as a raw URL or reference instead of as linked text
+ * ("Title (#36)" with the URL in the href). `{ html: true }`: Telegram HTML; text inside `<code>` and
+ * `<pre>` is left alone, and an `<a>` is checked only for a URL shown in its label. `{ html: false }`:
+ * plain text, all of it visible. Bare links are found the way `exactLinks` would linkify them.
+ */
+export function bareLinks(text: string, { html }: ExactLinksOptions): BareLink[] {
+  const out: BareLink[] = [];
+  if (!html) {
+    scanVisible(text, 0, false, out);
+    return out;
+  }
+  let at = 0;
+  let codeDepth = 0;
+  let label: { start: number } | undefined;
+  for (const m of text.matchAll(TAG_RE)) {
+    const index = m.index ?? 0;
+    const name = (m[1] ?? "").toLowerCase();
+    const closing = m[0].startsWith("</");
+    // Inside an <a> the label runs on to </a>, where it is checked as a whole.
+    if (codeDepth === 0 && label === undefined) {
+      scanVisible(text.slice(at, index), at, true, out);
+    }
+    if ((name === "code" || name === "pre") && !m[0].endsWith("/>")) {
+      codeDepth = Math.max(0, codeDepth + (closing ? -1 : 1));
+    } else if (name === "a" && codeDepth === 0) {
+      if (!closing && label === undefined) {
+        label = { start: index + m[0].length };
+      } else if (closing && label !== undefined) {
+        const raw = text.slice(label.start, index);
+        // Tags inside a label (<b>, <i>) are blanked so offsets stay true.
+        scanLabel(raw.replace(TAG_RE, (t) => " ".repeat(t.length)), label.start, true, out);
+        label = undefined;
+      }
+    }
+    at = index + m[0].length;
+  }
+  if (codeDepth === 0) {
+    if (label !== undefined) {
+      scanLabel(text.slice(label.start), label.start, true, out);
+    } else {
+      scanVisible(text.slice(at), at, true, out);
+    }
+  }
+  return out.sort((a, b) => a.offset - b.offset);
+}
+
+/** The GitHub links of `bareLinks`: what tlg refuses to send without `--show-url`. */
+export function bareGithubLinks(text: string, options: ExactLinksOptions): BareLink[] {
+  return bareLinks(text, options).filter((b) => b.refused);
+}
+
+/**
+ * The same check on a message as text plus entities (GramJS's parsed markdown, or a read-back message):
+ * `MessageEntityCode` and `MessageEntityPre` ranges are left alone, a `MessageEntityTextUrl` is checked
+ * only for a URL shown in its label, and everything else is visible text.
+ */
+export function bareLinksInMessage(message: MessageLike): BareLink[] {
+  const text = message.message ?? "";
+  const masked = text.split("");
+  const labels: Array<{ offset: number; length: number }> = [];
+  for (const e of message.entities ?? []) {
+    const type = e.className;
+    if (type !== "MessageEntityCode" && type !== "MessageEntityPre" && type !== "MessageEntityTextUrl") {
+      continue;
+    }
+    const offset = Number(e.offset ?? 0);
+    const length = Number(e.length ?? 0);
+    for (let i = offset; i < offset + length && i < masked.length; i += 1) {
+      masked[i] = masked[i] === "\n" ? "\n" : " ";
+    }
+    if (type === "MessageEntityTextUrl") {
+      labels.push({ offset, length });
+    }
+  }
+  const out: BareLink[] = [];
+  scanVisible(masked.join(""), 0, false, out);
+  for (const l of labels) {
+    scanLabel(text.slice(l.offset, l.offset + l.length), l.offset, false, out);
+  }
+  return out.sort((a, b) => a.offset - b.offset);
+}
+
+/** What a send does with the bare links of its text: refuse it (exit, nothing sent) or only advise. */
+export interface LinkedTextVerdict {
+  /** GitHub links shown as raw text: the send is refused while this is non-empty. */
+  readonly refused: readonly BareLink[];
+  /** Bare links to other hosts: reported on stderr, the send goes ahead. */
+  readonly advised: readonly BareLink[];
+}
+
+/**
+ * The send policy over `bareLinks`/`bareLinksInMessage`, shared by tg-cli and every caller that wires
+ * `--show-url`: GitHub links are refused, others advised, and `showUrl` (showing the address is the
+ * point) lets everything through without advice.
+ */
+export function linkedTextVerdict(bare: readonly BareLink[], { showUrl }: { readonly showUrl: boolean }): LinkedTextVerdict {
+  if (showUrl) {
+    return { refused: [], advised: [] };
+  }
+  return { refused: bare.filter((b) => b.refused), advised: bare.filter((b) => !b.refused) };
+}
+
+/** One line per bare link, for an error or advice message. */
+export function describeBareLinks(bare: readonly BareLink[]): string {
+  return bare
+    .map((b) => `  ${b.kind} at ${b.offset}+${b.length}: ${JSON.stringify(b.text)}`)
+    .join("\n");
+}
+
+/** How a bare link should have been written: the convention, for error and advice text. */
+export const LINKED_TEXT_HINT =
+  'write linked text: <a href="https://github.com/owner/repo/issues/36">Title of the issue (#36)</a> ' +
+  "(send with --html: plain text has no link syntax), or pass --show-url when showing the address is the point";
