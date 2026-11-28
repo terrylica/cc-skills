@@ -16,6 +16,8 @@ Send a message to the user's **Saved Messages** so the user can review it, optio
 
 > **Links are made exact (automatic).** Each bare link in the draft gets an explicit link that ends where its URL ends, so it never swallows the Chinese text after it, and the command exits 1 if Telegram stored one that does. See [send-message](../send-message/SKILL.md#exact-links-automatic--no-link-may-swallow-chinese-text).
 
+> **Linked text, not bare links (enforced).** A draft whose visible text shows a `github.com` URL or a bare `#N`/`repo#N` is refused unless `--show-url` is given; write `<a href="https://github.com/example/repo/issues/36">Title (#36)</a>` with `--html`. Other hosts are only advised against. See [send-message](../send-message/SKILL.md#linked-text-not-bare-links--tlg-refuses-bare-github-links).
+
 ## When To Use Draft vs. Send
 
 | Situation                                                            | Use                                                  |
@@ -52,7 +54,7 @@ bun "$SCRIPT" draft -1003958083153 "Plain text draft goes here"
 # Draft an HTML-formatted message
 bun "$SCRIPT" draft --html -1003958083153 "<b>Bold heading</b>
 
-Body text with <code>inline code</code> and a <a href=\"https://example.com\">link</a>."
+Body text with <code>inline code</code> and <a href=\"https://github.com/example/repo/pull/2\">一个标题 (#2)</a>."
 
 # Draft labelled for a user
 bun "$SCRIPT" draft @someusername "Quick question: does this framing land right?"
@@ -82,12 +84,13 @@ Drafts are **your reviewer safety net** — a deliberate pause between AI author
 
 ## Parameters
 
-| Parameter      | Type       | Description                                                            |
-| -------------- | ---------- | ---------------------------------------------------------------------- |
-| recipient      | string/int | Target chat ID/username — used only to label the Saved Messages banner |
-| message        | string     | Draft text (required)                                                  |
-| `--html`       | flag       | Parse message as HTML (bold/code/links)                                |
-| `-p/--profile` | string     | Account profile (`eon` default)                                        |
+| Parameter      | Type       | Description                                                             |
+| -------------- | ---------- | ----------------------------------------------------------------------- |
+| recipient      | string/int | Target chat ID/username — used only to label the Saved Messages banner  |
+| message        | string     | Draft text (required)                                                   |
+| `--html`       | flag       | Parse message as HTML (bold/code/links)                                 |
+| `--show-url`   | flag       | Allow a bare GitHub URL or `#N` in the visible text (refused otherwise) |
+| `-p/--profile` | string     | Account profile (`eon` default)                                         |
 
 ## Behavior Details
 
