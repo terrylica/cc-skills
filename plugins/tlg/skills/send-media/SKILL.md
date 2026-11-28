@@ -14,6 +14,8 @@ Send files, photos, videos, voice notes, and documents from your personal Telegr
 
 > **Self-Evolving Skill**: This skill improves through use. If instructions are wrong, parameters drifted, or a workaround was needed — fix this file immediately, don't defer. Only update for real, reproducible issues.
 
+> **Linked text, not bare links (enforced).** A caption whose visible text shows a `github.com` URL or a bare `#N`/`repo#N` is refused unless `--show-url` is given; with `--html`, write `<a href="https://github.com/example/repo/issues/36">Title (#36)</a>`. See [send-message](../send-message/SKILL.md#linked-text-not-bare-links--tlg-refuses-bare-github-links).
+
 ## Preflight
 
 Check session is **authorized** (not just that the file exists):
@@ -34,8 +36,11 @@ SCRIPT="$ROOT/scripts/tg-cli.ts"
 # Send a photo/image (auto-detected)
 bun "$SCRIPT" send-file @username /path/to/photo.jpg
 
-# Send with caption (plain text only)
+# Send with caption (plain text)
 bun "$SCRIPT" send-file -1003958083153 /path/to/image.png -c "Check this out"
+
+# HTML caption with linked text
+bun "$SCRIPT" send-file @username /path/to/chart.png --html -c '<b>Chart</b> for <a href="https://github.com/example/repo/issues/36">报表口径 (#36)</a>'
 
 # Force send as document (no preview)
 bun "$SCRIPT" send-file @username /path/to/image.png --document
@@ -48,18 +53,20 @@ bun "$SCRIPT" send-file @username /path/to/video.mp4 --video-note
 EOF
 ```
 
-**Known limitation**: captions via CLI are plain text only (no HTML). For formatted captions, use the `draft` skill to compose a message in Saved Messages, copy it into the target chat, and manually attach the file there.
+**Formatted captions**: pass `--html` (bold, code, links). The caption limit (1024, or 4096 with Premium) counts the visible text, not the tags.
 
 ## Parameters (tg-cli.ts)
 
-| Parameter      | Type       | Description                            |
-| -------------- | ---------- | -------------------------------------- |
-| recipient      | string/int | Username, phone, or chat ID            |
-| file           | path       | Local file path                        |
-| `-c/--caption` | string     | Caption text (plain text only via CLI) |
-| `--voice`      | flag       | Send as voice note                     |
-| `--video-note` | flag       | Send as round video                    |
-| `--document`   | flag       | Force document (no media preview)      |
+| Parameter      | Type       | Description                        |
+| -------------- | ---------- | ---------------------------------- |
+| recipient      | string/int | Username, phone, or chat ID        |
+| file           | path       | Local file path                    |
+| `-c/--caption` | string     | Caption text (HTML with `--html`)  |
+| `--html`       | flag       | Parse the caption as Telegram HTML |
+| `--show-url`   | flag       | Allow a bare GitHub URL or `#N`    |
+| `--voice`      | flag       | Send as voice note                 |
+| `--video-note` | flag       | Send as round video                |
+| `--document`   | flag       | Force document (no media preview)  |
 
 ## Supported Formats
 
@@ -75,11 +82,11 @@ GramJS auto-detects media type by extension. Override with flags.
 
 ## Anti-Patterns (NEVER DO)
 
-| Anti-Pattern                                        | Why It Fails                                                              |
-| --------------------------------------------------- | ------------------------------------------------------------------------- |
-| Running `bun "$SCRIPT"` without checking auth first | If session expired, auth will fail                                        |
-| Using formatted text in `-c` caption                | CLI caption is plain text only — use `draft` skill for formatted captions |
-| Checking only session file existence in preflight   | Session file can exist but be expired — must check with `check-auth`      |
+| Anti-Pattern                                        | Why It Fails                                                         |
+| --------------------------------------------------- | -------------------------------------------------------------------- |
+| Running `bun "$SCRIPT"` without checking auth first | If session expired, auth will fail                                   |
+| Using HTML in `-c` caption without `--html`         | The tags show literally — pass `--html`                              |
+| Checking only session file existence in preflight   | Session file can exist but be expired — must check with `check-auth` |
 
 ## Post-Execution Reflection
 

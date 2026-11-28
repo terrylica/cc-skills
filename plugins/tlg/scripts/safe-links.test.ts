@@ -1,5 +1,16 @@
 import { describe, expect, test } from "bun:test";
-import { badLinks, emailSpan, exactLinks, hostOf, linkSpans } from "./safe-links.ts";
+import {
+  badLinks,
+  bareGithubLinks,
+  bareLinks,
+  bareLinksInMessage,
+  emailSpan,
+  exactLinks,
+  hostOf,
+  isGithubHost,
+  linkedTextVerdict,
+  linkSpans,
+} from "./safe-links.ts";
 
 const plain = (text: string): string => exactLinks(text, { html: false });
 const html = (text: string): string => exactLinks(text, { html: true });
@@ -202,5 +213,114 @@ describe("badLinks — e-mail entities (a group message, 2026-11-23)", () => {
   test("emailSpan finds the address inside the covered text", () => {
     expect(emailSpan("是ann@example.com，")).toEqual({ offset: 1, length: 15 });
     expect(emailSpan("no address")).toBeUndefined();
+  });
+});
+
+// Linked text, not bare links (ruling of 2026-11-28). Every URL here is made up.
+const refusedHtml = (text: string): string[] => bareGithubLinks(text, { html: true }).map((b) => b.text);
+const refusedPlain = (text: string): string[] => bareGithubLinks(text, { html: false }).map((b) => b.text);
+
+describe("bareGithubLinks — GitHub URLs shown as raw text are refused", () => {
+  const urls = {
+    issue: "https://github.com/example/repo/issues/1",
+    pr: "https://github.com/example/repo/pull/2",
+    commit: "https://github.com/example/repo/commit/0123abc",
+    file: "https://github.com/example/repo/blob/main/docs/a.md",
+  };
+  for (const [name, url] of Object.entries(urls)) {
+    test(`a bare ${name} URL is refused, in HTML and plain text`, () => {
+      expect(refusedHtml(`see ${url} today`)).toEqual([url]);
+      expect(refusedPlain(`see ${url}，今天`)).toEqual([url]);
+    });
+    test(`a ${name} URL inside a labelled <a> is accepted`, () => {
+      expect(refusedHtml(`see <a href="${url}">The ${name} title (#1)</a> today`)).toEqual([]);
+    });
+  }
+
+  test("without a scheme, as exactLinks would linkify it, it is refused too", () => {
+    expect(refusedPlain("打开 github.com/example/repo/issues/1，看一下")).toEqual(["github.com/example/repo/issues/1"]);
+  });
+
+  test("a label equal to the URL is refused", () => {
+    const url = "https://github.com/example/repo/issues/1";
+    expect(refusedHtml(`<a href="${url}">${url}</a>`)).toEqual([url]);
+    expect(refusedHtml(`<a href="${url}"><b>github.com/example/repo</b></a>`)).toEqual(["github.com/example/repo"]);
+  });
+
+  test("the measured shape: English and Chinese labels, Chinese text right after", () => {
+    const text =
+      '<a href="https://github.com/example/repo/issues/36">Lineage in the ledger\'s shape (#36)</a>；' +
+      '<a href="https://github.com/example/repo/pull/37">账本血缘 (repo#37)</a>继续';
+    expect(bareLinks(text, { html: true })).toEqual([]);
+  });
+
+  test("gist and www subdomains count as GitHub; github.io does not", () => {
+    expect(isGithubHost("gist.github.com")).toBe(true);
+    expect(isGithubHost("WWW.GitHub.com")).toBe(true);
+    expect(isGithubHost("example.github.io")).toBe(false);
+    expect(isGithubHost("notgithub.com")).toBe(false);
+  });
+});
+
+describe("bareGithubLinks — bare references", () => {
+  test("#N, repo#N and owner/repo#N alone are refused", () => {
+    expect(refusedPlain("fixed in #36, see repo#37 and example/repo#38.")).toEqual(["#36", "repo#37", "example/repo#38"]);
+    expect(refusedHtml("<b>#36</b> 已修复")).toEqual(["#36"]);
+    expect(refusedPlain("问题#36已修复")).toEqual(["#36"]);
+  });
+
+  test("#N inside a link label is the label's reference and is accepted", () => {
+    expect(refusedHtml('<a href="https://github.com/example/repo/issues/36">Title (#36)</a>')).toEqual([]);
+  });
+
+  test("what is not a reference: hashtags, C#, character references, URL fragments", () => {
+    expect(refusedHtml("#release C# &#35;1 ##2 #3a")).toEqual([]);
+    expect(bareLinks("docs.example.org/a#12", { html: false }).map((b) => b.kind)).toEqual(["url"]);
+  });
+});
+
+describe("bareLinks — code is left alone, other hosts are advised", () => {
+  test("<code> and <pre> are left alone", () => {
+    expect(bareLinks("<code>https://github.com/example/repo #1</code> <pre>repo#2\ngithub.com/x/y</pre>", { html: true })).toEqual([]);
+  });
+
+  test("a non-GitHub bare URL is reported but not refused", () => {
+    const bare = bareLinks("看 docs.example.org/a/b，再说", { html: true });
+    expect(bare.map((b) => [b.kind, b.text, b.refused])).toEqual([["url", "docs.example.org/a/b", false]]);
+    expect(bareGithubLinks("看 docs.example.org/a/b，再说", { html: true })).toEqual([]);
+  });
+
+  test("offsets point into the HTML source", () => {
+    const text = "<b>x</b> #5";
+    const [b] = bareLinks(text, { html: true });
+    expect(text.slice(b?.offset, (b?.offset ?? 0) + (b?.length ?? 0))).toBe("#5");
+  });
+});
+
+describe("bareLinksInMessage — text plus entities (parsed markdown or read-back)", () => {
+  const url = "https://github.com/example/repo/issues/1";
+  test("a TextUrl label with a title is accepted; one showing the URL is refused", () => {
+    const label = "Title (#1)";
+    expect(bareLinksInMessage({ message: label, entities: [{ className: "MessageEntityTextUrl", offset: 0, length: label.length, url }] })).toEqual([]);
+    const shown = bareLinksInMessage({ message: url, entities: [{ className: "MessageEntityTextUrl", offset: 0, length: url.length, url }] });
+    expect(shown.map((b) => b.refused)).toEqual([true]);
+  });
+
+  test("Code and Pre ranges are left alone; the rest is visible", () => {
+    const message = "#1 code: repo#2";
+    const bare = bareLinksInMessage({ message, entities: [{ className: "MessageEntityCode", offset: 9, length: 6 }] });
+    expect(bare.map((b) => b.text)).toEqual(["#1"]);
+  });
+});
+
+describe("linkedTextVerdict — the send policy and --show-url", () => {
+  const bare = bareLinks("see https://github.com/example/repo/pull/2 and docs.example.org/x", { html: false });
+  test("GitHub is refused and other hosts advised", () => {
+    const v = linkedTextVerdict(bare, { showUrl: false });
+    expect(v.refused.map((b) => b.text)).toEqual(["https://github.com/example/repo/pull/2"]);
+    expect(v.advised.map((b) => b.text)).toEqual(["docs.example.org/x"]);
+  });
+  test("--show-url lets a refused one through", () => {
+    expect(linkedTextVerdict(bare, { showUrl: true })).toEqual({ refused: [], advised: [] });
   });
 });
