@@ -1,3 +1,12 @@
+## [35.1.1](https://github.com/terrylica/cc-skills/compare/v35.1.0...v35.1.1) (2026-11-28)
+
+
+### Bug Fixes
+
+* **gmail-commander:** quote display names with RFC 5322 specials; repeatable --cc ([#153](https://github.com/terrylica/cc-skills/issues/153)) ([f205d82](https://github.com/terrylica/cc-skills/commit/f205d82e2150683cb1cc2b2f0fb3769d230f76e1))
+
+An unquoted From such as 'Dr. Example W. Name Inc. <…@gmail.com>' sent through smtp.gmail.com left without a DKIM signature, and gmail.com receivers rejected it (550 5.7.30). gmail-draft.ts now quotes such names in From, To and Cc (formatAddressHeader); already quoted names, plain names and bare addresses are unchanged. --cc may be given more than once. SKILL.md no longer says --cc is inherited from --reply-to (it never was).
+
 # [35.1.0](https://github.com/terrylica/cc-skills/compare/v35.0.0...v35.1.0) (2026-11-28)
 
 
