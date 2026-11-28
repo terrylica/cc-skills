@@ -961,3 +961,34 @@ describe("GitHub flags: --github-repo, --github-reader, --github-access-ok, --no
     expect(parts.html).toContain('<a href="https://github.com/acme/handbook/issues/12">#12</a>');
   });
 });
+
+import { formatAddressHeader, splitAddressList } from "./gmail-draft.ts";
+
+describe("address headers: a display name with RFC 5322 specials is quoted (2026-11-28, unsigned mail was rejected 550 5.7.30)", () => {
+  test("a name with periods is quoted; the address is untouched", () => {
+    expect(formatAddressHeader("Dr. Example W. Name Inc. <a@example.com>")).toBe('"Dr. Example W. Name Inc." <a@example.com>');
+  });
+  test("an already quoted name, a plain name and a bare address are left as they are", () => {
+    expect(formatAddressHeader('"Dr. Example Inc." <a@example.com>')).toBe('"Dr. Example Inc." <a@example.com>');
+    expect(formatAddressHeader("Jane Doe <jane@example.com>")).toBe("Jane Doe <jane@example.com>");
+    expect(formatAddressHeader("jane@example.com")).toBe("jane@example.com");
+    expect(formatAddressHeader("<jane@example.com>")).toBe("<jane@example.com>");
+    expect(formatAddressHeader("")).toBe("");
+  });
+  test("a comma inside quotes does not split the list; each mailbox is fixed on its own", () => {
+    expect(splitAddressList('"Doe, Jane" <jane@example.com>, J. Roe <roe@example.com>,bob@example.com')).toEqual([
+      '"Doe, Jane" <jane@example.com>',
+      "J. Roe <roe@example.com>",
+      "bob@example.com",
+    ]);
+    expect(formatAddressHeader('"Doe, Jane" <jane@example.com>, J. Roe <roe@example.com>')).toBe('"Doe, Jane" <jane@example.com>, "J. Roe" <roe@example.com>');
+  });
+  test("a quote or backslash inside a name that needs quoting is escaped", () => {
+    expect(formatAddressHeader('Jo "JJ" Doe. <jo@example.com>')).toBe('"Jo \\"JJ\\" Doe." <jo@example.com>');
+  });
+  test("--cc may be given more than once; the values become one list", () => {
+    const base = ["bun", "gmail-draft.ts", "--account", "t", "--body", "b.md", "--from", "x <x@example.com>"];
+    expect(parseArgs([...base, "--cc", "a@example.com", "--cc", "B. Bee <b@example.com>"]).cc).toBe("a@example.com, B. Bee <b@example.com>");
+    expect(parseArgs(base).cc).toBeUndefined();
+  });
+});
