@@ -34,6 +34,7 @@
 #import "test_level_meter.h"             // 2026-10-15 level meters + device rail model
 #import "test_power_rail.h"              // 2026-11-15 power rail (battery + Bluetooth) model
 #import "test_audio_hal_reader.h"        // 2026-10-21 HAL reads off the main thread (#37)
+#import "test_output_volume.h"           // 2026-11-29 OUT mute toggle + key-step levels
 #import "test_hotkey_spec.h"             // 2026-10-10 whole-clock hide hotkey spec
 
 // Shared failure counter — extern-declared in test_levers.h so
@@ -933,6 +934,13 @@ int main(void) {
         RUN_TEST(test_audio_hal_reader_drops_read_started_before_write);
         RUN_TEST(test_audio_hal_reader_seconds_in_flight);
         RUN_TEST(test_audio_hal_snapshot_optimistic_default);
+        RUN_TEST(test_output_level_snaps_to_key_grid);
+        RUN_TEST(test_output_plan_toggle_mute);
+        RUN_TEST(test_output_plan_plus_on_muted_only_unmutes);
+        RUN_TEST(test_output_plan_steps_and_ends);
+        RUN_TEST(test_output_plan_safety_sweep);
+        RUN_TEST(test_audio_zone_hit_map);
+        RUN_TEST(test_output_hal_guards);
         RUN_TEST(test_tts_rate_clamp);
         RUN_TEST(test_tts_rate_track_mapping);
         RUN_TEST(test_tts_rate_nearest_detent);

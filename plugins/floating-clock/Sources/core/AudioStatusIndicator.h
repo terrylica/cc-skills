@@ -8,9 +8,12 @@
 //
 //   · Click a device NAME   → switch that category (input/output,
 //                             independently) to the next available device.
-//   · Click the − / + glyphs → nudge that category's volume by AudioBarStep
-//                             percent (default 5).
-//   · Scroll over a zone    → fine-adjust that category's volume (±2/notch).
+//   · Click the − / + glyphs → nudge that category's volume: IN by AudioBarStep
+//                             percent (default 5); OUT like the volume keys
+//                             (1/16 grid, + on a muted output only unmutes).
+//   · Click OUT or the OUT level → mute / unmute the output (2026-11-29).
+//   · Scroll over a zone    → fine-adjust: IN ±2/notch, OUT 1/64 (never up while muted).
+//   OUT rules and the HAL properties: OutputVolumeControl.h.
 //
 // Detection + control are both dynamic CoreAudio HAL reads — nothing is
 // hardcoded to specific device names and NOTHING auto-switches. The bar is
@@ -24,13 +27,15 @@
 //
 // NSUserDefaults (domain com.cc-skills.floating-clock):
 //   AudioBarEnabled  BOOL  YES   master on/off (always visible by default)
-//   AudioBarStep     int   5     ± click step in percent (clamped 1–25)
+//   AudioBarStep     int   unset ± click step in percent (clamped 1–25); unset = IN 5, OUT 1/16
+//   AudioBarOutputDeviceOverride  string  test hook: pin OUT to a named device (launch arg only)
 //
 // 2026-06-11 pull-out menus: right-click / two-finger tap / ctrl-click on a
 // zone pops an independent device-selection menu (live CoreAudio devices +
 // paired-but-offline Bluetooth audio devices that connect-then-switch, incl.
 // takeover from another host). See AudioDeviceSelectionMenuController.
 #import <Cocoa/Cocoa.h>
+#import "OutputVolumeControl.h"   // FCOutputAction
 #import <CoreAudio/CoreAudio.h>
 
 @class FCMicMuteIndicator;   // mic-mute red-state source (2026-06-11 extras)
@@ -65,6 +70,10 @@ NS_ASSUME_NONNULL_BEGIN
 // User actions (invoked by the zone views; exposed for testability).
 - (void)cycleDeviceForInput:(BOOL)isInput;
 - (void)adjustVolumeForInput:(BOOL)isInput byPercent:(NSInteger)deltaPercent;
+// OUT zone (2026-11-29): mute toggle and level steps, decided and written by
+// FCApplyOutputAction (OutputVolumeControl.h) on the HAL queue, against the
+// default output (or the AudioBarOutputDeviceOverride test device).
+- (void)performOutputAction:(FCOutputAction)action step:(float)step;
 
 #pragma mark Device-selection menu support (2026-06-11 pull-out menus)
 
