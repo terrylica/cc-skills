@@ -63,16 +63,27 @@ static const CFTimeInterval kHALReadOverdueSecs = 5.0;
     // _snapshot, and _hal refreshes it on a private queue. nil until the first read lands.
     FCAudioHALReader   *_hal;
     FCAudioHALSnapshot *_snapshot;
+
+    // AudioBarOutputDeviceOverride (2026-11-29): a test hook, read once at launch, that pins the OUT
+    // zone to a named output device nobody listens to, so the mute and level controls can be shown
+    // working without touching the owner's speakers. Meant for the launch-argument domain only
+    // (`open -n FloatingClock.app --args -AudioBarOutputDeviceOverride "BlackHole 2ch"`). nil = off.
+    NSString *_outputOverride;
 }
 
 - (instancetype)initWithClockPanel:(NSPanel *)clockPanel {
     if ((self = [super init])) {
         _clock = clockPanel;
         _lastInW = _lastBarW = -1.0;   // force the first zone layout to apply
+        NSString *override = [[NSUserDefaults standardUserDefaults] stringForKey:@"AudioBarOutputDeviceOverride"];
+        _outputOverride = override.length ? [override copy] : nil;
+        NSString *outputOverride = _outputOverride;   // the read block must not capture self
         __weak typeof(self) weakSelf = self;
         _hal = [[FCAudioHALReader alloc]
             initWithLabel:@"com.cc-skills.floating-clock.audio-hal"
-                readBlock:^FCAudioHALSnapshot *{ return [FCAudioHALSnapshot readFromHAL]; }
+                readBlock:^FCAudioHALSnapshot *{
+                    return [FCAudioHALSnapshot readFromHALWithOutputDeviceOverride:outputOverride];
+                }
              deliverBlock:^(FCAudioHALSnapshot *snapshot) {
                  typeof(self) self_ = weakSelf;
                  if (!self_) return;
@@ -308,6 +319,28 @@ static const CFTimeInterval kHALReadOverdueSecs = 5.0;
         AudioObjectID dev = FCDefaultDevice(isInput);
         float vol = FCReadVolume(dev, isInput);
         if (vol >= 0.0f) FCWriteVolume(dev, isInput, vol + delta);   // <0: no volume control
+    }];
+}
+
+// One OUT click. The read-plan-write runs as one block on the HAL queue, like the IN steps, so a
+// burst of clicks applies in order and each starts from what the previous one wrote. Safety rules
+// (no automatic raise, only a click unmutes, + on a muted output only unmutes): OutputVolumeControl.h.
+- (void)performOutputAction:(FCOutputAction)action step:(float)step {
+    NSString *outputOverride = _outputOverride;
+    __weak typeof(self) weakSelf = self;
+    [_hal performWrite:^{
+        FCOutputOutcome outcome = FCApplyOutputAction(FCOutputTargetDevice(outputOverride), action, step);
+        NSString *why = nil;
+        switch (outcome) {
+            case FCOutputOutcomeNoMuteControl:   why = @"✗ this output has no mute control"; break;
+            case FCOutputOutcomeNoVolumeControl: why = @"✗ this output has no volume control"; break;
+            case FCOutputOutcomeWriteFailed:     why = @"✗ macOS refused the change"; break;
+            default: break;
+        }
+        if (!why) return;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [weakSelf setTransientStatus:why forInput:NO seconds:2.5];
+        });
     }];
 }
 

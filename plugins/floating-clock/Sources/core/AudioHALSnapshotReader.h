@@ -47,6 +47,10 @@ NS_ASSUME_NONNULL_BEGIN
 
 // Blocking read of the live HAL state. Never call it on the main thread.
 + (instancetype)readFromHAL;
+// The same, with the OUT side read from the output device named `outputOverride` instead of the
+// default output (the AudioBarOutputDeviceOverride test hook). nil = the default output; a name that
+// matches no output device = no OUT device at all, never the default.
++ (instancetype)readFromHALWithOutputDeviceOverride:(nullable NSString *)outputOverride;
 
 // Copy with one scope's default changed — the optimistic view right after a write, so a caller
 // that re-checks the default before the confirming read lands sees what it just asked for.

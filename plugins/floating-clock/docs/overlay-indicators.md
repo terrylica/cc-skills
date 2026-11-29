@@ -18,12 +18,13 @@ Layout: `IN <device> − <level> +  │  OUT <device> − <level> +` (green `IN`
 
 Interactions (each zone independent):
 
+- **Click `OUT` or the OUT level** → mute or unmute the output (2026-11-29; § Output mute and level below). On IN, the prefix is part of the device name and the number keeps its top/bottom-half steps.
 - **Click device name** → switch that category to the next available REAL device, name-sorted ring. Virtual/aggregate transports (BackgroundMusic, Lark loopback, multi-output sets) are excluded from the ring — cycling wedged on "Background Music" otherwise (its UI-Sounds sibling refuses main-default) — but a virtual default is still _displayed_ truthfully, and one click escapes to the first real device.
-- **Click − / +** → step that category's volume by `AudioBarStep` (default 5).
-- **Click the number** → top half steps up, bottom half steps down.
-- **Scroll over a zone** → fine adjust (±2 per notch).
+- **Click − / +** → step that category's volume. OUT steps like the volume keys, 1/16 snapped to the grid, or `AudioBarStep` percent when set, and `+` on a muted output only unmutes it. IN steps by `AudioBarStep` (default 5).
+- **Click the IN number** → top half steps up, bottom half steps down.
+- **Scroll over a zone** → fine adjust: IN ±2 per notch; OUT 1/64 (the keys' ⌥⇧ step), and scrolling up does nothing while the output is muted.
 
-Implementation notes: same NSPanel+CALayer mechanics as the other banners but `ignoresMouseEvents = NO`; `FCAudioZoneView` overrides `hitTest:` to claim every click inside the zone (NSTextField subviews swallowed mouseDown otherwise — verified 2026-06-11). Refresh is tick-driven (6 HAL property reads/sec, no listeners/IOProcs); each zone caches a render-key composite so labels only redraw when something visible changes.
+Implementation notes: same NSPanel+CALayer mechanics as the other banners but `ignoresMouseEvents = NO`; `FCAudioZoneView` overrides `hitTest:` to claim every click inside the zone (NSTextField subviews swallowed mouseDown otherwise — verified 2026-06-11). Refresh is tick-driven (about 6 HAL property reads/sec; OUT reads VirtualMainVolume and the mute element(s); no listeners/IOProcs); each zone caches a render-key composite so labels only redraw when something visible changes.
 
 **Any-background legibility (research-converged "dual-layer" treatment, 2026-06-11):** the pill melted into pure-black backgrounds (user report). Fix — the same recipe macOS HUDs / launcher panels use, zero per-frame sampling: 1pt hairline border (white @ 0.22) defines the edge on black where shadows are invisible; surface lifted 0.11 → 0.16 gray (Material-style dark elevation) so the fill separates from `#000`; `NSPanel hasShadow` keeps doing the work on light backgrounds. Verified by screenshot over both pure-black and white backdrops. The same treatment now lives on the clock body — see [solar-canvas-and-styling.md](./solar-canvas-and-styling.md).
 
@@ -33,15 +34,52 @@ AskUserQuestion-selected extras (same day, all verified on-screen):
 - **Mute state on IN**: while the ACTIVE mic is muted (CoreAudio mute flag on the current default input OR the mic indicator's banner state), the IN zone renders `IN⊘` + red struck-through device name + red level. 2026-06-11 fix: `FCMicMuteIndicator` now binds DEFAULT-INPUT-FIRST (was pinned-device-first, which falsely flagged AirPods red when the pinned mic's inline hardware button was pressed); Bluetooth inputs are never silence-metered (a persistent IOProc would hold the headset in HFP/SCO call mode). A wired mic's inline analog mute button — invisible to CoreAudio, which is why the silence meter exists at all — is still caught, when that mic is the default input. The device to pin is the `MicIndicatorDeviceName` preference (empty by default = follow the system default input). Companion fix outside this repo: `~/.local/bin/mic-mute` (chezmoi) gained a `default` target and both Karabiner F10 bindings use it, so the mute key follows the active mic too.
 
 - **Banner names the cause; click to unmute (2026-10-08).** Reported symptom: the banner says MIC MUTED, System Settings shows nothing, and dragging the input slider makes it go away. Both were right. A mute shortcut had set the default input's CoreAudio mute flag, and System Settings has no input-mute indicator; its slider clears the flag as a side effect, while a raw HAL volume write does not. The banner now reads `MIC MUTED · click to unmute` when the flag is set, and a click clears every set input-mute element on that device. With no flag, the meter separates two kinds of silence. Every sample exactly 0.0 for 0.4 s means no source at all, which is what an unlinked or switched-off wireless receiver streams; that reads `MIC NO SIGNAL · mic off or unlinked?`. A faint floor with no speech is an analog mute (RMS about 2.8e-5) and reads `MIC SILENT · check the mic's own mute`. In both cases a click does nothing, because nothing on the Mac can fix either. The banner panel is interactive, and its tooltip carries the explanation.
-- **Mute state on OUT (2026-06-14)**: symmetric to IN — when the system output is muted (the mute key / `set volume output muted`), the OUT zone renders `OUT⊘` + red struck-through device name + red level. Detection is a pure 1Hz property read, `FCReadOutputMute` = `kAudioDevicePropertyMute` on the **output scope** main element of the default output device. There is NO silence-meter/IOProc path (that's input-only — outputs have no analog mute button to catch), so the HAL flag is the whole signal.
-  - **Why `FCReadOutputMute` must NOT gate on `AudioObjectHasProperty` (the one asymmetry vs `FCReadInputMute`):** on the OUTPUT scope, `AudioObjectHasProperty` returns FALSE _even when the property is readable_ (macOS quirk, confirmed on this Mac across built-in / Bluetooth / virtual by a toggle probe). Gating on it would make output mute silently always-NO. `AudioObjectGetPropertyData` self-gates instead — it errors on devices that truly lack the property (→ NO) and returns 0 where there's no independent HAL mute.
-  - **Coverage / honesty:** Bluetooth (AirPods) tracks the system mute exactly. Built-in speakers and virtual devices have no independent HAL mute — the volume-key mute lives in the OS mixer, not the device — so they read 0 (unmuted) and the OUT zone simply never shows `⊘`. We deliberately do NOT treat volume==0 as muted (would false-positive when the user just turns the level down, and on HDMI/DP sinks). Detection verified empirically (on-device mute-toggle probe) + on-screen, not by headless unit test; the unit suite only locks the unknown-device nil-guard (`test_mute_readers_guard`).
+- **Mute state on OUT (2026-06-14, coverage corrected 2026-11-29)**: symmetric to IN. When the system output is muted, however it was muted (the mute key, `set volume output muted`, the Sound settings, another app, or the OUT zone itself), the OUT zone renders `OUT⊘` + red struck-through device name + red level. Detection is a 1 Hz property read, `FCReadOutputMuteState`: `kAudioDevicePropertyMute` on the output scope's main element, else every channel element (muted only when all are). There is no silence-meter path for outputs; the HAL flag is the whole signal. We deliberately do NOT treat volume 0 as muted (it would false-positive when the level is just turned down, and on HDMI/DP sinks).
+  - **The 2026-06-14 coverage note was wrong on macOS 26.** It said built-in speakers and virtual devices have no independent HAL mute and always read 0. Re-measured 2026-11-29 on an M3 Max, macOS 26.7.1, with `scripts/audio-diagnostics/fc-output-mute-volume-probe.m`: the built-in speakers' main-element mute is present (`AudioObjectHasProperty` YES), settable, and follows `set volume output muted` exactly, and `get volume settings` agrees with every HAL write. The clock showed `OUT⊘` for an AppleScript mute. The coreaudiod log names the same control for both (`LogVolumeChangeForServerSideControl … control scope 'outp', control element 0, mute: 1`). BlackHole 2ch has the same main-element controls. The readers still never gate on `AudioObjectHasProperty`, which in 2026-06 answered NO for a readable output mute.
+- **Output mute and level (2026-11-29)**: see the section of that name below.
 - **Change flash**: a device or level change blinks the affected text amber for ~1.4s (`kFlashSecs`), then decays to white on the next tick — external changes (volume keys, other apps) catch the eye.
 
 | default key       | type | default | meaning                        |
 | ----------------- | ---- | ------- | ------------------------------ |
 | `AudioBarEnabled` | BOOL | `YES`   | master on/off (also in menu)   |
 | `AudioBarStep`    | int  | `5`     | −/+ click step %, clamped 1–25 |
+
+## Output mute and level (`OutputVolumeControl`, 2026-11-29)
+
+**Symptom.** The owner wanted to turn the room speakers down rather than silence everything, and found the OUT controls unable to help: there was no way to mute or unmute from the clock, and −/+ on a muted output changed the number but stayed silent. Measured root cause: the OUT zone could read the system mute but had no control that writes it, and −/+ wrote `kAudioDevicePropertyVolumeScalar`, which leaves the mute flag set (probe, 2026-11-29: a scalar write of 0.05 left `mute=1`; `get volume settings` still said `output muted:true`). The volume keys do something else: the coreaudiod log shows each key press writing the level and `mute: 0` together.
+
+**What a click does now.** One module, `Sources/core/OutputVolumeControl.{h,m}`, decides and writes every OUT action; the zone view only routes clicks (`FCAudioZoneHitAt`):
+
+| Gesture on OUT                  | Unmuted output     | Muted output                    |
+| ------------------------------- | ------------------ | ------------------------------- |
+| Click `OUT` or the level number | mute               | unmute, at the level it had     |
+| `+`                             | one step up        | unmute only, level unchanged    |
+| `−`                             | one step down      | one step down, stays muted      |
+| Scroll up                       | one fine step up   | nothing                         |
+| Scroll down                     | one fine step down | one fine step down, stays muted |
+
+- **Level** is `kAudioHardwareServiceDeviceProperty_VirtualMainVolume`, the property the volume keys and the Sound settings slider move. Apple's header: it "represents the value of the volume control … If the device has a true main volume control, this property directly controls that. If the device has individual channel volume controls, this property will apply to those identified by the device's preferred multi-channel layout … Note that this control maintains the relative balance between all the channels it affects." It is read and written with `AudioObjectGetPropertyData`/`SetPropertyData` (the `AudioHardwareService*` functions are deprecated since 10.11; only the selector comes from AudioToolbox). Devices without it fall back to the volume-scalar reader and writer. The read feeds the displayed number too, so the number is what the keys see.
+- **Mute** is `kAudioDevicePropertyMute`, output scope, main element when settable, else every channel element: eqMac's rule.
+- **Steps** snap to a grid (`FCSnapOutputLevel`): 1/16 by default, the volume keys' step, or `AudioBarStep` percent when the owner set one; scroll uses 1/64, the keys' ⌥⇧ step. An off-grid level lands on the next grid point, so one click never moves more than one step.
+- **Safety rules**, encoded in the pure `FCPlanOutputAction` and locked by a sweep over every level, mute state and action (`test_output_plan_safety_sweep`): nothing raises the level by itself, and a raise is at most one step; only a click unmutes (the toggle, or `+`); `+` on a muted output only unmutes, so one click never makes sound both come back and get louder; while muted, scrolling up does nothing, so a scroll can't build up a loud level behind the mute; and OUT ignores trackpad momentum (inertia) events altogether, so the level moves only while a finger does. A device with no mute or volume control shows `✗ this output has no mute control` (or volume) in place of the name for 2.5 s.
+- **Judgement calls (2026-11-29).** The volume keys also unmute on volume-down and raise on volume-up from mute; the bar deliberately does neither, because the owner's rule is "never louder than I chose, and unmute only on my click". `−` on a muted output lowers silently, which is never louder. The change flash and the pull-out menu are unchanged. The IN zone is unchanged.
+- **Threading.** Each action is one read-plan-write block on the audio bar's HAL queue (`-performOutputAction:step:`), followed by the usual read, so a burst of clicks applies in order and the snapshot catches up within a read.
+
+**Test hook.** `AudioBarOutputDeviceOverride` (a string, meant only for the launch-argument domain) pins the OUT zone, its display and its writes, to a named output device instead of the default output: `open -n FloatingClock.app --args -AudioBarOutputDeviceOverride "BlackHole 2ch"`. A name that matches no output device gives no OUT device at all, never the default, so a missed test target can't fall through to the speakers. Read once at launch.
+
+**Probes.** `scripts/audio-diagnostics/fc-output-mute-volume-probe.m` is read-only: mute, volume scalar and VirtualMainVolume per element for any device. `fc-output-control-probe.m` links the app's own `OutputVolumeControl.m` and drives `FCApplyOutputAction`, the click's code path, against a named device. It refuses the default output, the default system output, the default input and any device in use, checks each step against the table above, and puts the device back as it found it. Run on BlackHole 2ch, 2026-11-29: all 10 steps matched and the device was restored. The real output was only ever read.
+
+**Owner's check on the real output** (the bar never writes the speakers during development): (1) click `OUT`: it turns red `OUT⊘` and the Mac goes silent; click it again: sound returns at the same level. (2) Press the mute key, then click `+` once: sound returns at the same level, and the next `+` raises one notch, like the volume key.
+
+**Sources** (fetched 2026-11-29):
+
+- Apple, `AudioToolbox/AudioHardwareService.h` (macOS SDK), quoted above; reference page <https://developer.apple.com/documentation/audiotoolbox/kaudiohardwareservicedeviceproperty_virtualmainvolume>.
+- Hammerspoon `hs.audiodevice:setVolume` writes VirtualMainVolume on the output scope, main element; `setMuted` writes `kAudioDevicePropertyMute` on the main element: <https://github.com/Hammerspoon/hammerspoon/blob/master/extensions/audiodevice/libaudiodevice.m>.
+- When BackgroundMusic copies a level onto a device it tries the main volume control first, then, "Couldn't find a main volume control to set, so try to find a virtual one", then each channel; its mute copy notes "TODO: Support for devices that have per-channel mute controls but no main mute control": <https://github.com/kyleneideck/BackgroundMusic/blob/master/BGMApp/BGMApp/BGMAudioDevice.cpp>.
+- eqMac's `mute` uses the main element when it can, else "`(1...self.channels(direction: .playback).intValue).allSatisfy { self.isMuted(channel: UInt32($0), direction: .playback) ?? false }`", and writes each channel the same way: <https://github.com/bitgapp/eqMac/blob/master/native/app/Source/Extensions/AudioDevice.swift>.
+- A classic set-volume snippet clears mute after setting the level, "// make sure we're not muted": <https://gist.github.com/atr000/205140>. The volume keys do the same (coreaudiod log above); the bar does it only on a click.
+
+**Per-app volume: a possible later feature, not built.** The state of the art for "turn one noisy app down, leave the rest" is a Core Audio process tap (macOS 14.2+): a `CATapDescription` on that app's processes with `muteBehavior = CATapMutedWhenTapped`, inside a private aggregate device with the real output, and an IOProc that plays the tapped audio back scaled. Apple: "Taps can also mute the process output so that the process will no longer play to the speaker or selected audio device, and all process output will go to the tap" (<https://developer.apple.com/documentation/coreaudio/capturing-system-audio-with-core-audio-taps>); the SDK header defines `CATapMutedWhenTapped` as "Audio is captured by the tap and also sent to the audio hardware until the tap is read by another audio client. For the duration of the read activity on the tap no audio is sent to the audio hardware." ShutUpTheMac shows it working without a driver: "A `CATapDescription` tap on the app's processes, with `muteBehavior = .mutedWhenTapped` — while we read the tap, the app's audio does not reach the hardware", with "macOS 26+ for bundle-ID taps and process restore" (<https://github.com/oguzzkk/ShutUpTheMac>). SoundSource does the same job with its own plugin: "SoundSource uses the ARK Plugin to route audio on your Mac according to your settings", and "Audio first flows through any per-app adjustments which are configured, and then through any system output device adjustments" (<https://www.rogueamoeba.com/support/manuals/soundsource/?print=true>). The clock already holds the needed permission (System Audio Recording Only, for `OutputLevelTap`) and the tap plumbing, so a per-app OUT menu is feasible. Costs: a real-time IOProc per tapped app while it plays (the level tap's cost, per app), the purple recording dot while active, added latency, and helper processes (browsers, Electron) that need grouping by bundle ID. Recorded in [roadmap.md](./roadmap.md).
 
 ## Level meters (`LevelMeterIndicator`, 2026-10-15)
 
@@ -114,31 +152,31 @@ Device batteries come from three places, merged by name (`FCMergeBluetoothDevice
 
 **Cost.** Nothing is read on every tick:
 
-| Read | When it runs |
-| --- | --- |
+| Read                            | When it runs                                                                                                                                                     |
+| ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Battery and accessory batteries | Again on their IOPS change notifications (`IOPSNotificationCreateRunLoopSource`, `IOPSAccNotificationCreateRunLoopSource`), or every 10 s and 15 s respectively. |
-| Bluetooth power | Every 3 s. |
-| Paired devices | Every 15 s, and at once on an IOBluetooth connect or disconnect notification. |
-| HID batteries | Every 30 s. |
+| Bluetooth power                 | Every 3 s.                                                                                                                                                       |
+| Paired devices                  | Every 15 s, and at once on an IOBluetooth connect or disconnect notification.                                                                                    |
+| HID batteries                   | Every 30 s.                                                                                                                                                      |
 
 The device list is the read that costs `bluetoothd` work: Stats issue #3623 measured about 20 XPC messages a second from a 1 s reader.
 
 **Measured cost (2026-11-15, M3 Max, macOS 26).** Taken the way [brightness-rail.md](./brightness-rail.md) § Cost prescribes: a CPU-time delta (`ps -o time=` sampled twice), here over 60 s windows, with the rail switched on and off in turn and 5 s to settle before each window. Bluetooth was on, nothing was connected, and the battery was held on AC.
 
-| Rail | Window 1 | Window 2 | Mean |
-| --- | --- | --- | --- |
-| On | 2.450 % | 2.350 % | 2.40 % |
-| Off | 2.333 % | 2.133 % | 2.23 % |
+| Rail | Window 1 | Window 2 | Mean   |
+| ---- | -------- | -------- | ------ |
+| On   | 2.450 %  | 2.350 %  | 2.40 % |
+| Off  | 2.333 %  | 2.133 %  | 2.23 % |
 
 The rail adds about 0.17 percentage points. That is the size of the noise between two windows in the same state (0.10 to 0.20 points), but it was higher in both pairs, so it is small rather than zero. Re-measure after any change to the read cadences above.
 
 **Shortcut and tip.** `floating-clock --bluetooth on|off|toggle` posts `<bundle id>.bluetooth.power` (userInfo `state`), and the running clock acts on it whether or not the rail is showing. The Bluetooth permission therefore stays with the clock, whatever runs the command; an unknown state prints the usage and exits 64. The tip is the chord of the hotkey whose command is `floating-clock … --bluetooth toggle`, read from the JSON file named by `PowerRailHotkeyRegistry`: `{"v":1,"hotkeys":[{"id","keys","run":[argv],"apps":[…]}]}`, re-read when its mtime changes. A hotkey daemon that publishes its registrations there makes the tip follow every re-bind. With no file the rail shows no tip.
 
-| default key               | type   | default    | meaning                                                                  |
-| ------------------------- | ------ | ---------- | ------------------------------------------------------------------------ |
-| `PowerRailEnabled`        | BOOL   | `NO`       | master on/off (menu: Show Power Rail; rail menu: Hide Power Rail)        |
-| `PowerRailBatteryFields`  | array  | all six    | optional battery fields on the bar: `time power adapter health cycles temp` |
-| `PowerRailHotkeyRegistry` | string | (none)     | path to the hotkey registry JSON the tip is read from; `~` expands       |
+| default key               | type   | default | meaning                                                                     |
+| ------------------------- | ------ | ------- | --------------------------------------------------------------------------- |
+| `PowerRailEnabled`        | BOOL   | `NO`    | master on/off (menu: Show Power Rail; rail menu: Hide Power Rail)           |
+| `PowerRailBatteryFields`  | array  | all six | optional battery fields on the bar: `time power adapter health cycles temp` |
+| `PowerRailHotkeyRegistry` | string | (none)  | path to the hotkey registry JSON the tip is read from; `~` expands          |
 
 Off by default in the public build, because listing Bluetooth devices asks for the Bluetooth permission. Code: `Sources/core/{PowerRailModel,PowerRailReaders,PowerStatusIndicator}.{h,m}`; tests: `tests/test_power_rail.m`.
 
