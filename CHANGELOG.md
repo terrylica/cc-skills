@@ -1,3 +1,19 @@
+# [35.2.0](https://github.com/terrylica/cc-skills/compare/v35.1.1...v35.2.0) (2026-11-29)
+
+
+### Features
+
+* **floating-clock:** click OUT to mute or unmute; OUT steps like the volume keys ([#154](https://github.com/terrylica/cc-skills/issues/154)) ([3fd313f](https://github.com/terrylica/cc-skills/commit/3fd313fedbc382aa92ab492c91f829f5064df6f4))
+
+The audio bar's OUT zone could show the system output mute but not clear it: there was no mute control at all, and -/+ wrote kAudioDevicePropertyVolumeScalar, which leaves the mute flag set, so a muted output stayed silent however far the number moved. Measured on macOS 26.7.1 with the new read-only probe: the built-in speakers' main-element mute follows `set volume output muted` exactly (the 2026-06-14 note that built-in outputs always read 0 was wrong here), and each volume-key press writes the level and mute 0 together.
+
+- New OutputVolumeControl module decides and writes every OUT action: level through VirtualMainVolume (what the volume keys and the Sound slider move), mute on the main element or else every channel element.
+- Click OUT or the OUT level toggles mute; - and + step on a 1/16 grid (or AudioBarStep when set); scroll steps 1/64.
+- Safety rules locked by a sweep test: nothing raises the level on its own, a raise is one step per click, only a click unmutes, + on a muted output only unmutes at the level it had, scroll never raises while muted, and trackpad momentum is ignored on OUT.
+- AudioBarOutputDeviceOverride launch-argument test hook pins OUT to a device nobody listens to; a missing name never falls back to the default output.
+- Probes: fc-output-mute-volume-probe (read-only, per element) and fc-output-control-probe (drives FCApplyOutputAction on a named non-default, idle device and restores it). BlackHole 2ch: 10/10 steps.
+- Docs: overlay-indicators section with sources, CLAUDE.md fifth system mutation, runtime preferences, per-app volume (process taps) on the roadmap.
+
 ## [35.1.1](https://github.com/terrylica/cc-skills/compare/v35.1.0...v35.1.1) (2026-11-28)
 
 
