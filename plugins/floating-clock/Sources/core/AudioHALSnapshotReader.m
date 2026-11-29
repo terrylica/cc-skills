@@ -1,5 +1,6 @@
 #import "AudioHALSnapshotReader.h"
 #import "CoreAudioDeviceHALHelpers.h"
+#import "OutputVolumeControl.h"   // FCReadOutputLevel: VirtualMainVolume, what the volume keys move
 
 static NSArray<NSDictionary<NSString *, id> *> *FCNamedDevicesForScope(NSArray<NSNumber *> *all, BOOL input) {
     NSMutableArray *out = [NSMutableArray array];
@@ -31,11 +32,15 @@ static NSArray<NSDictionary<NSString *, id> *> *FCNamedDevicesForScope(NSArray<N
 }
 
 + (instancetype)readFromHAL {
+    return [self readFromHALWithOutputDeviceOverride:nil];
+}
+
++ (instancetype)readFromHALWithOutputDeviceOverride:(NSString *)outputOverride {
     NSAssert(!NSThread.isMainThread, @"HAL snapshot read on the main thread (cc-skills#37)");
-    AudioObjectID inDev = FCDefaultDevice(YES), outDev = FCDefaultDevice(NO);
+    AudioObjectID inDev = FCDefaultDevice(YES), outDev = FCOutputTargetDevice(outputOverride);
     NSArray<NSNumber *> *all = FCAllDeviceIDs();   // the one device-list read for this snapshot
     return [[self alloc] initWithInDevice:inDev outDevice:outDev
-                                 inVolume:FCReadVolume(inDev, YES) outVolume:FCReadVolume(outDev, NO)
+                                 inVolume:FCReadVolume(inDev, YES) outVolume:FCReadOutputLevel(outDev)
                                   inMuted:FCReadInputMute(inDev) outMuted:FCReadOutputMute(outDev)
                                    inName:FCAudioDeviceName(inDev) outName:FCAudioDeviceName(outDev)
                                 inDevices:FCNamedDevicesForScope(all, YES) outDevices:FCNamedDevicesForScope(all, NO)
