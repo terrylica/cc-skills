@@ -1,5 +1,6 @@
 #import "AudioBarZoneView.h"
 #import "AudioStatusIndicator.h"   // owner action methods + menu hook
+#import "OutputVolumeControl.h"    // FCAudioZoneHitAt, FCOutputAction, the OUT steps
 
 // Fixed-width control cells inside each zone (points).
 static const CGFloat kGlyphW = 14.0;   // − and + hit cells
@@ -15,6 +16,9 @@ static const CGFloat kPadX   = 6.0;    // zone inner horizontal padding
     NSInteger      _lastPct;
     CFAbsoluteTime _nameFlashUntil;
     CFAbsoluteTime _levelFlashUntil;
+    // Width of the rendered "OUT "/"OUT⊘ " prefix: on the OUT zone a click left of it toggles
+    // mute (2026-11-29). Measured at render time with the prefix font.
+    CGFloat        _prefixW;
 }
 
 // Flash duration after a device/level change (user-selected extra): long
@@ -51,7 +55,8 @@ static NSTextField *FCBarLabel(NSFont *font, NSColor *color, NSTextAlignment ali
         _nameLabel.toolTip  = [NSString stringWithFormat:@"Current %@ device — click to switch to the next available %@ device", cat, cat];
         _minusLabel.toolTip = [NSString stringWithFormat:@"Lower %@ level (scroll for fine adjust)", cat];
         _plusLabel.toolTip  = [NSString stringWithFormat:@"Raise %@ level (scroll for fine adjust)", cat];
-        _levelLabel.toolTip = [NSString stringWithFormat:@"Current %@ level (0–100)", cat];
+        _levelLabel.toolTip = isInput ? @"Current input level (0–100): top half raises, bottom half lowers"
+                                      : @"Output level (0–100): click to mute or unmute";
 
         [self addSubview:_nameLabel];
         [self addSubview:_minusLabel];
@@ -108,16 +113,19 @@ static NSTextField *FCBarLabel(NSFont *font, NSColor *color, NSTextAlignment ali
     if (muted) nameAttrs[NSStrikethroughStyleAttributeName] = @(NSUnderlineStyleSingle);
 
     NSMutableAttributedString *s = [[NSMutableAttributedString alloc] init];
-    [s appendAttributedString:[[NSAttributedString alloc]
+    NSAttributedString *prefix = [[NSAttributedString alloc]
         initWithString:(self.isInput ? (muted ? @"IN⊘ " : @"IN ") : (muted ? @"OUT⊘ " : @"OUT "))
             attributes:@{ NSFontAttributeName: [NSFont monospacedSystemFontOfSize:10 weight:NSFontWeightHeavy],
-                          NSForegroundColorAttributeName: tint }]];
+                          NSForegroundColorAttributeName: tint }];
+    _prefixW = ceil(prefix.size.width);
+    [s appendAttributedString:prefix];
     [s appendAttributedString:[[NSAttributedString alloc] initWithString:name
                                                                attributes:nameAttrs]];
     self.nameLabel.attributedStringValue = s;
     if (nameChanged) {
-        self.nameLabel.toolTip = [NSString stringWithFormat:@"%@ — click to switch to the next available %@ device",
-                                  name, self.isInput ? @"input" : @"output"];
+        self.nameLabel.toolTip = self.isInput
+            ? [NSString stringWithFormat:@"%@ — click to switch to the next available input device", name]
+            : [NSString stringWithFormat:@"%@ — click OUT to mute or unmute, click the name to switch to the next output device", name];
     }
 
     self.levelLabel.stringValue = (pct < 0) ? @"--" : [NSString stringWithFormat:@"%ld", (long)pct];
@@ -145,28 +153,39 @@ static NSTextField *FCBarLabel(NSFont *font, NSColor *color, NSTextAlignment ali
 }
 
 // Hit zones use the control frames padded to the full bar height so the
-// 20pt-tall rail is easy to hit despite 14pt-tall labels.
+// 20pt-tall rail is easy to hit despite 14pt-tall labels. Which control a
+// point lands on is FCAudioZoneHitAt (unit-tested); this method only routes.
 - (void)mouseDown:(NSEvent *)event {
     NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
-    NSInteger step = [FCAudioZoneView stepPercent];
-    if (p.x >= NSMinX(self.minusLabel.frame) && p.x < NSMaxX(self.minusLabel.frame)) {
-        [self.owner adjustVolumeForInput:self.isInput byPercent:-step];
-    } else if (p.x >= NSMinX(self.plusLabel.frame)) {
-        [self.owner adjustVolumeForInput:self.isInput byPercent:step];
-    } else if (p.x >= NSMinX(self.levelLabel.frame) && p.x < NSMaxX(self.levelLabel.frame)) {
-        // The number itself: top half nudges up, bottom half nudges down —
-        // "adjustable directly on the number" per the user requirement.
-        BOOL topHalf = p.y >= NSMidY(self.bounds);
-        [self.owner adjustVolumeForInput:self.isInput byPercent:(topHalf ? step : -step)];
-    } else {
-        [self.owner cycleDeviceForInput:self.isInput];
+    FCAudioZoneHit hit = FCAudioZoneHitAt(self.isInput, p.x, p.y >= NSMidY(self.bounds),
+                                          NSMinX(self.nameLabel.frame) + _prefixW + 2.0,
+                                          NSMinX(self.minusLabel.frame), NSMinX(self.levelLabel.frame),
+                                          NSMaxX(self.levelLabel.frame), NSMinX(self.plusLabel.frame));
+    if (hit == FCAudioZoneHitCycleDevice) { [self.owner cycleDeviceForInput:self.isInput]; return; }
+    if (!self.isInput) {
+        // OUT (2026-11-29): the volume keys' rules — see OutputVolumeControl.h.
+        FCOutputAction action = hit == FCAudioZoneHitToggleMute ? FCOutputActionToggleMute
+                              : hit == FCAudioZoneHitStepUp     ? FCOutputActionStepUp
+                                                                : FCOutputActionStepDown;
+        [self.owner performOutputAction:action step:[FCAudioZoneView outputStep]];
+        return;
     }
+    NSInteger step = [FCAudioZoneView stepPercent];
+    [self.owner adjustVolumeForInput:YES byPercent:(hit == FCAudioZoneHitStepUp ? step : -step)];
 }
 
 - (void)scrollWheel:(NSEvent *)event {
     CGFloat dy = event.scrollingDeltaY;
     if (dy == 0.0) return;
-    [self.owner adjustVolumeForInput:self.isInput byPercent:(dy > 0 ? 2 : -2)];
+    if (!self.isInput) {
+        // Only the finger moves the output level: a trackpad's momentum events keep coming after
+        // the finger lifts, and would otherwise keep raising the speakers on their own (2026-11-29).
+        if (event.momentumPhase != NSEventPhaseNone) return;
+        [self.owner performOutputAction:(dy > 0 ? FCOutputActionFineUp : FCOutputActionFineDown)
+                                   step:FCOutputFineStep];
+        return;
+    }
+    [self.owner adjustVolumeForInput:YES byPercent:(dy > 0 ? 2 : -2)];
 }
 
 // Pull-out device-selection menu (2026-06-11). AppKit calls -menuForEvent:
@@ -176,6 +195,12 @@ static NSTextField *FCBarLabel(NSFont *font, NSColor *color, NSTextAlignment ali
 // OUT zones each ask for their own scope — fully independent menus.
 - (NSMenu *)menuForEvent:(NSEvent *)event {
     return [self.owner deviceSelectionMenuForInput:self.isInput];
+}
+
+// OUT step: AudioBarStep when the owner set one, else 1/16 like the volume keys.
++ (float)outputStep {
+    if ([[NSUserDefaults standardUserDefaults] objectForKey:@"AudioBarStep"] == nil) return FCOutputKeyStep;
+    return (float)[FCAudioZoneView stepPercent] / 100.0f;
 }
 
 + (NSInteger)stepPercent {

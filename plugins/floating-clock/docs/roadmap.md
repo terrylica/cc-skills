@@ -7,6 +7,7 @@
 - Holiday awareness (bundled annual JSON per exchange, refreshed yearly)
 - System appearance (light/dark) auto-adjust of themes
 - Copy Time / Copy segments keyboard shortcuts (requires global event tap for LSUIElement)
+- Per-app output level for noisy apps (2026-11-29, owner request context: turn one app down instead of the whole Mac). Feasible with a Core Audio process tap per app (`CATapMutedWhenTapped` + private aggregate + scaling IOProc, macOS 14.2+; bundle-ID restore on macOS 26); the clock already holds the System Audio Recording permission. Research, costs and sources: [overlay-indicators.md](./overlay-indicators.md) § Output mute and level.
 
 ## Tier-3
 
