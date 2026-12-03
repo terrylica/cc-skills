@@ -8,6 +8,7 @@
  */
 
 import type { Category, Urgency, TriageItem } from "./triage.js";
+import { withBotFooter } from "./bot-footer.js";
 
 // --- Category & Urgency Display ---
 
@@ -230,6 +231,9 @@ export function formatEmailReadView(raw: string): string {
 export async function sendTelegramMessage(chatId: string, html: string): Promise<boolean> {
   const token = Bun.env.TELEGRAM_BOT_TOKEN;
   if (!token) throw new Error("TELEGRAM_BOT_TOKEN not set");
+
+  // one footer block, the bot inside its line (bot-footer.ts); a text with a hand-written bot line is refused
+  html = await withBotFooter(html, { token, name: Bun.env.ORCA_BOT_NAME ?? "Gmail Commander", html: true });
 
   const resp = await fetch(
     `https://api.telegram.org/bot${token}/sendMessage`,

@@ -49,6 +49,8 @@ On a shared host each person has their own profile file (`~/.config/cc-skills/tl
 
 The footer's time zone is the machine's: set `TZ` on a host kept on UTC if messages should show local time.
 
+An Orca bot session sets `ORCA_BOT_NAME` and `ORCA_BOT_ID` (and Claude Code supplies `CLAUDE_CODE_SESSION_ID`); its sends then carry the bot inside the one footer line (see [send-message](../send-message/SKILL.md#session-reference-footer-automatic--project-policy)). A person's profile sets neither.
+
 ## Auth is non-interactive (3 steps)
 
 The Bash tool has no stdin, so the CLI never prompts. Authentication is split into `send-code` (requests the code) and `sign-in` (submits it). Get the code from the user with **AskUserQuestion** between the two steps.
