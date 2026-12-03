@@ -1,0 +1,268 @@
+{
+ "title": "Synthetic backend-shaped conversation",
+ "create_time": 1796300000.0,
+ "update_time": 1796300005.0,
+ "mapping": {
+  "root": {
+   "id": "root",
+   "message": null,
+   "parent": null,
+   "children": [
+    "u1"
+   ]
+  },
+  "u1": {
+   "id": "u1",
+   "message": {
+    "id": "u1",
+    "author": {
+     "role": "user",
+     "metadata": {}
+    },
+    "create_time": 1796300000.0,
+    "update_time": 1796300000.0,
+    "content": {
+     "content_type": "text",
+     "parts": [
+      "Plot a sine wave and cite a source."
+     ]
+    },
+    "status": "finished_successfully",
+    "end_turn": true,
+    "weight": 1.0,
+    "metadata": {
+     "attachments": [
+      {
+       "id": "file-ATTACH0001",
+       "name": "data.csv",
+       "size": 120,
+       "mime_type": "text/csv"
+      }
+     ]
+    },
+    "recipient": "all"
+   },
+   "parent": "root",
+   "children": [
+    "a1",
+    "a1b"
+   ]
+  },
+  "a1": {
+   "id": "a1",
+   "message": {
+    "id": "a1",
+    "author": {
+     "role": "assistant",
+     "metadata": {}
+    },
+    "create_time": 1796300001.0,
+    "update_time": 1796300001.0,
+    "content": {
+     "content_type": "text",
+     "parts": [
+      "I will run code."
+     ]
+    },
+    "status": "finished_successfully",
+    "end_turn": true,
+    "weight": 1.0,
+    "metadata": {
+     "model_slug": "gpt-5",
+     "parent_id": "u1"
+    },
+    "recipient": "python"
+   },
+   "parent": "u1",
+   "children": [
+    "c1"
+   ]
+  },
+  "c1": {
+   "id": "c1",
+   "message": {
+    "id": "c1",
+    "author": {
+     "role": "assistant",
+     "metadata": {}
+    },
+    "create_time": 1796300002.0,
+    "update_time": 1796300002.0,
+    "content": {
+     "content_type": "code",
+     "language": "python",
+     "response_format_name": null,
+     "text": "import math\nprint(math.sin(1))"
+    },
+    "status": "finished_successfully",
+    "end_turn": false,
+    "weight": 1.0,
+    "metadata": {
+     "model_slug": "gpt-5"
+    },
+    "recipient": "python"
+   },
+   "parent": "a1",
+   "children": [
+    "o1"
+   ]
+  },
+  "o1": {
+   "id": "o1",
+   "message": {
+    "id": "o1",
+    "author": {
+     "role": "tool",
+     "name": "python",
+     "metadata": {}
+    },
+    "create_time": 1796300003.0,
+    "update_time": 1796300003.0,
+    "content": {
+     "content_type": "execution_output",
+     "text": "0.8414709848078965"
+    },
+    "status": "finished_successfully",
+    "end_turn": false,
+    "weight": 1.0,
+    "metadata": {
+     "aggregate_result": {
+      "status": "success",
+      "code": "print(1)"
+     }
+    },
+    "recipient": "assistant"
+   },
+   "parent": "c1",
+   "children": [
+    "a2"
+   ]
+  },
+  "a2": {
+   "id": "a2",
+   "message": {
+    "id": "a2",
+    "author": {
+     "role": "assistant",
+     "metadata": {}
+    },
+    "create_time": 1796300004.0,
+    "update_time": 1796300004.0,
+    "content": {
+     "content_type": "multimodal_text",
+     "parts": [
+      "sin(1) = 0.84. See the plot and [the docs](https://docs.python.org/3/library/math.html).",
+      {
+       "content_type": "image_asset_pointer",
+       "asset_pointer": "file-service://file-IMG000000001",
+       "size_bytes": 2048,
+       "width": 640,
+       "height": 480,
+       "fovea": null,
+       "metadata": {
+        "dalle": null
+       }
+      }
+     ]
+    },
+    "status": "finished_successfully",
+    "end_turn": true,
+    "weight": 1.0,
+    "metadata": {
+     "model_slug": "gpt-5",
+     "citations": [
+      {
+       "start_ix": 10,
+       "end_ix": 20,
+       "metadata": {
+        "type": "webpage",
+        "title": "math \u2014 Mathematical functions",
+        "url": "https://docs.python.org/3/library/math.html",
+        "text": ""
+       }
+      }
+     ],
+     "content_references": [
+      {
+       "matched_text": "\u30101\u2020docs\u3011",
+       "start_idx": 30,
+       "end_idx": 40,
+       "type": "grouped_webpages",
+       "items": [
+        {
+         "title": "Python math",
+         "url": "https://docs.python.org/3/library/math.html",
+         "snippet": "math functions"
+        }
+       ]
+      },
+      {
+       "type": "image_inline",
+       "url": "https://example.invalid/a.png",
+       "title": "inline"
+      }
+     ],
+     "attachments": [
+      {
+       "id": "file-IMG000000001",
+       "name": "plot.png",
+       "mime_type": "image/png",
+       "width": 640,
+       "height": 480
+      }
+     ],
+     "some_future_field": {
+      "kept": true
+     }
+    },
+    "recipient": "all",
+    "a_future_message_key": "kept"
+   },
+   "parent": "o1",
+   "children": []
+  },
+  "a1b": {
+   "id": "a1b",
+   "message": {
+    "id": "a1b",
+    "author": {
+     "role": "assistant",
+     "metadata": {}
+    },
+    "create_time": 1796300001.5,
+    "update_time": 1796300001.5,
+    "content": {
+     "content_type": "text",
+     "parts": [
+      "Alternate regenerated answer: sine is sin(x)."
+     ]
+    },
+    "status": "finished_successfully",
+    "end_turn": true,
+    "weight": 1.0,
+    "metadata": {
+     "model_slug": "gpt-5"
+    },
+    "recipient": "all"
+   },
+   "parent": "u1",
+   "children": []
+  }
+ },
+ "moderation_results": [],
+ "current_node": "a2",
+ "conversation_id": "11111111-2222-3333-4444-555555555555",
+ "conversation_template_id": null,
+ "gizmo_id": null,
+ "is_archived": false,
+ "safe_urls": [
+  "https://docs.python.org/3/library/math.html"
+ ],
+ "default_model_slug": "gpt-5",
+ "id": "11111111-2222-3333-4444-555555555555",
+ "an_unknown_top_level_field": [
+  1,
+  2,
+  3
+ ]
+}

@@ -6,7 +6,7 @@ Route scrape requests to the correct backend based on URL pattern.
 
 | URL Pattern                 | Scraper   | Why                                      | Endpoint                                   |
 | --------------------------- | --------- | ---------------------------------------- | ------------------------------------------ |
-| `chatgpt.com/share/*`       | Firecrawl | JS-rendered SPA; Jina truncates it badly | `POST https://api.firecrawl.dev/v2/scrape` |
+| `chatgpt.com/share/*`       | chatgpt-archive | The page carries every turn and every widget's source in its own stream; Firecrawl loses widget state; Jina truncates | `Skill(chatgpt-archive:chatgpt-conversation-extract)`, `share <url>` |
 | `gemini.google.com/share/*` | Firecrawl | JS-heavy SPA, needs a headless browser   | `POST https://api.firecrawl.dev/v2/scrape` |
 | `claude.ai/artifacts/*`     | Firecrawl | JS-rendered                              | `POST https://api.firecrawl.dev/v2/scrape` |
 | Simple static pages         | Either    | Jina is one GET and adequate             | `https://r.jina.ai/{URL}`                  |

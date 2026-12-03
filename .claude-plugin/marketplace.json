@@ -114,6 +114,30 @@
       "strict": false
     },
     {
+      "name": "chatgpt-archive",
+      "description": "Lossless, machine-readable extraction of a ChatGPT conversation for postmortem analysis: per-turn JSON plus Markdown with widget source and state, citations with URLs, assets, models, timestamps and branches. Mode A decodes a public share page's React Router stream with curl (no login); Mode B runs in the owner's own signed-in tab; the official export is accepted too. A completeness check fails loudly.",
+      "version": "35.2.0",
+      "source": "./plugins/chatgpt-archive",
+      "category": "productivity",
+      "author": {
+        "name": "terrylica",
+        "url": "https://github.com/terrylica"
+      },
+      "keywords": [
+        "chatgpt",
+        "share",
+        "conversation",
+        "export",
+        "turbo-stream",
+        "widgets",
+        "citations",
+        "postmortem",
+        "lossless",
+        "archive"
+      ],
+      "strict": false
+    },
+    {
       "name": "chrome-profiles",
       "description": "Let Claude Code drive your everyday Google Chrome on macOS - choose a profile by account email, zero-click control of a signed-in profile via Microsoft's Playwright Extension (one setup command per account, stale-token detection and rotation), list and close any tab of any profile without a dialog, the chrome://inspect auto-connect server, and when not to use a real browser at all",
       "version": "35.2.0",

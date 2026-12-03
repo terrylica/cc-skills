@@ -8,6 +8,16 @@ Reverse chronological — newest entries on top.
      identity block in SKILL.md contains no parameter-expansion defaults. Removing the quotation
      would delete the evidence for the fix. -->
 
+## 2026-12-03 — ChatGPT shares route to `chatgpt-archive`, not Firecrawl
+
+**Trigger**: The operator measured one share (`https://chatgpt.com/share/6b11b757-232c-83e8-8f03-b18885979ce2`) three ways and found Firecrawl's markdown lossy where it matters for postmortem analysis.
+
+**Measured (operator, 2026-12-03)**: a plain `curl -sL` with a browser User-Agent returns HTTP 200 and about 1.99 MB of HTML that holds every turn in the React Router stream (`window.__reactRouterContext` plus `streamController.enqueue("...")` chunks, turbo-stream encoded), with each widget's full DSL source, for example `{@body const [threshold,setThreshold]=DIL.useState(65)}` and `<card><title>Adaptive forecasting resolution</title>...<slider min={30} max={95} step={5} value={threshold} .../>`. Firecrawl's markdown of the same page is 100,647 chars: widget titles survive but state and values do not ("Current value unavailable", "## %", "# / 6"), and there are no "You said" or "ChatGPT said" markers. Firecrawl's `rawHtml` does contain the payload.
+
+**Measured (author, same day, live re-fetch at 11:59 PCT (UTC−7), 1,986,171 bytes)**: the new decoder reads 62 nodes and 61 messages (4 user, 30 assistant, 14 system, 13 tool), 3 visible turns, 26 widgets with state and element source verbatim, 661 unique citation URLs in 1,312 records (arxiv.org, ideas.repec.org and nber.org among them), and the last message; its completeness check passes 27 of 27 and the archive rebuilds the source conversation exactly. A second share (`6b11c074-0ed4-83e8-bdc9-6ccc6a319b03`, 1,446,955 bytes) decodes to 33 nodes and 32 messages (2 user, 14 assistant, 9 system, 7 tool), 1 turn, 18 widgets and 367 unique URLs in 935 records, also 27 of 27.
+
+**Change**: the decision tree, `url-routing.md` and `frontmatter-schema.md` now send ChatGPT shares to `Skill(chatgpt-archive:chatgpt-conversation-extract)`. Firecrawl remains the route for Gemini and Claude shares, and a fallback for ChatGPT if the page format changes and the decoder refuses it.
+
 ## 2026-09-06 — the identity preflight asked the wrong account, in a bare shell
 
 - **Real, reproducible, and it blocked a correct archival.** The preflight runs inside `/usr/bin/env bash << 'IDENTITY_EOF'`. That is a NEW process, so it does not inherit the interactive shell's functions — and on a machine using owner-per-path, `gh` at the prompt is a shell function that sets `GH_CONFIG_DIR` from the per-repository `gh.configdir` git config key. The heredoc called the raw binary instead and got the globally-active account.

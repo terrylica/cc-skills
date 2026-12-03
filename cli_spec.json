@@ -1,6 +1,116 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "commands": {
+    "plugins/chatgpt-archive/skills/chatgpt-conversation-extract/scripts/chatgpt_extract.py": {
+      "additionalProperties": false,
+      "description": "Lossless extraction of a ChatGPT conversation (JSON + Markdown).",
+      "properties": {
+        "--all": {
+          "default": false,
+          "description": "every conversation in the account",
+          "type": "boolean",
+          "x-option-strings": [
+            "--all"
+          ]
+        },
+        "--delay-ms": {
+          "default": 600,
+          "type": "integer",
+          "x-option-strings": [
+            "--delay-ms"
+          ]
+        },
+        "--files": {
+          "default": false,
+          "description": "also download file-service:// files (best effort)",
+          "type": "boolean",
+          "x-option-strings": [
+            "--files"
+          ]
+        },
+        "--html": {
+          "description": "decode a saved page instead of fetching",
+          "type": "string",
+          "x-option-strings": [
+            "--html"
+          ]
+        },
+        "--id": {
+          "description": "conversation id (repeatable)",
+          "type": "string",
+          "x-option-strings": [
+            "--id"
+          ]
+        },
+        "--json": {
+          "default": false,
+          "type": "boolean",
+          "x-option-strings": [
+            "--json"
+          ]
+        },
+        "--keep-bootstrap": {
+          "default": false,
+          "description": "keep the requesting client's IP/ids in raw.html",
+          "type": "boolean",
+          "x-option-strings": [
+            "--keep-bootstrap"
+          ]
+        },
+        "--max": {
+          "default": 0,
+          "description": "stop listing after this many (0 = no limit)",
+          "type": "integer",
+          "x-option-strings": [
+            "--max"
+          ]
+        },
+        "--mode": {
+          "default": "backend",
+          "enum": [
+            "backend",
+            "export"
+          ],
+          "type": "string",
+          "x-option-strings": [
+            "--mode"
+          ]
+        },
+        "--out": {
+          "default": "steps.json",
+          "type": "string",
+          "x-option-strings": [
+            "--out"
+          ]
+        },
+        "dir": {
+          "type": "string",
+          "x-positional": true
+        },
+        "dst": {
+          "type": "string",
+          "x-positional": true
+        },
+        "files": {
+          "type": "string",
+          "x-positional": true
+        },
+        "src": {
+          "type": "string",
+          "x-positional": true
+        },
+        "target": {
+          "description": "https://chatgpt.com/share/<id> or the bare id",
+          "type": "string",
+          "x-positional": true
+        }
+      },
+      "required": [
+        "--out"
+      ],
+      "title": "plugins/chatgpt-archive/skills/chatgpt-conversation-extract/scripts/chatgpt_extract.py",
+      "type": "object"
+    },
     "plugins/devops-tools/skills/clickhouse-pydantic-config/scripts/generate_dbeaver_config.py": {
       "additionalProperties": false,
       "description": "Generate DBeaver config from Pydantic ClickHouse model",

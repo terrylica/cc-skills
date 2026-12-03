@@ -164,7 +164,13 @@ Route scrape requests based on URL pattern. See [url-routing.md](./references/ur
 ### Decision Tree
 
 ```
-Any JS-rendered share link (chatgpt.com/share/, gemini.google.com/share/, claude.ai/artifacts/)
+chatgpt.com/share/<id> (or chat.openai.com/share/<id>)
+  → Skill(chatgpt-archive:chatgpt-conversation-extract), Mode A: curl + decode the page's own stream.
+    Lossless: widget source and state, turn roles, citation URLs, models, timestamps. Archive its conversation.md
+    as the body and keep conversation.json beside it. Firecrawl's markdown loses widget state and the
+    "You said" / "ChatGPT said" markers (measured 2026-12-03, see the evolution log).
+
+Any other JS-rendered share link (gemini.google.com/share/, claude.ai/artifacts/)
   → Firecrawl public API (POST https://api.firecrawl.dev/v2/scrape)
   → Use curl (not WebFetch — it summarizes instead of returning raw)
 
