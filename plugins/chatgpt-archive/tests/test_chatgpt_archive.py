@@ -434,6 +434,18 @@ def test_cli_normalise_backend_file_and_zip(tmp_path: Path):
     assert (tmp_path / "b" / "11111111-2222-3333-4444-555555555555" / "conversation.json").exists()
 
 
+def test_cli_normalise_does_not_let_a_conversation_id_choose_the_path(tmp_path: Path, backend: dict):
+    evil = copy.deepcopy(backend)
+    evil["conversation_id"] = "../../escaped"
+    src = tmp_path / "in.json"
+    src.write_text(json.dumps(evil))
+    out = tmp_path / "a" / "b" / "out"
+    r = subprocess.run([sys.executable, str(SCRIPTS / "chatgpt_extract.py"), "normalise", str(src), "--out", str(out)], capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert not (tmp_path / "a" / "escaped").exists() and not (tmp_path / "escaped").exists()
+    assert [p.name for p in out.iterdir()] == ["______escaped"]
+
+
 def test_cli_page_script_writes_mcp_drive_steps(tmp_path: Path):
     out = tmp_path / "steps.json"
     r = subprocess.run([sys.executable, str(SCRIPTS / "chatgpt_extract.py"), "page-script", "--id", "abc-1", "--out", str(out)], capture_output=True, text=True)

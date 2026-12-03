@@ -23,6 +23,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import sys
 import zipfile
 from datetime import datetime, timezone
@@ -31,10 +32,13 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from chatgpt_archive.completeness import Report, check_archive, check_files  # noqa: E402
-from chatgpt_archive.normalise import SchemaError, conversations_in, normalise  # noqa: E402
+from chatgpt_archive.normalise import SchemaError, conversations_in, normalise, sha256_of  # noqa: E402
 from chatgpt_archive.render_md import render_markdown  # noqa: E402
 from chatgpt_archive.share import FetchError, fetch, scrub_bootstrap, share_url  # noqa: E402
 from chatgpt_archive.turbo_stream import TurboStreamError, decode_page, find_conversation  # noqa: E402
+
+
+MAX_MEMBER_BYTES = 1_000_000_000
 
 
 def _now() -> str:
@@ -86,9 +90,11 @@ def _load_json_inputs(path: Path) -> list:
         for info in sorted(zf.infolist(), key=lambda i: i.filename):
             name = Path(info.filename).name
             if name.startswith("conversations") and name.endswith(".json"):
-                if info.file_size > 2_000_000_000:
-                    raise SchemaError(f"{info.filename} is larger than 2 GB")
-                out.append(json.loads(zf.read(info).decode("utf-8")))
+                with zf.open(info) as fh:
+                    data = fh.read(MAX_MEMBER_BYTES + 1)  # bounded by what is really inflated, not by the header
+                if len(data) > MAX_MEMBER_BYTES:
+                    raise SchemaError(f"{info.filename} inflates to more than {MAX_MEMBER_BYTES // 10**6} MB")
+                out.append(json.loads(data.decode("utf-8")))
     if not out:
         raise SchemaError(f"no conversations*.json inside {path}")
     return out
@@ -99,10 +105,12 @@ def cmd_normalise(args: argparse.Namespace) -> int:
     out = Path(args.out)
     for f in args.files:
         for raw in (c for data in _load_json_inputs(Path(f)) for c in conversations_in(data)):
-            cid = raw.get("conversation_id") or raw.get("id") or "unknown"
+            cid = raw.get("conversation_id") or raw.get("id")
+            # an id from a file is untrusted: keep no path parts; with no id, name the folder by the content digest
+            dirname = re.sub(r"[^A-Za-z0-9_-]", "_", str(cid))[:80] if cid else sha256_of(raw)[:16]
             source = {"mode": args.mode, "input_file": Path(f).name, "converted_at": _now(), "conversation_id": cid}
             archive = normalise(raw, source)
-            target = out / cid
+            target = out / dirname
             report = _write(target, archive, None)
             print(f"{cid}: {'COMPLETE' if report.ok else 'INCOMPLETE'} -> {target}")
             if not report.ok:

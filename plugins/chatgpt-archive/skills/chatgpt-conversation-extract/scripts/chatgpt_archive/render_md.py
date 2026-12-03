@@ -12,10 +12,10 @@ from .normalise import CITE_MARKER_RE, _part_text
 VANCOUVER = ZoneInfo("America/Vancouver")
 
 
-def pct(epoch: float | None) -> str:
-    """A time as Pacific time, e.g. ``2026-12-03 13:12:05 PCT (UTC−7)``."""
+def pct(epoch: float | None) -> str | None:
+    """A time as Pacific time, e.g. ``2026-12-03 13:12:05 PCT (UTC−7)``; None when the source has no time."""
     if not isinstance(epoch, (int, float)) or isinstance(epoch, bool):
-        return "unknown time"
+        return None
     dt = datetime.fromtimestamp(epoch, tz=VANCOUVER)
     off = dt.utcoffset().total_seconds() / 3600
     sign = "+" if off >= 0 else "−"
@@ -57,10 +57,13 @@ def _cites(text: str, cite_urls: dict[str, list[str]]) -> str:
 
 def render_message(rec: dict) -> str:
     m = rec["message"]
-    bits = [m["role"] + (f" ({m['name']})" if m["name"] else ""), pct(m["create_time"])]
+    bits = [m["role"] + (f" ({m['name']})" if m["name"] else "")]
+    if pct(m["create_time"]):
+        bits.append(pct(m["create_time"]))
     if m["model_slug"]:
         bits.append(m["model_slug"])
-    bits.append(m["content_type"] or "no content")
+    if m["content_type"]:
+        bits.append(m["content_type"])
     if m["hidden"]:
         bits.append("hidden")
     if rec["path_kind"] != "current":
@@ -74,7 +77,7 @@ def render_message(rec: dict) -> str:
         body = "\n\n".join(_render_part(m, i, p, cite_urls) for i, p in enumerate(m["parts"]))
     else:
         body = m["text"]
-    sections = [head, body.strip("\n") or "_(empty)_"]
+    sections = [head, body.strip("\n")]
     cited = [c for c in m["citations"] if c["source"] != "metadata.search_result_groups"]
     found = [c for c in m["citations"] if c["source"] == "metadata.search_result_groups"]
     if cited:
@@ -110,16 +113,21 @@ def _cite_line(c: dict) -> str:
 def render_markdown(archive: dict) -> str:
     conv = archive["conversation"]
     src = archive["source"]
-    out = [f"# {conv.get('title') or 'Untitled conversation'}", ""]
-    out += [
-        f"- conversation: `{conv.get('id')}`",
-        f"- source: {src.get('mode')}" + (f" · {src['url']}" if src.get("url") else ""),
-        f"- created: {pct(conv['create_time'])} · updated: {pct(conv['update_time'])}",
-        f"- models: {', '.join(f'{k} ×{v}' for k, v in conv['models_used'].items()) or 'none recorded'}",
+    heading = conv.get("title") or conv.get("id")
+    out = [f"# {heading}", ""] if heading else []
+    meta = [f"- conversation: `{conv['id']}`"] if conv.get("id") else []
+    meta.append(f"- source: {src.get('mode')}" + (f" · {src['url']}" if src.get("url") else ""))
+    times = [f"{label}: {t}" for label, t in (("created", pct(conv["create_time"])), ("updated", pct(conv["update_time"]))) if t]
+    if times:
+        meta.append("- " + " · ".join(times))
+    if conv["models_used"]:
+        meta.append(f"- models: {', '.join(f'{k} ×{v}' for k, v in conv['models_used'].items())}")
+    meta += [
         f"- nodes: {conv['node_count']} · turns: {archive['stats']['turns']} · branches: {len(archive['branches'])} · widgets: {archive['stats']['widgets']}",
         f"- current node: `{conv['current_node']}`",
         "",
     ]
+    out += meta
     nodes = archive["nodes"]
     for t in archive["turns"]:
         out.append(f"## Turn {t['index']}" if t["user_node_id"] else "## Before the first prompt")
