@@ -28,6 +28,7 @@ export function createTelegramBot(config: BotConfig): Bot {
         token: config.token,
         name: Bun.env.ORCA_BOT_NAME ?? "Gmail Commander",
         html: (payload as any).parse_mode === "HTML",
+        markdownV2: (payload as any).parse_mode === "MarkdownV2",
       });
       return prev(method, { ...payload, text } as typeof payload, signal);
     }

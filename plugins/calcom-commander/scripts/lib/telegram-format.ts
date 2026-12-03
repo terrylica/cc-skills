@@ -23,6 +23,7 @@ export async function sendTelegramMessage(
     token: creds.botToken,
     name: process.env.ORCA_BOT_NAME ?? "Cal.com Commander",
     html: parseMode === "HTML",
+    markdownV2: parseMode === "MarkdownV2",
   });
   await fetch(`https://api.telegram.org/bot${creds.botToken}/sendMessage`, {
     method: "POST",
