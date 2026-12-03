@@ -35,7 +35,7 @@ import { Logger, LogLevel } from "./vendor/telegram.js";
 import { StringSession } from "./vendor/telegram.js";
 import { OP_SA_TOKEN_UNCONFIGURED_HINT, resolveOpSaToken } from "./op-sa-token.ts";
 import { PROFILES_RELATIVE_PATH, unknownProfileMessage } from "./profile-hint.ts";
-import { applyFooter } from "./session-footer.ts";
+import { applyFooter, FooterError, resolveBot } from "./session-footer.ts";
 import {
   badLinks,
   bareLinks,
@@ -338,10 +338,20 @@ function annotatePart(chunk: string, index: number, total: number, parseMode: st
 
 /** Append the session-reference footer (policy in session-footer.ts) unless opted out. */
 function withFooter(message: string, flags: Flags): string {
-  return applyFooter(message, {
-    noFooter: flags.has("--no-footer"),
-    context: flags.get("--context"),
-  });
+  try {
+    // A bot session (ORCA_BOT_NAME / ORCA_BOT_ID or --bot-name / --bot-id) gets its name and id inside the one footer line.
+    const bot = resolveBot(process.env, { botName: flags.get("--bot-name"), botId: flags.get("--bot-id") });
+    return applyFooter(message, {
+      noFooter: flags.has("--no-footer"),
+      context: flags.get("--context"),
+      bot,
+    });
+  } catch (e) {
+    if (e instanceof FooterError) {
+      throw new UsageError(e.message);
+    }
+    throw e;
+  }
 }
 
 /** Text, parse mode and entities for one outgoing message, as sendMessage/sendFile/editMessage take them. */
@@ -1455,6 +1465,7 @@ Usage: bun tg-cli.ts [-p <profile>] <command> [args]
 Profiles: ${Object.keys(PROFILES).join(", ")} (default: ${DEFAULT_PROFILE})
 
 Messaging:   send <to> <text> [--html] [--reply-to ID] | draft <to> <text> [--html]
+             [--bot-name N --bot-id ID]  an Orca bot's send (or ORCA_BOT_NAME / ORCA_BOT_ID): name and id go inside the one footer line
              send-file <to> <path> [-c CAP] [--html] [--voice|--video-note|--document]
              forward <from> <ids> <to> | edit <chat> <id> <text> [--html]
              relink <chat> <ids>   (make every link in sent messages cover exactly its URL)

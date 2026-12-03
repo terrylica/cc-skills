@@ -55,3 +55,5 @@ After this skill completes, check before closing:
 3. **Was a workaround needed?** — If you had to improvise (different flags, extra steps), update this SKILL.md so the next invocation doesn't need the same workaround.
 
 Only update if the issue is real and reproducible — not speculative.
+
+> **No footer here, by design.** `forward` relays existing messages and composes no new text, so it adds no footer block and so never a second one. A bot that adds its own words to a forwarded batch sends them with `send`, which carries the one footer block with the bot inside it ([send-message](../send-message/SKILL.md#session-reference-footer-automatic--project-policy)).

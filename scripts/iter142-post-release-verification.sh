@@ -229,8 +229,9 @@ if [[ -d "$MARKETPLACE_DIR/plugins/html-showcase/assets" ]]; then
     # 7b. Smoke-test that the new tagged URL resolves with correct MIME. Pages
     #     that pin to v$VERSION must work immediately on release.
     CDN_URL="https://cdn.jsdelivr.net/gh/terrylica/cc-skills@v$VERSION/$REL_PATH"
-    if curl -fsSL --max-time 15 -o /dev/null -w "%{http_code}" "$CDN_URL" \
-        | grep -q "^200$"; then
+    # Capture the status first: `curl | grep -q` races under pipefail (SC2337).
+    SMOKE_CODE=$(curl -fsSL --max-time 15 -o /dev/null -w "%{http_code}" "$CDN_URL" 2>/dev/null) || true
+    if [[ "$SMOKE_CODE" == "200" ]]; then
       ((SMOKE_OK+=1))
     else
       ((SMOKE_FAIL+=1))

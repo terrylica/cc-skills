@@ -3,6 +3,7 @@
  * Telegram HTML formatting + message sending utilities.
  */
 
+import { withBotFooter } from "./bot-footer";
 import type { BotCredentials } from "./credentials";
 
 export function escapeHtml(text: string): string {
@@ -17,6 +18,13 @@ export async function sendTelegramMessage(
   text: string,
   parseMode: "HTML" | "MarkdownV2" = "HTML"
 ): Promise<void> {
+  // one footer block, the bot inside its line (bot-footer.ts)
+  text = await withBotFooter(text, {
+    token: creds.botToken,
+    name: process.env.ORCA_BOT_NAME ?? "Cal.com Commander",
+    html: parseMode === "HTML",
+    markdownV2: parseMode === "MarkdownV2",
+  });
   await fetch(`https://api.telegram.org/bot${creds.botToken}/sendMessage`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },

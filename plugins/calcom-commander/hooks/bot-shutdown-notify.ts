@@ -10,6 +10,7 @@
  */
 
 import { existsSync, readFileSync } from "fs";
+import { withBotFooter } from "../scripts/lib/bot-footer";
 import { sendPushover } from "../scripts/lib/pushover";
 
 const PID_FILE = "/tmp/calcom-commander-bot.pid";
@@ -34,12 +35,17 @@ async function main() {
   // Telegram notification
   if (token && chatId) {
     try {
+      const text = await withBotFooter("<i>Cal.com Commander session ending...</i>", {
+        token,
+        name: process.env.ORCA_BOT_NAME ?? "Cal.com Commander",
+        html: true,
+      });
       await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           chat_id: chatId,
-          text: "<i>Cal.com Commander session ending...</i>",
+          text,
           parse_mode: "HTML",
         }),
       });
