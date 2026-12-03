@@ -252,20 +252,15 @@ chat_id = os.environ.get('TELEGRAM_CHAT_ID')
 with open(sys.argv[1], 'r') as f:
     message = f.read()
 
-# ONE footer block, the bot's name and id INSIDE its line, never a line above it:
-#   ------
-#   via Claude Code | <bot name> · bot:<8 hex> | <time>
+# ONE footer line, italic, right after the text (one newline: no rule line, no blank line, no time):
+#   <i>via <bot name> · bot:<8 hex></i>
 # bot:<8 hex> = first 8 hex of the SHA-256 of the numeric Telegram bot id (the token before the colon).
 import hashlib, re, html as _html
-from datetime import datetime
 if re.search(r'(^|\n)(?:[^\n]*·[^\n]*|[ \t]*[—–-][^\n]*)\bbot:[0-9a-f]{8}\b', message, re.I):
-    sys.exit("message carries a hand-written bot line: the bot is a segment of the one footer line")
+    sys.exit("message carries a hand-written bot line: the bot is in the one footer line")
 bot_name = os.environ.get('ORCA_BOT_NAME', 'Watchexec Notifier')
 bot_id8 = hashlib.sha256(bot_token.split(':')[0].encode()).hexdigest()[:8]
-message = message.rstrip() + (
-    f"\n\n------\nvia Claude Code | {_html.escape(bot_name, quote=False)} · bot:{bot_id8} | "
-    f"{datetime.now().astimezone().strftime('%Y-%m-%d %H:%M %Z')}"
-)
+message = message.rstrip() + f"\n<i>via {_html.escape(bot_name, quote=False)} · bot:{bot_id8}</i>"
 
 url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
 data = {

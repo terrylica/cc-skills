@@ -166,6 +166,6 @@ After this skill completes, check before closing:
 
 Only update if the issue is real and reproducible — not speculative.
 
-## One footer block (Telegram)
+## One footer line (Telegram)
 
-A Telegram message from a bot ends with exactly one footer block, `------` then `via Claude Code | <bot name> · bot:<8 hex> | <time>`. The bot's name and id are a segment inside that line, never a separate `— name · bot:id` line above it, and a message is never sent with two blocks. `examples/notify-restart.sh` builds it (name from `ORCA_BOT_NAME`, id from the bot token) and refuses a text that already carries a hand-written bot line.
+A Telegram message from a bot ends with exactly one footer line, italic and right after the text: `<i>via <bot name> · bot:<8 hex></i>`. The responsible bot's name and id are always in it, with no rule line, no blank line, no "Claude Code" word and no time (Telegram shows the time). It is never a separate `— name · bot:id` line above it, and a message is never sent with two footers. `examples/notify-restart.sh` builds it (name from `ORCA_BOT_NAME`, id from the bot token) and refuses a text that already carries a hand-written bot line.

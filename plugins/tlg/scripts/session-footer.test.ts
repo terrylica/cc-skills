@@ -21,40 +21,38 @@ afterEach(() => {
   }
 });
 
-describe("sessionFooter", () => {
-  test("includes marker, session id, context and timestamp", () => {
+describe("sessionFooter: ONE short italic line", () => {
+  test("a person's line: via Claude Code, the 8-hex session, nothing else", () => {
     process.env.CLAUDE_CODE_SESSION_ID = SID;
-    const f = sessionFooter("example project", new Date("2026-10-26T02:14:00Z"));
-    expect(f.startsWith("\n\n------\n")).toBe(true);
-    expect(f).toContain("via Claude Code");
-    expect(f).toContain(`session ${SID}`);
-    expect(f).toContain("example project");
+    expect(sessionFooter("example project", new Date("2026-10-26T02:14:00Z"))).toBe("\n<i>via Claude Code · cc:00000000</i>");
   });
 
-  test("omits the session token when no session id is set", () => {
+  test("omits cc: when no session id is set", () => {
     delete process.env.CLAUDE_CODE_SESSION_ID;
-    const f = sessionFooter("ctx");
-    expect(f).not.toContain("session ");
-    expect(f).toContain("via Claude Code");
-    expect(f).toContain("ctx");
+    expect(sessionFooter()).toBe("\n<i>via Claude Code</i>");
   });
 
-  test("context label is opt-in — omitted entirely when not supplied (no cwd leak)", () => {
+  test("context and time are no longer shown (no cwd leak either)", () => {
     process.env.CLAUDE_CODE_SESSION_ID = SID;
-    const f = sessionFooter(undefined, new Date("2026-10-26T02:14:00Z"));
-    expect(f).toContain("via Claude Code");
-    expect(f).toContain(`session ${SID}`);
-    // exactly three fields: marker | session | timestamp — no context segment
-    expect(f.trim().split("\n").at(-1)?.split(" | ").length).toBe(3);
+    const f = sessionFooter("a context label", new Date("2026-10-26T02:14:00Z"));
+    expect(f).not.toContain("a context label");
+    expect(f).not.toMatch(/\d{2}:\d{2}|PCT|PDT|\|/);
+  });
+
+  test("the wrapping follows the send: <i> for --html, __ for markdown, none for plain text", () => {
+    process.env.CLAUDE_CODE_SESSION_ID = SID;
+    expect(sessionFooter(undefined, undefined, null, "markdown")).toBe("\n__via Claude Code · cc:00000000__");
+    expect(sessionFooter(undefined, undefined, null, "plain")).toBe("\nvia Claude Code · cc:00000000");
   });
 });
 
 describe("applyFooter", () => {
-  test("appends a footer to a plain message (the no-exception default)", () => {
+  test("appends one line right after the text: one newline, no rule, no blank line", () => {
     process.env.CLAUDE_CODE_SESSION_ID = SID;
     const out = applyFooter("hello", { context: "ctx" });
-    expect(out.startsWith("hello\n\n------\n")).toBe(true);
-    expect(FOOTER_RE.test(`\n${out}`)).toBe(true);
+    expect(out).toBe("hello\n<i>via Claude Code · cc:00000000</i>");
+    expect(out).not.toContain("------");
+    expect(applyFooter("hello\n\n")).toBe(out);
   });
 
   test("--no-footer (noFooter) leaves the message untouched", () => {
@@ -64,29 +62,22 @@ describe("applyFooter", () => {
 
   test("is idempotent: never double-stamps an already-footed message", () => {
     process.env.CLAUDE_CODE_SESSION_ID = SID;
-    const once = applyFooter("hello", { context: "ctx" });
-    const twice = applyFooter(once, { context: "ctx" });
-    expect(twice).toBe(once);
+    const once = applyFooter("hello");
+    expect(applyFooter(once)).toBe(once);
+    const md = applyFooter("hello", { mode: "markdown" });
+    expect(applyFooter(md, { mode: "markdown" })).toBe(md);
   });
 
-  test("preserves a draft-park 'Parked by Claude Code' footer without re-stamping", () => {
+  test("preserves a draft-park 'Parked by Claude Code' marker without re-stamping (a person's)", () => {
     process.env.CLAUDE_CODE_SESSION_ID = SID;
     const parked = `body text\n\n------\nParked by Claude Code | session ${SID} | proj | 2026-10-25 19:14 PDT`;
-    const out = applyFooter(parked, { context: "ctx" });
-    expect(out).toBe(parked);
-    expect(out).toContain("Parked by Claude Code");
-    expect(out).not.toContain("via Claude Code | session");
-  });
-  test("never double-stamps a footer made without a session id", () => {
-    delete process.env.CLAUDE_CODE_SESSION_ID;
-    const once = applyFooter("hello");
-    expect(once).not.toContain("session");
-    process.env.CLAUDE_CODE_SESSION_ID = SID;
-    expect(applyFooter(once)).toBe(once);
+    expect(applyFooter(parked, { context: "ctx" })).toBe(parked);
   });
 
-  test("prose after a rule line that merely mentions Claude Code is not a footer", () => {
+  test("prose that merely mentions Claude Code is not a footer", () => {
     expect(FOOTER_RE.test("\nnotes\n------\nvia Claude Codex we tried")).toBe(false);
+    process.env.CLAUDE_CODE_SESSION_ID = SID;
+    expect(applyFooter("we went via Claude Code")).toBe("we went via Claude Code\n<i>via Claude Code · cc:00000000</i>");
   });
 });
 
@@ -112,25 +103,29 @@ describe("localTimestamp", () => {
   });
 });
 
-describe("a bot's footer: ONE block, the bot inside its line", () => {
+describe("a bot's footer: ONE italic line, the responsible bot always in it", () => {
   const BOT = { name: "Example Bot", id: "a1b2c3d4-1111-2222-3333-444455556666", session: SID };
-  const NOW = new Date("2026-12-03T20:29:00Z");
+  const LINE = "<i>via Example Bot · bot:a1b2c3d4 · cc:00000000</i>";
 
-  test("exact form: bot segment, then the 8-hex session, then context and time, on the one line", () => {
-    const out = applyFooter("Hello", { bot: BOT, context: "Example project", now: NOW });
-    const lines = out.split("\n");
-    expect(lines.at(-2)).toBe("------");
-    expect(lines.at(-1)).toBe(
-      `via Claude Code | Example Bot · bot:a1b2c3d4 | session 00000000 | Example project | ${localTimestamp(NOW)}`,
-    );
-    expect(out.split("------").length - 1).toBe(1);
-    expect(lines.filter((l) => l.includes("bot:")).length).toBe(1);
+  test("exact form: via, the bot, bot:<8 hex>, cc:<8 hex> — no Claude Code word, no context, no time", () => {
+    const out = applyFooter("Hello", { bot: BOT, context: "Example project", now: new Date("2026-12-03T20:29:00Z") });
+    expect(out).toBe(`Hello\n${LINE}`);
+    expect(out.split("\n").length).toBe(2);
+    expect(out).not.toContain("Claude Code");
+    expect(out).not.toContain("------");
   });
 
-  test("a person's footer is unchanged: full session uuid, no bot segment", () => {
+  test("HTML escapes the name; markdown wraps with __; plain text has no wrapping", () => {
+    expect(applyFooter("x", { bot: { ...BOT, name: "R&D" } })).toBe("x\n<i>via R&amp;D · bot:a1b2c3d4 · cc:00000000</i>");
+    expect(applyFooter("x", { bot: BOT, mode: "markdown" })).toBe("x\n__via Example Bot · bot:a1b2c3d4 · cc:00000000__");
+    expect(applyFooter("x", { bot: BOT, mode: "plain" })).toBe("x\nvia Example Bot · bot:a1b2c3d4 · cc:00000000");
+    expect(() => applyFooter("x", { bot: { ...BOT, name: "a_b" }, mode: "markdown" })).toThrow(FooterError);
+  });
+
+  test("a person's footer has the same one line without the bot part", () => {
     process.env.CLAUDE_CODE_SESSION_ID = SID;
-    const out = applyFooter("Hello", { now: NOW });
-    expect(out).toContain(`via Claude Code | session ${SID} |`);
+    const out = applyFooter("Hello");
+    expect(out).toBe("Hello\n<i>via Claude Code · cc:00000000</i>");
     expect(out).not.toContain("bot:");
   });
 
@@ -139,16 +134,21 @@ describe("a bot's footer: ONE block, the bot inside its line", () => {
     expect(() => applyFooter(`Hello\n\n${tag}`, { bot: BOT })).toThrow(FooterError);
     expect(() => applyFooter(`Hello\n\n${tag}`)).toThrow(FooterError);
     expect(() => applyFooter("Hello", { context: tag })).toThrow(FooterError);
-    expect(ownTextProblem(`Hello\n${tag}`)).toContain("segment of the one footer line");
+    expect(ownTextProblem(`Hello\n${tag}`)).toContain("footer line the sender adds");
     expect(ownTextProblem("Hello")).toBeNull();
   });
 
-  test("never two footers: a second block is refused; this bot's own block passes once", () => {
-    const own = applyFooter("Hello", { bot: BOT, now: NOW });
-    expect(() => applyFooter(`${own}\n\n------\nvia Claude Code | x`, { bot: BOT })).toThrow(FooterError);
-    expect(applyFooter(own, { bot: BOT, now: NOW })).toBe(own);
-    expect(() => applyFooter("Hi\n\n------\nvia Claude Code | Other · bot:11111111 | 2026-12-03 13:29 PCT", { bot: BOT })).toThrow(FooterError);
+  test("never two footers: a second one is refused; this bot's own line passes once", () => {
+    const own = applyFooter("Hello", { bot: BOT });
+    expect(() => applyFooter(`${own}\n${LINE}`, { bot: BOT })).toThrow(FooterError);
+    expect(applyFooter(own, { bot: BOT })).toBe(own);
+    expect(() => applyFooter("Hi\n<i>via Other · bot:11111111 · cc:22222222</i>", { bot: BOT })).toThrow(FooterError);
     expect(() => applyFooter(own)).toThrow(FooterError);
+  });
+
+  test("the old two-line footer is refused for a bot", () => {
+    expect(() => applyFooter("Hi\n\n------\nvia Claude Code | Example Bot · bot:a1b2c3d4 | 2026-12-03 13:29 PCT", { bot: BOT })).toThrow(FooterError);
+    expect(() => applyFooter("Hi\n\n------\nvia Claude Code | session x", { bot: BOT })).toThrow(FooterError);
   });
 
   test("--no-footer on a bot's message is refused; a person may still opt out", () => {

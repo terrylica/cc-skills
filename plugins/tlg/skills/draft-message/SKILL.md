@@ -12,7 +12,7 @@ Send a message to the user's **Saved Messages** so the user can review it, optio
 
 > **Self-Evolving Skill**: This skill improves through use. If instructions are wrong, parameters drifted, or a workaround was needed — fix this file immediately, don't defer. Only update for real, reproducible issues.
 
-> **The draft carries a session footer (project policy).** The body posted to Saved Messages gets the provenance footer appended, so when the user copy-pastes it into the target chat the session reference travels with it — the intended behavior. Suppress with `--no-footer`, override the label with `--context`. A bot session (`ORCA_BOT_NAME` / `ORCA_BOT_ID`) gets its name and id inside the same one footer line, and `--no-footer` is refused for it. See [send-message](../send-message/SKILL.md#session-reference-footer-automatic--project-policy).
+> **The draft carries a session footer (project policy).** The body posted to Saved Messages gets the provenance footer appended, so when the user copy-pastes it into the target chat the session reference travels with it — the intended behavior. Suppress with `--no-footer` (`--context` is accepted and no longer shown). The footer is one italic line right after the text; a bot session (`ORCA_BOT_NAME` / `ORCA_BOT_ID`) has its name and id in that line, and `--no-footer` is refused for it. See [send-message](../send-message/SKILL.md#session-reference-footer-automatic--project-policy).
 
 > **Links are made exact (automatic).** Each bare link in the draft gets an explicit link that ends where its URL ends, so it never swallows the Chinese text after it, and the command exits 1 if Telegram stored one that does. See [send-message](../send-message/SKILL.md#exact-links-automatic--no-link-may-swallow-chinese-text).
 
