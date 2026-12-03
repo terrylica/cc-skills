@@ -116,7 +116,7 @@ def _urls_in(obj: Any) -> list[dict]:
         if isinstance(o, dict):
             if isinstance(o.get("url"), str):
                 rec = {"url": o["url"]}
-                for k in ("title", "snippet", "attribution", "pub_date", "domain"):
+                for k in ("title", "snippet", "attribution", "source_name", "source_label", "pub_date", "domain"):
                     if isinstance(o.get(k), (str, int, float)):
                         rec[k] = o[k]
                 out.append(rec)
@@ -142,6 +142,29 @@ def _ref_string(ref_id: Any) -> str | None:
     if isinstance(ref_id, dict) and {"turn_index", "ref_type", "ref_index"} <= ref_id.keys():
         return f"turn{ref_id['turn_index']}{ref_id['ref_type']}{ref_id['ref_index']}"
     return None
+
+
+def _dil_sources(obj: Any) -> list[dict]:
+    """The source cards a widget's ``appData`` carries (``componentResults`` state and items): url, title, the
+    journal or outlet (``source_name``) and the site (``source_label``, skipped when it only repeats the title)."""
+    out: list[dict] = []
+
+    def visit(o: Any) -> None:
+        if isinstance(o, dict):
+            if isinstance(o.get("url"), str) and ("source_label" in o or "source_name" in o):
+                rec = {"url": o["url"]}
+                for k in ("title", "source_name", "source_label", "snippet"):
+                    if isinstance(o.get(k), str) and o[k].strip() and not (k == "source_label" and o[k] == o.get("title")):
+                        rec[k] = o[k]
+                out.append(rec)
+            for v in o.values():
+                visit(v)
+        elif isinstance(o, list):
+            for v in o:
+                visit(v)
+
+    visit(obj)
+    return out
 
 
 def extract_citations(meta: dict) -> list[dict]:
@@ -171,12 +194,14 @@ def extract_citations(meta: dict) -> list[dict]:
             continue
         for ei, e in enumerate(g.get("entries") or []):
             if isinstance(e, dict) and isinstance(e.get("url"), str):
-                rec = {k: e[k] for k in ("url", "title", "snippet", "attribution", "pub_date") if k in e}
+                rec = {k: e[k] for k in ("url", "title", "snippet", "attribution", "source_name", "pub_date") if k in e}
                 rec.update({"source": "metadata.search_result_groups", "index": [gi, ei], "domain": g.get("domain")})
                 ref = _ref_string(e.get("ref_id"))
                 if ref:
                     rec["ref"] = ref
                 cites.append(rec)
+    for i, e in enumerate(_dil_sources(meta.get("model_dil_v2"))):
+        cites.append({**e, "source": "metadata.model_dil_v2", "index": i})
     for i, u in enumerate(meta.get("safe_urls") or []):
         if isinstance(u, str):
             cites.append({"url": u, "source": "metadata.safe_urls", "index": i})
@@ -504,9 +529,10 @@ def build_source_index(nodes: dict[str, dict]) -> list[dict]:
         if not m:
             continue
         for c in m["citations"]:
-            e = idx.setdefault(c["url"], {"url": c["url"], "titles": [], "node_ids": []})
-            if c.get("title") and c["title"] not in e["titles"]:
-                e["titles"].append(c["title"])
+            e = idx.setdefault(c["url"], {"url": c["url"], "titles": [], "publishers": [], "node_ids": []})
+            for key, field_name in (("title", "titles"), ("source_name", "publishers"), ("source_label", "publishers")):
+                if isinstance(c.get(key), str) and c[key].strip() and c[key] not in e[field_name]:
+                    e[field_name].append(c[key])
             if nid not in e["node_ids"]:
                 e["node_ids"].append(nid)
     return sorted(idx.values(), key=lambda e: e["url"])

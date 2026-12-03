@@ -10,7 +10,9 @@
   share   --html FILE [--out DIR]    the same from a page you already saved.
   normalise <file>... --out DIR      Mode B / export: a backend `conversation/{id}` response saved from
                                      the owner's own browser, or the official export's conversations.json.
-  check   DIR                        completeness check over DIR/conversation.json (+ raw.html, .md); exits 1 if incomplete.
+  check   DIR [--witness FILE]      completeness check over DIR/conversation.json (+ raw.html, .md); exits 1 if incomplete.
+  witness DIR FILE                   the same check, plus: every substantive line of an independently rendered copy of the
+                                     share (a Firecrawl markdown, a rendered DOM's text) must be in conversation.md.
   page-script (--id ID... | --all)   write the mcp-drive steps.json that runs Mode B inside the owner's own signed-in tab.
   scrub-html IN OUT                  drop the requesting client's IP/ids from a saved share page.
 
@@ -45,14 +47,18 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
-def _write(outdir: Path, archive: dict, html: str | None) -> Report:
+def _read_witness(path: str | None) -> str | None:
+    return Path(path).read_text(encoding="utf-8") if path else None
+
+
+def _write(outdir: Path, archive: dict, html: str | None, witness: str | None = None) -> Report:
     outdir.mkdir(parents=True, exist_ok=True)
     (outdir / "conversation.json").write_text(json.dumps(archive, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
     md = render_markdown(archive)
     (outdir / "conversation.md").write_text(md, encoding="utf-8")
     if html is not None:
         (outdir / "raw.html").write_text(html, encoding="utf-8")
-    report = check_archive(archive, html=html, markdown=md)
+    report = check_archive(archive, html=html, markdown=md, witness=witness)
     (outdir / "check.json").write_text(json.dumps(report.as_dict(), ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
     return report
 
@@ -75,7 +81,7 @@ def cmd_share(args: argparse.Namespace) -> int:
         source["conversation_id"] = sid
     archive = normalise(raw, source)
     outdir = Path(args.out or f"chatgpt-{(archive['conversation']['id'] or 'share')[:8]}")
-    report = _write(outdir, archive, stored)
+    report = _write(outdir, archive, stored, _read_witness(args.witness))
     print(f"wrote {outdir}/conversation.json, conversation.md, raw.html, check.json")
     print(report.render())
     return 0 if report.ok else 1
@@ -120,7 +126,10 @@ def cmd_normalise(args: argparse.Namespace) -> int:
 
 
 def cmd_check(args: argparse.Namespace) -> int:
-    report = check_files(Path(args.dir))
+    outdir = Path(args.dir)
+    report = check_files(outdir, _read_witness(args.witness))
+    if args.witness:  # the per-rule counts are part of the record
+        (outdir / "check.json").write_text(json.dumps(report.as_dict(), ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
     print(json.dumps(report.as_dict(), ensure_ascii=False, indent=1) if args.json else report.render())
     return 0 if report.ok else 1
 
@@ -156,6 +165,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("target", nargs="?", help="https://chatgpt.com/share/<id> or the bare id")
     s.add_argument("--html", help="decode a saved page instead of fetching")
     s.add_argument("--out", help="output directory (default ./chatgpt-<id8>)")
+    s.add_argument("--witness", help="an independently rendered copy of the share to cross-check conversation.md against")
     s.add_argument("--keep-bootstrap", action="store_true", help="keep the requesting client's IP/ids in raw.html")
     s.set_defaults(func=cmd_share)
     n = sub.add_parser("normalise", help="a backend conversation response or an export's conversations.json")
@@ -166,7 +176,13 @@ def build_parser() -> argparse.ArgumentParser:
     c = sub.add_parser("check", help="completeness check of an output directory")
     c.add_argument("dir")
     c.add_argument("--json", action="store_true")
+    c.add_argument("--witness", help="also cross-check conversation.md against this independently rendered copy (rewrites check.json)")
     c.set_defaults(func=cmd_check)
+    w = sub.add_parser("witness", help="completeness check plus the outside-witness cross-check")
+    w.add_argument("dir")
+    w.add_argument("witness", help="Firecrawl markdown or a rendered DOM's text of the same share")
+    w.add_argument("--json", action="store_true")
+    w.set_defaults(func=cmd_check)
     g = sub.add_parser("page-script", help="Mode B: write the mcp-drive steps.json for the owner's signed-in tab")
     g.add_argument("--id", action="append", help="conversation id (repeatable)")
     g.add_argument("--all", action="store_true", help="every conversation in the account")

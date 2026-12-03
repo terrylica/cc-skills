@@ -55,7 +55,7 @@ def _cites(text: str, cite_urls: dict[str, list[str]]) -> str:
     return CITE_MARKER_RE.sub(sub, text)
 
 
-def render_message(rec: dict) -> str:
+def render_message(rec: dict, sources: dict[str, dict] | None = None) -> str:
     m = rec["message"]
     bits = [m["role"] + (f" ({m['name']})" if m["name"] else "")]
     if pct(m["create_time"]):
@@ -81,11 +81,11 @@ def render_message(rec: dict) -> str:
     cited = [c for c in m["citations"] if c["source"] != "metadata.search_result_groups"]
     found = [c for c in m["citations"] if c["source"] == "metadata.search_result_groups"]
     if cited:
-        sections.append("**Citations**\n\n" + "\n".join(_cite_line(c) for c in _uniq(cited)))
+        sections.append("**Citations**\n\n" + "\n".join(_cite_line(c, sources) for c in _uniq(cited)))
     if found:
         sections.append(
             f"<details><summary>Search results consulted ({len(found)})</summary>\n\n"
-            + "\n".join(_cite_line(c) for c in _uniq(found))
+            + "\n".join(_cite_line(c, sources) for c in _uniq(found))
             + "\n\n</details>"
         )
     if m["attachments"] or m["asset_pointers"]:
@@ -105,9 +105,19 @@ def _uniq(cites: list[dict]) -> list[dict]:
     return list(seen.values())
 
 
-def _cite_line(c: dict) -> str:
-    title = (c.get("title") or "").replace("\n", " ").strip()
-    return f"- {title + ': ' if title else ''}<{c['url']}>"
+def _one_line(text: object) -> str:
+    return " ".join(str(text or "").split())
+
+
+def _cite_line(c: dict, sources: dict[str, dict] | None = None) -> str:
+    """``- Title (Publisher): <url>``. The URL's own title and publisher come first, then every other title and
+    publisher the archive holds for the same URL, so a citation is never shown bare when any record names it."""
+    src = (sources or {}).get(c["url"], {})
+    titles = dict.fromkeys(_one_line(t) for t in [c.get("title"), *src.get("titles", [])] if t)
+    pubs = dict.fromkeys(_one_line(p) for p in [c.get("source_name"), c.get("source_label"), *src.get("publishers", [])] if p)
+    title, pub = " / ".join(t for t in titles if t), " / ".join(p for p in pubs if p)
+    label = title + (f" ({pub})" if pub and title else pub)
+    return f"- {label + ': ' if label else ''}<{c['url']}>"
 
 
 def render_markdown(archive: dict) -> str:
@@ -129,17 +139,18 @@ def render_markdown(archive: dict) -> str:
     ]
     out += meta
     nodes = archive["nodes"]
+    sources = {e["url"]: e for e in archive["sources"]}
     for t in archive["turns"]:
         out.append(f"## Turn {t['index']}" if t["user_node_id"] else "## Before the first prompt")
         out.append("")
         ids = ([t["user_node_id"]] if t["user_node_id"] else []) + t["response_node_ids"]
         for nid in ids:
             if nodes[nid]["message"]:
-                out += [render_message(nodes[nid]), ""]
+                out += [render_message(nodes[nid], sources), ""]
     for b in archive["branches"]:
         out.append(f"## Branch {b['branch_id']} ({b['kind']}, forks at `{b['fork_node_id']}`)")
         out.append("")
         for nid in b["node_ids"]:
             if nodes[nid]["message"]:
-                out += [render_message(nodes[nid]), ""]
+                out += [render_message(nodes[nid], sources), ""]
     return "\n".join(out).rstrip() + "\n"

@@ -19,7 +19,8 @@ Facts live in one place each: the page format and schema in [FORMAT.md](./skills
 - **The token never leaves the page** (Mode B). `scripts/page_export.js` uses it only as the Authorization header; `tests/` run it under bun with a mocked browser and assert the token is in no output. No password handling. Mode B runs on the owner's Mac through chrome-profiles, never on a shared host. It has not been run live: unit-tested on a backend-shaped fixture only.
 - **Stored HTML drops `client-bootstrap`**, which holds the requesting client's IP, geolocation and anonymous ids. The saved fixture is scrubbed the same way and a test asserts it.
 - **Widgets are found by markup, counted independently.** `widgets.py` finds blocks; `completeness.py` counts markers separately, which caught a block glued mid-sentence on the first run.
-- Python stdlib only, run with `uv run --script`; the repository's pin wins. Tests: `uv run plugins/chatgpt-archive/tests/test_chatgpt_archive.py`.
+- **A witness is a second opinion, never an ignore list.** Every artifact class the witness check accepts is a named rule in `witness.py` with its own test and its own count in `check.json`; the rules and what each verifies are in [SKILL.md](./skills/chatgpt-conversation-extract/SKILL.md). The saved Firecrawl witnesses in `tests/fixtures/` pin the per-rule counts of both owner shares.
+- Python stdlib only, run with `uv run --script`; the repository's pin wins. Tests: `uv run plugins/chatgpt-archive/tests/test_chatgpt_archive.py` and `.../test_witness.py`.
 
 ## Routing
 
