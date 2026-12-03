@@ -1,5 +1,15 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { applyFooter, BC_PCT_FROM_MS, FOOTER_RE, localTimestamp, sessionFooter, zoneAbbrev } from "./session-footer.ts";
+import {
+  applyFooter,
+  BC_PCT_FROM_MS,
+  FOOTER_RE,
+  FooterError,
+  localTimestamp,
+  ownTextProblem,
+  resolveBot,
+  sessionFooter,
+  zoneAbbrev,
+} from "./session-footer.ts";
 
 const SID = "00000000-0000-4000-8000-000000000000";
 const prevSid = process.env.CLAUDE_CODE_SESSION_ID;
@@ -99,5 +109,66 @@ describe("localTimestamp", () => {
   test("other UTC-7 zones are never relabelled PCT", () => {
     expect(zoneAbbrev(new Date("2026-12-15T20:00:00Z"), "America/Phoenix")).toBe("MST");
     expect(zoneAbbrev(new Date("2026-12-15T20:00:00Z"), "America/Edmonton")).not.toBe("PCT");
+  });
+});
+
+describe("a bot's footer: ONE block, the bot inside its line", () => {
+  const BOT = { name: "Example Bot", id: "a1b2c3d4-1111-2222-3333-444455556666", session: SID };
+  const NOW = new Date("2026-12-03T20:29:00Z");
+
+  test("exact form: bot segment, then the 8-hex session, then context and time, on the one line", () => {
+    const out = applyFooter("Hello", { bot: BOT, context: "Example project", now: NOW });
+    const lines = out.split("\n");
+    expect(lines.at(-2)).toBe("------");
+    expect(lines.at(-1)).toBe(
+      `via Claude Code | Example Bot · bot:a1b2c3d4 | session 00000000 | Example project | ${localTimestamp(NOW)}`,
+    );
+    expect(out.split("------").length - 1).toBe(1);
+    expect(lines.filter((l) => l.includes("bot:")).length).toBe(1);
+  });
+
+  test("a person's footer is unchanged: full session uuid, no bot segment", () => {
+    process.env.CLAUDE_CODE_SESSION_ID = SID;
+    const out = applyFooter("Hello", { now: NOW });
+    expect(out).toContain(`via Claude Code | session ${SID} |`);
+    expect(out).not.toContain("bot:");
+  });
+
+  test("the bot is never on a line of its own: the old paragraph is refused for a bot and for a person", () => {
+    const tag = "— Example Bot · bot:a1b2c3d4 · cc:00000000";
+    expect(() => applyFooter(`Hello\n\n${tag}`, { bot: BOT })).toThrow(FooterError);
+    expect(() => applyFooter(`Hello\n\n${tag}`)).toThrow(FooterError);
+    expect(() => applyFooter("Hello", { context: tag })).toThrow(FooterError);
+    expect(ownTextProblem(`Hello\n${tag}`)).toContain("segment of the one footer line");
+    expect(ownTextProblem("Hello")).toBeNull();
+  });
+
+  test("never two footers: a second block is refused; this bot's own block passes once", () => {
+    const own = applyFooter("Hello", { bot: BOT, now: NOW });
+    expect(() => applyFooter(`${own}\n\n------\nvia Claude Code | x`, { bot: BOT })).toThrow(FooterError);
+    expect(applyFooter(own, { bot: BOT, now: NOW })).toBe(own);
+    expect(() => applyFooter("Hi\n\n------\nvia Claude Code | Other · bot:11111111 | 2026-12-03 13:29 PCT", { bot: BOT })).toThrow(FooterError);
+    expect(() => applyFooter(own)).toThrow(FooterError);
+  });
+
+  test("--no-footer on a bot's message is refused; a person may still opt out", () => {
+    expect(() => applyFooter("Hello", { bot: BOT, noFooter: true })).toThrow(FooterError);
+    expect(applyFooter("Hello", { noFooter: true })).toBe("Hello");
+  });
+});
+
+describe("resolveBot: who is a bot", () => {
+  const full = { ORCA_BOT_NAME: "Example Bot", ORCA_BOT_ID: "a1b2c3d4", CLAUDE_CODE_SESSION_ID: SID };
+  test("none of the signals: a person's session", () => {
+    expect(resolveBot({ CLAUDE_CODE_SESSION_ID: SID })).toBeNull();
+  });
+  test("environment or flags make a bot; all three fields are then required", () => {
+    expect(resolveBot(full)).toEqual({ name: "Example Bot", id: "a1b2c3d4", session: SID });
+    expect(resolveBot({ CLAUDE_CODE_SESSION_ID: SID }, { botName: "N", botId: "a1b2c3d4" })?.name).toBe("N");
+    for (const drop of ["ORCA_BOT_NAME", "ORCA_BOT_ID", "CLAUDE_CODE_SESSION_ID"]) {
+      expect(() => resolveBot({ ...full, [drop]: undefined })).toThrow(FooterError);
+    }
+    expect(() => resolveBot({ ...full, ORCA_BOT_ID: "nothex" })).toThrow(FooterError);
+    expect(() => resolveBot({ ...full, ORCA_BOT_NAME: "a | b" })).toThrow(FooterError);
   });
 });

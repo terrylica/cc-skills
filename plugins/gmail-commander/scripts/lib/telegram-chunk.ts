@@ -8,6 +8,11 @@
  * Ported from claude-telegram-sync/src/telegram/format.ts + fences.ts.
  */
 
+import { BOT_FOOTER_RESERVE } from "./bot-footer.js";
+
+/** The most text one chunk may carry: Telegram's 4,096 less the room the bot footer needs. */
+export const TELEGRAM_TEXT_LIMIT = 4096 - BOT_FOOTER_RESERVE;
+
 // --- Fence Span Parser ---
 
 export type FenceSpan = {
@@ -84,7 +89,13 @@ export function isSafeFenceBreak(spans: FenceSpan[], index: number): boolean {
 
 // --- Chunking ---
 
-export function chunkTelegramHtml(text: string, limit: number = 4096): string[] {
+/**
+ * Split `text` into chunks of at most `limit` characters. Every message this bot sends gets the bot footer appended on its
+ * way out (bot-footer.ts, applied in bot-factory.ts), so each chunk leaves BOT_FOOTER_RESERVE characters free under
+ * Telegram's 4,096: a larger `limit` is lowered to that.
+ */
+export function chunkTelegramHtml(text: string, limit: number = TELEGRAM_TEXT_LIMIT): string[] {
+  limit = Math.min(limit, TELEGRAM_TEXT_LIMIT);
   if (!text) return [];
   if (text.length <= limit) return [text];
 

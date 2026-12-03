@@ -165,3 +165,7 @@ After this skill completes, check before closing:
 3. **Was a workaround needed?** — If you had to improvise (different flags, extra steps), update this SKILL.md so the next invocation doesn't need the same workaround.
 
 Only update if the issue is real and reproducible — not speculative.
+
+## One footer block (Telegram)
+
+A Telegram message from a bot ends with exactly one footer block, `------` then `via Claude Code | <bot name> · bot:<8 hex> | <time>`. The bot's name and id are a segment inside that line, never a separate `— name · bot:id` line above it, and a message is never sent with two blocks. `examples/notify-restart.sh` builds it (name from `ORCA_BOT_NAME`, id from the bot token) and refuses a text that already carries a hand-written bot line.

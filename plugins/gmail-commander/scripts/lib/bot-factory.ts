@@ -7,6 +7,7 @@
  */
 
 import { Bot } from "grammy";
+import { withBotFooter } from "./bot-footer.js";
 import { limit } from "@grammyjs/ratelimiter";
 
 export interface BotConfig {
@@ -20,6 +21,19 @@ export interface BotConfig {
 
 export function createTelegramBot(config: BotConfig): Bot {
   const bot = new Bot(config.token);
+  // Every sendMessage / editMessageText ends with the one footer block, the bot inside its line (bot-footer.ts).
+  bot.api.config.use(async (prev, method, payload, signal) => {
+    if ((method === "sendMessage" || method === "editMessageText") && typeof (payload as any).text === "string") {
+      const text = await withBotFooter((payload as any).text, {
+        token: config.token,
+        name: Bun.env.ORCA_BOT_NAME ?? "Gmail Commander",
+        html: (payload as any).parse_mode === "HTML",
+        markdownV2: (payload as any).parse_mode === "MarkdownV2",
+      });
+      return prev(method, { ...payload, text } as typeof payload, signal);
+    }
+    return prev(method, payload, signal);
+  });
 
   const rateLimitConfig = config.rateLimit ?? {
     timeFrame: 1000,
