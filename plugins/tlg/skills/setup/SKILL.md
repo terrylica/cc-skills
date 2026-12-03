@@ -47,9 +47,9 @@ There `op` needs a service-account token or a manual sign-in, so pick one of:
 
 On a shared host each person has their own profile file (`~/.config/cc-skills/tlg-profiles.json`, below) and their own session (`~/.local/share/gramjs/<profile>.session`, chmod 600); never copy another user's. A fresh user without the profile file gets `unknown profile 'default'` with these same options in the message.
 
-The footer's time zone is the machine's: set `TZ` on a host kept on UTC if messages should show local time.
+The footer shows no time (Telegram shows when a message was sent), so the machine's time zone does not matter for it.
 
-An Orca bot session sets `ORCA_BOT_NAME` and `ORCA_BOT_ID` (and Claude Code supplies `CLAUDE_CODE_SESSION_ID`); its sends then carry the bot inside the one footer line (see [send-message](../send-message/SKILL.md#session-reference-footer-automatic--project-policy)). A person's profile sets neither.
+An Orca bot session sets `ORCA_BOT_NAME` and `ORCA_BOT_ID` (and Claude Code supplies `CLAUDE_CODE_SESSION_ID`); its sends then end with the one italic footer line naming the bot (see [send-message](../send-message/SKILL.md#session-reference-footer-automatic--project-policy)). A person's profile sets neither.
 
 ## Auth is non-interactive (3 steps)
 

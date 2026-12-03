@@ -1,40 +1,40 @@
 // session-footer.ts — provenance footer appended to every composed Telegram send.
 //
-// Project policy: every COMPOSED send — `send`, a `send-file` caption, and a `draft` —
-// carries a session-reference footer, for all recipients, so the Telegram history doubles
-// as a provenance trail. `forward` is exempt (it relays existing messages, composing no new
-// text). `--no-footer` (opts.noFooter) opts out for a message whose provenance must not
-// travel (e.g. an external/sensitive chat, or relaying a one-time code); `--context` adds
-// an optional label.
+// Project policy: every COMPOSED send — `send`, a `send-file` caption, and a `draft` — ends with ONE short footer line, for
+// all recipients, so the Telegram history doubles as a provenance trail. `forward` is exempt (it relays existing messages,
+// composing no new text). `--no-footer` (opts.noFooter) opts out for a message whose provenance must not travel (e.g. an
+// external/sensitive chat, or relaying a one-time code).
 //
-// Format:
-//   ------
-//   via Claude Code | session <uuid> | <context> | <timestamp>
+// Format: ONE line, in italic, on the last line, right after the text (one newline: no rule line, no blank line), as small
+// as Telegram allows natively (it has no font size):
+//   a person's session:  <i>via Claude Code · cc:<8 hex></i>
+//   an Orca bot's send:  <i>via <bot name> · bot:<8 hex> · cc:<8 hex></i>
+// `<i>` in an --html send, `__…__` in the default markdown mode, plain in a plain-text send. No "Claude Code" word in a bot's
+// line, no context label and no time (Telegram shows the time); `--context` is accepted and no longer shown. `cc:` is the
+// first 8 hex characters of CLAUDE_CODE_SESSION_ID and is left out when there is none.
 //
-// A message sent for an Orca bot has the SAME one block, with the bot inside the line, never a line of its own:
-//   ------
-//   via Claude Code | <bot name> · bot:<8 hex> | session <8 hex> | <context> | <timestamp>
-// A bot session is told apart by ORCA_BOT_NAME / ORCA_BOT_ID in the environment (or --bot-name / --bot-id). Any one of
-// them makes it a bot's; then name, id and CLAUDE_CODE_SESSION_ID must all be there, or nothing is sent. A hand-written
-// "— <name> · bot:<id>" line, a second footer, and --no-footer on a bot's message are refused. A person's session keeps
-// "via Claude Code | session <uuid> | <context> | <timestamp>".
+// A bot session is told apart by ORCA_BOT_NAME / ORCA_BOT_ID in the environment (or --bot-name / --bot-id). Any one of them
+// makes it a bot's; then name, id and CLAUDE_CODE_SESSION_ID must all be there, or nothing is sent. A hand-written
+// "— <name> · bot:<id>" line, a second footer, the old two-line form (------ / via Claude Code | …) and --no-footer on a
+// bot's message are refused.
 //
-// The context label is OPT-IN: it is included only when `--context` is passed. It never
-// defaults to the working-directory name, which would disclose a project or client folder
-// name to every recipient. The session id and timestamp carry the reference on their own.
-//
-// Idempotent: content that already contains a Claude Code footer — e.g. text piped from a
-// draft tool whose marker reads "Parked by Claude Code …" — is NOT re-stamped, so its own
-// marker survives.
+// Idempotent: content that already ends with this footer line — or, for a person, with a Claude Code footer of the old form
+// such as the "Parked by Claude Code …" marker of a draft tool — is NOT re-stamped, so its own marker survives.
 
 import process from "node:process";
 
 export const FOOTER_RULE = "------";
 
-// Matches an existing Claude Code provenance footer under any marker wording so we never
-// double-stamp. Anchored to the rule line to avoid matching prose that merely mentions it. A footer
-// made without a session id ("via Claude Code | 2026-11-26 12:00 PCT") counts too (2026-11-26).
+// The OLD two-line footer under any marker wording (a person's draft-park marker still uses it). Anchored to the rule line
+// so prose that merely mentions it does not match. A bot's text may not carry it.
 export const FOOTER_RE = /\n------\n(?:Parked by|Sent via|via) Claude Code(?: \| |\n|$)/;
+
+// What follows `via ` in the one-line footer: a person's `Claude Code [· cc:<8 hex>]` or a bot's `<name> · bot:<8 hex> [· cc:<8 hex>]`.
+const LINE_BODY = "(?:Claude Code(?: · cc:[0-9a-f]{8})?|[^\\n<>_*~`\\[\\]]{1,120}? · bot:[0-9a-f]{8}(?: · cc:[0-9a-f]{8})?)";
+// The one-line footer as the text's last line, in any of its three wrappings.
+const TRAILING_LINE = new RegExp(`(^|\\n)(?:<i>via ${LINE_BODY}</i>|__via ${LINE_BODY}__|via ${LINE_BODY})[ \\t]*$`);
+// Any one-line footer anywhere in the text (to refuse a second one).
+const ANY_LINE = new RegExp(`^(?:<i>via ${LINE_BODY}</i>|__via ${LINE_BODY}__)[ \\t]*$`, "m");
 
 // British Columbia's own abbreviation (2026-11-08). Since 1 Nov 2026 BC keeps UTC-7 all year and the
 // province names it "Pacific Time", abbreviated PCT (BC government, "No falling back with B.C.'s new time
@@ -115,59 +115,75 @@ export function resolveBot(
   return { name, id, session };
 }
 
-/** The segment inside the block: `<name> · bot:<8 hex>`. */
+/** The segment that names the bot: `<name> · bot:<8 hex>`. */
 export function botSegment(bot: BotIdentity): string {
   return `${bot.name.trim()} · bot:${short8(bot.id)}`;
 }
 
-// A line carrying `· bot:<8 hex>` (the old `— name · bot:id · cc:id` paragraph, or a copy of the segment) outside the block.
-const HAND_BOT_LINE = /(^|\n)(?:[^\n]*·[^\n]*|[ \t]*[—–-][^\n]*)\bbot:[0-9a-f]{8}\b[^\n]*/i;
-// A footer block of any wording at the end of the message.
-const TRAILING_BLOCK = /(^|\n)------\n(?:Parked by|Sent via|via) Claude Code[^\n]*\s*$/;
+/** How the footer line is wrapped: `<i>` in an --html send, `__` in the default markdown mode, none in plain text. */
+export type FooterMode = "html" | "markdown" | "plain";
 
-/** What the caller's own text may not carry: a hand-written bot line (ignoring a real trailing block), or a second footer. */
+const escapeHtml = (t: string): string => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+
+/** The footer line: `via <bot name> · bot:<8 hex> · cc:<8 hex>` for a bot, `via Claude Code · cc:<8 hex>` for a person's session. */
+export function footerLine(bot: BotIdentity | null = null, mode: FooterMode = "html"): string {
+  const sid = bot ? bot.session : process.env.CLAUDE_CODE_SESSION_ID?.trim();
+  const s8 = short8(sid);
+  const cc = s8 ? ` · cc:${s8}` : "";
+  if (bot && /[_*~`[\]\\]/.test(bot.name) && mode === "markdown") {
+    throw new FooterError("a bot name has none of _ * ~ ` [ ] \\ in a markdown send (use --html). Nothing was sent.");
+  }
+  const who = bot ? (mode === "html" ? escapeHtml(botSegment(bot)) : botSegment(bot)) : "Claude Code";
+  const body = `via ${who}${cc}`;
+  return mode === "html" ? `<i>${body}</i>` : mode === "markdown" ? `__${body}__` : body;
+}
+
+// A line carrying `· bot:<8 hex>` (the old `— name · bot:id · cc:id` paragraph, or a copy of the footer) outside the footer.
+const HAND_BOT_LINE = /(^|\n)(?:[^\n]*·[^\n]*|[ \t]*[—–-][^\n]*)\bbot:[0-9a-f]{8}\b[^\n]*/i;
+// An old-form footer block of any wording at the end of the message.
+const TRAILING_OLD_BLOCK = /(^|\n)------\n(?:Parked by|Sent via|via) Claude Code[^\n]*\s*$/;
+
+/** What the caller's own text may not carry: a hand-written bot line (ignoring a real trailing footer), or a second footer. */
 export function ownTextProblem(text: string): string | null {
-  const body = text.replace(TRAILING_BLOCK, "");
-  if (/(^|\n)------[ \t]*\n(?:Parked by|Sent via|via) Claude Code/.test(body)) {
-    return "the message carries two footer blocks; the sender adds the one block";
+  const body = text.replace(TRAILING_LINE, "").replace(TRAILING_OLD_BLOCK, "");
+  if (/(^|\n)------[ \t]*\n(?:Parked by|Sent via|via) Claude Code/.test(body) || ANY_LINE.test(body)) {
+    return "the message carries two footers; the sender adds the one footer line";
   }
   if (HAND_BOT_LINE.test(body)) {
-    return "the bot's name and id are a segment of the one footer line (via Claude Code | <name> · bot:<8 hex> | session …), never a line of the text; leave out the '— <name> · bot:' line";
+    return "the bot's name and id are in the one footer line the sender adds (via <name> · bot:<8 hex> · cc:<8 hex>), never a line of the text; leave out the '— <name> · bot:' line";
   }
   return null;
 }
 
-/** The footer block to append. `context` is an opt-in label; omitted when not supplied. A bot's name and id go inside the line. */
-export function sessionFooter(context?: string, now: Date = new Date(), bot: BotIdentity | null = null): string {
-  const sid = process.env.CLAUDE_CODE_SESSION_ID?.trim();
-  const ctx = (context ?? "").trim();
-  const parts = ["via Claude Code"];
-  if (bot) {
-    parts.push(botSegment(bot), `session ${short8(bot.session)}`);
-  } else if (sid) {
-    parts.push(`session ${sid}`);
-  }
-  if (ctx) {
-    parts.push(ctx);
-  }
-  parts.push(localTimestamp(now));
-  return `\n\n${FOOTER_RULE}\n${parts.join(" | ")}`;
+/** The footer to append: a newline and the one line. `context` and `now` are accepted and no longer shown. */
+export function sessionFooter(
+  _context?: string,
+  _now: Date = new Date(),
+  bot: BotIdentity | null = null,
+  mode: FooterMode = "html",
+): string {
+  return `\n${footerLine(bot, mode)}`;
 }
 
 export interface FooterOptions {
   readonly noFooter?: boolean | undefined;
+  /** accepted for old callers; no longer shown in the footer */
   readonly context?: string | undefined;
   readonly now?: Date | undefined;
-  /** Set for a bot's session (see resolveBot): its name and id go inside the one footer line. */
+  /** Set for a bot's session (see resolveBot): its name and id are in the one footer line. */
   readonly bot?: BotIdentity | null | undefined;
+  /** how the line is wrapped; default `html` */
+  readonly mode?: FooterMode | undefined;
 }
 
 /**
- * Append the session footer unless opted out (noFooter) or one is already present. A bot's message is never opted out; one
- * already carrying a footer must carry THIS bot's segment in it; a hand-written bot line or a second block is refused.
+ * Append the one footer line unless opted out (noFooter) or one is already present. A bot's message is never opted out; one
+ * already ending with a footer must end with THIS bot's line (the old two-line form is refused); a hand-written bot line or
+ * a second footer is refused. A person's message keeps a footer it already ends with, the old draft-park marker included.
  */
 export function applyFooter(message: string, opts: FooterOptions = {}): string {
   const bot = opts.bot ?? null;
+  const mode = opts.mode ?? "html";
   if (opts.noFooter) {
     if (bot) {
       throw new FooterError("a bot's message always ends with its telemetry footer: --no-footer is refused. Nothing was sent.");
@@ -178,14 +194,23 @@ export function applyFooter(message: string, opts: FooterOptions = {}): string {
   if (problem) {
     throw new FooterError(`${problem}. Nothing was sent.`);
   }
-  if (FOOTER_RE.test(`\n${message}`)) {
-    if (bot && !message.includes(`| ${botSegment(bot)} |`)) {
-      throw new FooterError("the text already ends with a footer that does not carry this bot's segment; leave the footer out so the sender adds the one block. Nothing was sent.");
+  const mine = footerLine(bot, mode);
+  const trailing = TRAILING_LINE.exec(message)?.[0].trim();
+  if (trailing !== undefined) {
+    const plain = (t: string): string => t.replace(/^(?:<i>|__)|(?:<\/i>|__)$/g, "");
+    if (bot && plain(trailing) !== plain(mine)) {
+      throw new FooterError("the text already ends with a footer line that is not this bot's; leave it out so the sender adds the one line. Nothing was sent.");
     }
-    if (!bot && HAND_BOT_LINE.test(message.match(TRAILING_BLOCK)?.[0] ?? "")) {
-      throw new FooterError("a person's message carries no bot segment in its footer. Nothing was sent.");
+    if (!bot && / · bot:[0-9a-f]{8}/.test(trailing)) {
+      throw new FooterError("a person's message carries no bot in its footer. Nothing was sent.");
     }
     return message;
   }
-  return message + sessionFooter(opts.context, opts.now, bot);
+  if (FOOTER_RE.test(`\n${message}`)) {
+    if (bot) {
+      throw new FooterError("the old two-line footer (------ / via Claude Code | …) is refused for a bot; leave it out so the sender adds the one line. Nothing was sent.");
+    }
+    return message;
+  }
+  return `${message.replace(/\s+$/, "")}\n${mine}`;
 }

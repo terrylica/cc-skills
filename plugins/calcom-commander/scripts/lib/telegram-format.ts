@@ -18,7 +18,7 @@ export async function sendTelegramMessage(
   text: string,
   parseMode: "HTML" | "MarkdownV2" = "HTML"
 ): Promise<void> {
-  // one footer block, the bot inside its line (bot-footer.ts)
+  // one italic footer line, the bot in it (bot-footer.ts)
   text = await withBotFooter(text, {
     token: creds.botToken,
     name: process.env.ORCA_BOT_NAME ?? "Cal.com Commander",

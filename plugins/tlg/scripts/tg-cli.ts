@@ -337,14 +337,16 @@ function annotatePart(chunk: string, index: number, total: number, parseMode: st
 }
 
 /** Append the session-reference footer (policy in session-footer.ts) unless opted out. */
-function withFooter(message: string, flags: Flags): string {
+function withFooter(message: string, flags: Flags, mode: string | undefined): string {
   try {
-    // A bot session (ORCA_BOT_NAME / ORCA_BOT_ID or --bot-name / --bot-id) gets its name and id inside the one footer line.
+    // The footer is ONE italic line (`<i>` in --html, `__…__` in the default markdown mode). A bot session (ORCA_BOT_NAME /
+    // ORCA_BOT_ID or --bot-name / --bot-id) has its name and id in that line.
     const bot = resolveBot(process.env, { botName: flags.get("--bot-name"), botId: flags.get("--bot-id") });
     return applyFooter(message, {
       noFooter: flags.has("--no-footer"),
       context: flags.get("--context"),
       bot,
+      mode: mode === "html" ? "html" : "markdown",
     });
   } catch (e) {
     if (e instanceof FooterError) {
@@ -615,8 +617,8 @@ interface Ctx {
 async function handleSend({ profile, pos, flags }: Ctx): Promise<RunResult> {
   const recipient = parseEntity(requirePos(pos, 0, "recipient"));
   const text = requirePos(pos, 1, "message");
-  const message = withFooter(text, flags);
   const mode = htmlParseMode(flags);
+  const message = withFooter(text, flags, mode);
   const replyTo = optNum(flags, "--reply-to");
   const client = await connectAuthed(profile);
   try {
@@ -661,7 +663,7 @@ async function handleDraft({ profile, pos, flags }: Ctx): Promise<RunResult> {
       ...(exactOutgoing(client, `<b>Draft → ${label}</b>`, "html") as any),
     });
     const ids: number[] = [Number(header.id)];
-    const chunks = splitLongMessage(withFooter(message, flags), mode);
+    const chunks = splitLongMessage(withFooter(message, flags, mode), mode);
     for (let i = 0; i < chunks.length; i += 1) {
       const sent: any = await client.sendMessage(me.id, {
         ...(exactOutgoing(client, annotatePart(chunks[i] ?? "", i + 1, chunks.length, mode), mode) as any),
@@ -687,7 +689,7 @@ async function handleSendFile({ profile, pos, flags }: Ctx): Promise<RunResult> 
   // No caption → the footer becomes the caption (unless --no-footer).
   const caption = flags.has("--no-footer")
     ? flags.get("--caption")
-    : withFooter(flags.get("--caption") ?? "", flags).replace(/^\n+/, "");
+    : withFooter(flags.get("--caption") ?? "", flags, htmlParseMode(flags)).replace(/^\n+/, "");
   // Telegram cuts nothing silently here: it refuses a caption over its limit (MEDIA_CAPTION_TOO_LONG) after the
   // upload. Check first, with the footer counted (an --html caption by its visible length).
   const captionLen = caption ? effectiveLen(caption, htmlParseMode(flags)) : 0;
@@ -1465,7 +1467,7 @@ Usage: bun tg-cli.ts [-p <profile>] <command> [args]
 Profiles: ${Object.keys(PROFILES).join(", ")} (default: ${DEFAULT_PROFILE})
 
 Messaging:   send <to> <text> [--html] [--reply-to ID] | draft <to> <text> [--html]
-             [--bot-name N --bot-id ID]  an Orca bot's send (or ORCA_BOT_NAME / ORCA_BOT_ID): name and id go inside the one footer line
+             [--bot-name N --bot-id ID]  an Orca bot's send (or ORCA_BOT_NAME / ORCA_BOT_ID): name and id are in the one italic footer line
              send-file <to> <path> [-c CAP] [--html] [--voice|--video-note|--document]
              forward <from> <ids> <to> | edit <chat> <id> <text> [--html]
              relink <chat> <ids>   (make every link in sent messages cover exactly its URL)
