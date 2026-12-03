@@ -47,4 +47,10 @@ describe("the bot footer is one italic line with the bot in it", () => {
     expect(await withBotFooter(once, md)).toBe(once);
     await expect(withBotFooter("Hi\n\n— Gmail Commander · bot:a1b2c3d4", md)).rejects.toThrow(FooterError);
   });
+  test("MarkdownV2: a name with an underscore is escaped, and applying it twice still changes nothing", async () => {
+    const md = { ...o, html: false, markdownV2: true, name: "mail_bot" };
+    const once = await withBotFooter("Hello", md);
+    expect(once).toMatch(/\n_via mail\\_bot · bot:[0-9a-f]{8}_$/);
+    expect(await withBotFooter(once, md)).toBe(once);
+  });
 });

@@ -10,7 +10,7 @@
 // (a plugin cannot import another's file).
 
 // The footer line as the text's last line, in any of its wrappings (italic tags, underscores, plain).
-const LAST_LINE = /(^|\n)(?:<i>via [^\n<>]{1,120}? · bot:[0-9a-f]{8}<\/i>|_via [^\n_]{1,120}? · bot:[0-9a-f]{8}_|via [^\n<>]{1,120}? · bot:[0-9a-f]{8})[ \t]*$/;
+const LAST_LINE = /(^|\n)(?:<i>via [^\n<>]{1,120}? · bot:[0-9a-f]{8}<\/i>|_via [^\n]{1,120}? · bot:[0-9a-f]{8}_|via [^\n<>]{1,120}? · bot:[0-9a-f]{8})[ \t]*$/;
 // The old two-line block, which is no longer written and which a text may not carry.
 const OLD_BLOCK = /(^|\n)------[ \t]*\nvia Claude Code/;
 const HAND_BOT_LINE = /(^|\n)(?:[^\n]*·[^\n]*|[ \t]*[—–-][^\n]*)\bbot:[0-9a-f]{8}\b[^\n]*/i;
