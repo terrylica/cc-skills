@@ -1,0 +1,195 @@
+#!/usr/bin/env -S uv run --script
+# /// script
+# requires-python = ">=3.12"
+# dependencies = []
+# ///
+"""chatgpt_extract.py — lossless, machine-readable extraction of a ChatGPT conversation.
+
+  share   <url|id> [--out DIR]       Mode A: a public share page, fetched with curl, decoded from the
+                                     React Router turbo-stream payload (no login).
+  share   --html FILE [--out DIR]    the same from a page you already saved.
+  normalise <file>... --out DIR      Mode B / export: a backend `conversation/{id}` response saved from
+                                     the owner's own browser, or the official export's conversations.json.
+  check   DIR                        completeness check over DIR/conversation.json (+ raw.html, .md); exits 1 if incomplete.
+  page-script (--id ID... | --all)   write the mcp-drive steps.json that runs Mode B inside the owner's own signed-in tab.
+  scrub-html IN OUT                  drop the requesting client's IP/ids from a saved share page.
+
+Writes DIR/conversation.json (lossless), DIR/conversation.md (readable) and, for a share, DIR/raw.html.
+Standard library only.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import re
+import sys
+import zipfile
+from datetime import datetime, timezone
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from chatgpt_archive.completeness import Report, check_archive, check_files  # noqa: E402
+from chatgpt_archive.normalise import SchemaError, conversations_in, normalise, sha256_of  # noqa: E402
+from chatgpt_archive.render_md import render_markdown  # noqa: E402
+from chatgpt_archive.share import FetchError, fetch, scrub_bootstrap, share_url  # noqa: E402
+from chatgpt_archive.turbo_stream import TurboStreamError, decode_page, find_conversation  # noqa: E402
+
+
+MAX_MEMBER_BYTES = 1_000_000_000
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _write(outdir: Path, archive: dict, html: str | None) -> Report:
+    outdir.mkdir(parents=True, exist_ok=True)
+    (outdir / "conversation.json").write_text(json.dumps(archive, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    md = render_markdown(archive)
+    (outdir / "conversation.md").write_text(md, encoding="utf-8")
+    if html is not None:
+        (outdir / "raw.html").write_text(html, encoding="utf-8")
+    report = check_archive(archive, html=html, markdown=md)
+    (outdir / "check.json").write_text(json.dumps(report.as_dict(), ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+    return report
+
+
+def cmd_share(args: argparse.Namespace) -> int:
+    if args.html:
+        html = Path(args.html).read_text(encoding="utf-8")
+        url, sid = None, None
+    else:
+        if not args.target:
+            print("share: give a URL/id or --html FILE", file=sys.stderr)
+            return 2
+        url, sid = share_url(args.target)
+        html = fetch(url)
+    stored, scrub = (html, {"client_bootstrap": "kept"}) if args.keep_bootstrap else scrub_bootstrap(html)
+    raw = find_conversation(decode_page(html))
+    source = {"mode": "share", "url": url, "fetched_at": _now(), "html_sha256_as_fetched": hashlib.sha256(html.encode()).hexdigest(),
+              "html_bytes_as_fetched": len(html.encode()), **scrub}
+    if sid:
+        source["conversation_id"] = sid
+    archive = normalise(raw, source)
+    outdir = Path(args.out or f"chatgpt-{(archive['conversation']['id'] or 'share')[:8]}")
+    report = _write(outdir, archive, stored)
+    print(f"wrote {outdir}/conversation.json, conversation.md, raw.html, check.json")
+    print(report.render())
+    return 0 if report.ok else 1
+
+
+def _load_json_inputs(path: Path) -> list:
+    """JSON from a file, or from every conversations*.json member of an export ZIP."""
+    if path.suffix.lower() != ".zip":
+        return [json.loads(path.read_text(encoding="utf-8"))]
+    out = []
+    with zipfile.ZipFile(path) as zf:
+        for info in sorted(zf.infolist(), key=lambda i: i.filename):
+            name = Path(info.filename).name
+            if name.startswith("conversations") and name.endswith(".json"):
+                with zf.open(info) as fh:
+                    data = fh.read(MAX_MEMBER_BYTES + 1)  # bounded by what is really inflated, not by the header
+                if len(data) > MAX_MEMBER_BYTES:
+                    raise SchemaError(f"{info.filename} inflates to more than {MAX_MEMBER_BYTES // 10**6} MB")
+                out.append(json.loads(data.decode("utf-8")))
+    if not out:
+        raise SchemaError(f"no conversations*.json inside {path}")
+    return out
+
+
+def cmd_normalise(args: argparse.Namespace) -> int:
+    rc = 0
+    out = Path(args.out)
+    for f in args.files:
+        for raw in (c for data in _load_json_inputs(Path(f)) for c in conversations_in(data)):
+            cid = raw.get("conversation_id") or raw.get("id")
+            # an id from a file is untrusted: keep no path parts; with no id, name the folder by the content digest
+            dirname = re.sub(r"[^A-Za-z0-9_-]", "_", str(cid))[:80] if cid else sha256_of(raw)[:16]
+            source = {"mode": args.mode, "input_file": Path(f).name, "converted_at": _now(), "conversation_id": cid}
+            archive = normalise(raw, source)
+            target = out / dirname
+            report = _write(target, archive, None)
+            print(f"{cid}: {'COMPLETE' if report.ok else 'INCOMPLETE'} -> {target}")
+            if not report.ok:
+                print(report.render())
+                rc = 1
+    return rc
+
+
+def cmd_check(args: argparse.Namespace) -> int:
+    report = check_files(Path(args.dir))
+    print(json.dumps(report.as_dict(), ensure_ascii=False, indent=1) if args.json else report.render())
+    return 0 if report.ok else 1
+
+
+def cmd_page_script(args: argparse.Namespace) -> int:
+    if not args.id and not args.all:
+        print("page-script: give --id ID (repeatable) or --all", file=sys.stderr)
+        return 2
+    js = (Path(__file__).resolve().parent / "page_export.js").read_text(encoding="utf-8")
+    cfg = {"ids": args.id or [], "all": bool(args.all), "max": args.max, "delayMs": args.delay_ms, "files": bool(args.files)}
+    start, end = js.index("/*CONFIG*/"), js.index("/*END*/")
+    js = js[:start] + json.dumps(cfg) + js[end + len("/*END*/") :]
+    steps = [
+        {"tool": "browser_navigate", "args": {"url": "https://chatgpt.com/"}, "quiet": True},
+        {"tool": "browser_evaluate", "args": {"function": js}, "max": 4000},
+    ]
+    Path(args.out).write_text(json.dumps(steps, indent=1) + "\n", encoding="utf-8")
+    print(f"wrote {args.out}: run it on the Mac with `bun \"$(cc-plugin-root chrome-profiles)/scripts/mcp-drive.ts\" ext <account-email> {args.out}`")
+    return 0
+
+
+def cmd_scrub(args: argparse.Namespace) -> int:
+    html, info = scrub_bootstrap(Path(args.src).read_text(encoding="utf-8"))
+    Path(args.dst).write_text(html, encoding="utf-8")
+    print(json.dumps(info))
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(description="Lossless extraction of a ChatGPT conversation (JSON + Markdown).")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("share", help="Mode A: public share page")
+    s.add_argument("target", nargs="?", help="https://chatgpt.com/share/<id> or the bare id")
+    s.add_argument("--html", help="decode a saved page instead of fetching")
+    s.add_argument("--out", help="output directory (default ./chatgpt-<id8>)")
+    s.add_argument("--keep-bootstrap", action="store_true", help="keep the requesting client's IP/ids in raw.html")
+    s.set_defaults(func=cmd_share)
+    n = sub.add_parser("normalise", help="a backend conversation response or an export's conversations.json")
+    n.add_argument("files", nargs="+")
+    n.add_argument("--out", required=True)
+    n.add_argument("--mode", choices=["backend", "export"], default="backend")
+    n.set_defaults(func=cmd_normalise)
+    c = sub.add_parser("check", help="completeness check of an output directory")
+    c.add_argument("dir")
+    c.add_argument("--json", action="store_true")
+    c.set_defaults(func=cmd_check)
+    g = sub.add_parser("page-script", help="Mode B: write the mcp-drive steps.json for the owner's signed-in tab")
+    g.add_argument("--id", action="append", help="conversation id (repeatable)")
+    g.add_argument("--all", action="store_true", help="every conversation in the account")
+    g.add_argument("--max", type=int, default=0, help="stop listing after this many (0 = no limit)")
+    g.add_argument("--delay-ms", type=int, default=600)
+    g.add_argument("--files", action="store_true", help="also download file-service:// files (best effort)")
+    g.add_argument("--out", default="steps.json")
+    g.set_defaults(func=cmd_page_script)
+    x = sub.add_parser("scrub-html", help="remove client-bootstrap from a saved share page")
+    x.add_argument("src")
+    x.add_argument("dst")
+    x.set_defaults(func=cmd_scrub)
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        return args.func(args)
+    except (FetchError, TurboStreamError, SchemaError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 3
+
+
+if __name__ == "__main__":
+    sys.exit(main())

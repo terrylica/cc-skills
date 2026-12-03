@@ -253,8 +253,8 @@ const refs = await fetch(
 
 This table extends `Skill(gh-tools:research-archival)` URL routing, which covers:
 
-- ChatGPT share URLs → Jina Reader
+- ChatGPT share URLs → `chatgpt-archive` (curl + stream decode)
 - Gemini share URLs → Firecrawl
-- Claude artifacts → Jina Reader
+- Claude artifacts → Firecrawl
 
 This skill adds academic-specific routing. The two are complementary — use `research-archival` for AI chat conversations, this skill for academic papers and research content.

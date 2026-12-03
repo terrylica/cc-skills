@@ -1,0 +1,18 @@
+# python-allowlist.toml: why this plugin ships Python rather than Bun/TypeScript.
+#
+# The house default is Bun/TypeScript. The operator's rule for this task is "Python via uv", and the
+# work suits it: the decoder and normaliser are stdlib-only (no dependencies), run as `uv run --script`
+# files, and the tests run under pytest. The one JavaScript file, scripts/page_export.js, is not a
+# program of ours: it is the function that must execute inside the owner's browser tab.
+
+[[allow]]
+path = "skills/chatgpt-conversation-extract/scripts/chatgpt_extract.py"
+reason = "CLI entry point (uv script, stdlib only) over the turbo-stream decoder, the mapping-tree normaliser and the completeness check."
+
+[[allow]]
+path = "skills/chatgpt-conversation-extract/scripts/chatgpt_archive/*.py"
+reason = "Library modules of that CLI: turbo_stream, widgets, normalise, render_md, completeness, share."
+
+[[allow]]
+path = "tests/test_chatgpt_archive.py"
+reason = "pytest suite; a test runs in the same runtime as the code under test."

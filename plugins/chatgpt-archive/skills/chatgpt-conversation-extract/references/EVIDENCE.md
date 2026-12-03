@@ -1,0 +1,44 @@
+# Evidence for the claims this skill makes about the outside world
+
+Retrieved and checked verbatim on 2026-12-03 with `verify-citations.ts` (8 of 8 verbatim). Scope and direction were read against the surrounding file. The page-format claims are the operator's and the author's own measurements, backed by the saved fixture and the tests, not by a URL: see [FORMAT.md](./FORMAT.md).
+
+## Mode B endpoints
+
+- **Claim.** The signed-in page gets its token from `/api/auth/session`.
+- **Source.** ocombe, gist `1d7604bd29a91ceb716304ef8b5aa4b5`, `export-chatgpt-console.js` at revision `b06d63643ed7805f9ea21eb7bea9da5cf1df970b`.
+- **Verbatim.** "const session = await fetch("/api/auth/session").then((r) => r.json());"
+- **Reproduce.** `curl -sL https://gist.githubusercontent.com/ocombe/1d7604bd29a91ceb716304ef8b5aa4b5/raw/b06d63643ed7805f9ea21eb7bea9da5cf1df970b/export-chatgpt-console.js | grep -n 'api/auth/session'`
+
+- **Claim.** The conversation list is paged with `offset` and `limit`, and files come from `files/download/{id}`.
+- **Source.** same file and revision.
+- **Verbatim.** "conversations?offset=${offset}&limit=${PAGE_SIZE}" and "const meta = await apiGet(`files/download/${fileId}`);"
+- **Reproduce.** `curl -sL <the raw URL above> | grep -n 'offset=\|files/download'`
+
+- **Claim.** Requests also carry a `chatgpt-account-id` header, taken from `session.account.id`.
+- **Source.** netr0m/chatgpt-exporter `README.md` at commit `46e7562a0caf416d5f083b1cabcba969efcf5bc7` ("feat: add command for fetching a specific project").
+- **Verbatim.** "`chatgpt-account-id`: Store as `OAI_ACC_ID`" and "session.account.id"
+- **Reproduce.** `curl -sL https://raw.githubusercontent.com/netr0m/chatgpt-exporter/46e7562a0caf416d5f083b1cabcba969efcf5bc7/README.md | grep -n 'account'`
+
+Scope: the gist does not send `chatgpt-account-id`; netr0m's script does. The page function sends it when the session has an account id, and omits it otherwise. `GET /backend-api/conversation/{id}` itself is the operator's research and is not quoted in either source; it is the one Mode B endpoint with no cited authority, and it is why the live test is pending.
+
+## The official export
+
+- **Claim.** The official export holds the conversations as JSON.
+- **Source.** OpenAI Help, "Exporting your ChatGPT history and data", https://help.openai.com/en/articles/7260999-exporting-your-chatgpt-history-and-data. A living page with no stable revision; retrieved 2026-12-03.
+- **Verbatim.** "conversations in JSON format, plus other data that may use CSV or other formats"
+- **Reproduce.** `curl -sL https://help.openai.com/en/articles/7260999-exporting-your-chatgpt-history-and-data | grep -o 'conversations in JSON format[^<]*'`
+
+The page gives the path as Settings, Data controls, Export data. It does not name the file; `conversations.json` and sharded `conversations-NNN.json` are the common names, which is why the CLI accepts any JSON file or a ZIP and picks `conversations*.json` from it.
+
+## The decoder
+
+- **Claim.** A deferred line's array is appended to the shared value table, and the special indices are fixed numbers.
+- **Source.** remix-run/react-router `packages/react-router/vendor/turbo-stream-v2/unflatten.ts` and `utils.ts` at `570699ee01777de7ebc62f9b138f276a712df47e`.
+- **Verbatim.** "const startIndex = values.length;" and "export const NULL = -5;"
+- **Reproduce.** `curl -sL https://raw.githubusercontent.com/remix-run/react-router/570699ee01777de7ebc62f9b138f276a712df47e/packages/react-router/vendor/turbo-stream-v2/unflatten.ts | sed -n '39,45p'`
+
+Scope: this is the encoding React Router vendors. The standalone `jacob-ebey/turbo-stream` repository is now a different, newer format (its type tags are `"$"`, `"b"` and so on) and must not be used as the reference for these pages.
+
+## Evidence against
+
+Searched the three sources and the OpenAI help page for a statement that scraping a share page's embedded stream is unsupported, forbidden or unstable: none says so, and none promises stability either. ChatGPT's page format is undocumented, so the decoder is a dated observation that fails loudly rather than a contract.

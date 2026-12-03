@@ -32,6 +32,8 @@ AI chat share URLs (`chatgpt.com/share/*`, `chat.openai.com/share/*`, `gemini.go
 
 > **Both paths share the same Firecrawl backend.** `research-archival` calls Firecrawl too — it adds an archival layer on top. There is no scraping capability gap between the two; the difference is what happens to the bytes after they come back.
 
+**ChatGPT shares: use `Skill(chatgpt-archive:chatgpt-conversation-extract)` first, not Firecrawl.** A plain `curl -sL` with a browser User-Agent returns the whole conversation, with every widget's DSL source and state, in the page's own React Router stream; the extractor decodes it losslessly and fails loudly if anything is missing. Firecrawl's markdown of the same share (100,647 chars, measured 2026-12-03) keeps widget titles but loses state and values ("Current value unavailable", "## %", "# / 6") and has no "You said" or "ChatGPT said" markers. Firecrawl stays right for Gemini and Claude shares, and for a ChatGPT share only as a fallback if the page format changes and the decoder refuses it.
+
 **WebFetch limitation, regardless of intent**: Claude Code hard-blocks `WebFetch` against `chatgpt.com`. Use Firecrawl.
 
 **Prefer Firecrawl over Jina Reader for chat shares — Jina silently truncates.** Measured 2026-08-13 on two `chatgpt.com/share/*` URLs, same moment, both returning HTTP 200 with no error:
