@@ -64,7 +64,7 @@ curl -sS -X POST https://api.firecrawl.dev/v2/scrape -H 'Content-Type: applicati
 chatgpt_extract.py share <url> --out DIR --witness witness.md     # or: witness DIR witness.md, or: check DIR --witness witness.md
 ```
 
-Firecrawl is the witness that works on el02: headless Chrome will not start there (the AppArmor user-namespace sandbox) and Lightpanda gets only the login shell. Anything else that renders the page works too, such as the text of a rendered DOM. The witness is read as text; it is never trusted over the archive.
+Firecrawl is the witness that works on el02: headless Chrome will not start there (the AppArmor user-namespace sandbox) and Lightpanda gets only the login shell. Anything else that renders the page works too, such as the text of a rendered DOM. The witness is read as text; it is never trusted over the archive. A line counts as found when its folded form is a substring of the folded Markdown, so a very short line is weak evidence and a long line is strong evidence; the check is a net for lost paragraphs, not a proof of order.
 
 Normalisation drops markdown syntax, link targets, images, `[cite: ...]` markers, escapes, list markers, zero-width characters and case, and nothing else. A line still missing is a residual. It is accepted only by one of these rules, in this order, each tested, each counted in `check.json` under `witness.explained_by_rule`:
 
