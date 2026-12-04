@@ -113,6 +113,40 @@ describe("exactLinks — Chinese and English", () => {
   });
 });
 
+describe("exactLinks — an opening bracket right after a URL (2026-12-04)", () => {
+  const url = "https://tailscale.com/download/windows";
+  const link = `<a href="${url}">${url}</a>`;
+
+  test("full-width （ after the URL stays outside the link", () => {
+    const text = `在 ${url}（不用登入）。開始時，我們會把一行指令傳到你的私人聊天，請轉給 IT`;
+    expect(plain(text)).toBe(`在 ${link}（不用登入）。開始時，我們會把一行指令傳到你的私人聊天，請轉給 IT`);
+  });
+
+  test("ASCII ( after a space stays outside the link", () => {
+    const text = `Tailscale：${url} (不用登入)。`;
+    expect(plain(text)).toBe(`Tailscale：${link} (不用登入)。`);
+  });
+
+  test("ASCII ( glued to the URL is cut off the link, in plain text and HTML", () => {
+    const text = `Tailscale：${url}(不用登入)。`;
+    expect(plain(text)).toBe(`Tailscale：${link}(不用登入)。`);
+    expect(html(text)).toBe(`Tailscale：${link}(不用登入)。`);
+    expect(plain(`see ${url}(`)).toBe(`see ${link}(`);
+  });
+
+  test("an unclosed bracket inside the path ends the link there too", () => {
+    expect(linkSpans("https://a.com/x(bc，好")[0]?.visible).toBe("https://a.com/x");
+    expect(linkSpans("github.com/a[b 后")[0]?.visible).toBe("github.com/a");
+  });
+
+  test("balanced brackets in a URL are kept", () => {
+    for (const u of ["https://en.wikipedia.org/wiki/Foo_(bar)", "https://en.wikipedia.org/wiki/A_(b)_(c)", "https://x.com/a?b[]=1&c=(2)"]) {
+      expect(linkSpans(`看 ${u}，好`)[0]?.visible).toBe(u);
+    }
+    expect(linkSpans("https://en.wikipedia.org/wiki/Foo_(bar)(不")[0]?.visible).toBe("https://en.wikipedia.org/wiki/Foo_(bar)");
+  });
+});
+
 describe("exactLinks — what is not a link", () => {
   test("file names, paths, versions and abbreviations", () => {
     const text = "tg-cli.ts README.md src/commands/cli.ts v1.2.3 e.g. i.e. Node.js 3.14";
@@ -185,6 +219,63 @@ describe("badLinks — reading back what the server stored", () => {
   test("a message without entities has no bad links", () => {
     expect(badLinks({ message: text })).toEqual([]);
     expect(badLinks({ message: text, entities: null })).toEqual([]);
+  });
+});
+
+describe("badLinks — a link that swallowed a bracket and the Chinese after it (2026-12-04)", () => {
+  const url = "https://tailscale.com/download/windows";
+
+  // The server's greedy Url entity runs from the URL to the next whitespace (or the end of the text).
+  const greedy = (text: string) => {
+    const at = text.indexOf("https");
+    const ws = text.slice(at).search(/\s/);
+    return { className: "MessageEntityUrl", offset: at, length: ws === -1 ? text.length - at : ws };
+  };
+  const exact = (text: string) => ({ className: "MessageEntityTextUrl", offset: text.indexOf("https"), length: url.length, url });
+
+  test("full-width （ glued to the URL: the greedy link is reported, the exact one is fine", () => {
+    const text = `在 ${url}（不用登入）。開始時，我們會把一行指令傳到你的私人聊天，請轉給 IT`;
+    const bad = badLinks({ message: text, entities: [greedy(text)] });
+    expect(bad).toHaveLength(1);
+    expect(bad[0]?.text).toBe(`${url}（不用登入）。開始時，我們會把一行指令傳到你的私人聊天，請轉給`);
+    expect(badLinks({ message: text, entities: [exact(text)] })).toEqual([]);
+  });
+
+  test("ASCII ( glued to the URL: the greedy link is reported, the exact one is fine", () => {
+    const text = `Tailscale：${url}(不用登入)。`;
+    const bad = badLinks({ message: text, entities: [greedy(text)] });
+    expect(bad).toHaveLength(1);
+    expect(bad[0]?.text).toBe(`${url}(不用登入)。`);
+    expect(badLinks({ message: text, entities: [exact(text)] })).toEqual([]);
+  });
+
+  test("ASCII ( after a space: the server's link stops at the space, and that is fine", () => {
+    const text = `Tailscale：${url} (不用登入)。`;
+    expect(greedy(text).length).toBe(url.length);
+    expect(badLinks({ message: text, entities: [greedy(text)] })).toEqual([]);
+    expect(badLinks({ message: text, entities: [exact(text)] })).toEqual([]);
+  });
+
+  test("a link that ends on the unclosed ( is reported, as Url or TextUrl", () => {
+    const text = `Tailscale：${url}(不用登入)。`;
+    const at = text.indexOf("https");
+    const urlBad = badLinks({ message: text, entities: [{ className: "MessageEntityUrl", offset: at, length: url.length + 1 }] });
+    expect(urlBad[0]?.reason).toContain("bracket");
+    const textUrlBad = badLinks({
+      message: text,
+      entities: [{ className: "MessageEntityTextUrl", offset: at, length: url.length + 1, url: `${url}(` }],
+    });
+    expect(textUrlBad[0]?.reason).toContain("bracket");
+  });
+
+  test("a bracket in a label before the URL it shows is not flagged", () => {
+    const text = "docs (https://x.com/a";
+    expect(badLinks({ message: text, entities: [{ className: "MessageEntityTextUrl", offset: 0, length: text.length, url: "https://x.com/a" }] })).toEqual([]);
+  });
+
+  test("a Wikipedia-style link with balanced parentheses is fine", () => {
+    const wiki = "https://en.wikipedia.org/wiki/Foo_(bar)";
+    expect(badLinks({ message: `看 ${wiki}，好`, entities: [{ className: "MessageEntityUrl", offset: 2, length: wiki.length }] })).toEqual([]);
   });
 });
 
