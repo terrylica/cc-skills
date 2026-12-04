@@ -94,8 +94,8 @@ export function withGoogleAuthuser(url: string, email: string): string {
   return `${base}?${kept.join("&")}${fragment}`;
 }
 
-/** Stretches of a line that are never rewritten: code spans. */
-const CODE_SPAN = /(`[^`\n]+`)/g;
+/** Stretches of a line that are never rewritten: code spans and marked inline quotations `<q>"…"</q>`. */
+const PROTECTED_SPAN = /(`[^`\n]+`|<q>[^\n]*?<\/q>)/gi;
 /**
  * One token per match: a named link `[text](target)` (copy of gmail-draft.ts MARKDOWN_LINK_PATTERN),
  * an autolink `<https://…>`, or a bare URL (copy of gmail-draft.ts URL_SPLIT_PATTERN). The named
@@ -108,8 +108,8 @@ const LINK_TOKEN = /\[([^[\]\n]+)\]\(((?:[^()\s]|\([^()\s]*\))+)\)|<(https?:\/\/
  * bare URLs, `<…>` autolinks and named-link targets. A named link whose text IS its address gets
  * the new address in both places, so the plain part still collapses it to one URL.
  *
- * Never touched: `>` quotation lines (quotes are verbatim), lines inside a ``` fence, code spans,
- * `mail.google.com` and every non-Google address. `links` counts the addresses that now carry the
+ * Never touched: `>` quotation lines and `<q>"…"</q>` inline quotations (quotes are verbatim), lines
+ * inside a ``` fence, code spans, `mail.google.com` and every non-Google address. `links` counts the addresses that now carry the
  * parameter. Pure and deterministic.
  */
 export function addGoogleAuthuser(body: string, email: string): { body: string; links: number } {
@@ -129,7 +129,7 @@ export function addGoogleAuthuser(body: string, email: string): { body: string; 
       }
       if (inFence || QUOTE_LINE_PATTERN.test(line)) return line;
       return line
-        .split(CODE_SPAN)
+        .split(PROTECTED_SPAN)
         .map((part, index) =>
           index % 2 === 1
             ? part

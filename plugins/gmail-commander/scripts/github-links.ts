@@ -62,8 +62,11 @@ const GITHUB_ISSUE_URL = /^https?:\/\/(?:www\.)?github\.com\/([A-Za-z0-9][A-Za-z
 const GITHUB_SHORT_REF =
   /(?<![\w./@#&-])([A-Za-z0-9][A-Za-z0-9-]{0,38})\/([A-Za-z0-9._-]+)#([1-9]\d{0,6})(?![\w#-]|\.\d)|(?<![\w&#/])#([1-9]\d{0,6})(?![\w#-]|\.\d)/g;
 
-/** Stretches of a line that are never rewritten: code spans and existing named links (text AND target). */
-const GITHUB_PROTECTED_SPAN = /(`[^`\n]+`|\[[^[\]\n]+\]\((?:[^()\s]|\([^()\s]*\))+\))/g;
+/**
+ * Stretches of a line that are never rewritten: code spans, existing named links (text AND target),
+ * and marked inline quotations `<q>"…"</q>` (quotes are verbatim, as `>` lines are).
+ */
+const GITHUB_PROTECTED_SPAN = /(`[^`\n]+`|\[[^[\]\n]+\]\((?:[^()\s]|\([^()\s]*\))+\)|<q>[^\n]*?<\/q>)/gi;
 /** A Markdown autolink `<https://…>` or a bare URL, as one split pattern (the autolink wins at `<`). */
 const GITHUB_URL_TOKEN = /(<https?:\/\/[^\s<>]+>|https?:\/\/[^\s<>"'[\]]+)/g;
 
@@ -113,8 +116,8 @@ function linkGithubProse(raw: string, defaultRepo: string | undefined): string {
  * - `OWNER/REPO#N` in prose → a named link to that issue;
  * - a bare `#N` → a named link ONLY when `defaultRepo` is given (a `#` number means many things).
  *
- * Never touched: `>` quotation lines (quotes are verbatim), lines inside a ``` fence, code spans,
- * the text and target of an existing named link, and a reference that is part of a longer token
+ * Never touched: `>` quotation lines and `<q>"…"</q>` inline quotations (quotes are verbatim), lines
+ * inside a ``` fence, code spans, the text and target of an existing named link, and a reference that is part of a longer token
  * (see GITHUB_SHORT_REF). Pure and deterministic.
  */
 export function linkGithubReferences(body: string, defaultRepo?: string): string {
