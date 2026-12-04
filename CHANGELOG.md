@@ -1,3 +1,17 @@
+## [35.4.2](https://github.com/terrylica/cc-skills/compare/v35.4.1...v35.4.2) (2026-12-04)
+
+
+### Bug Fixes
+
+* **tlg:** a link ends before an opening bracket it never closes ([#163](https://github.com/terrylica/cc-skills/issues/163)) ([41d2eb9](https://github.com/terrylica/cc-skills/commit/41d2eb9fe29fc386aacef2b6385576c2e0917ce7))
+
+exactLinks kept an ASCII opening bracket that directly follows a URL inside the link: in "Tailscale：https://tailscale.com/download/windows(不用登入)。" the ideographs stopped the URL body at "…/windows(", and only unbalanced closing brackets were trimmed, so the message linked to "…/windows(". Two staff bot posts on 2026-12-04 hit this; the bot's own post-processing fix noted that tlg's safe-links.ts had the same gap. The rule now lives in tlg itself, so every importer of safe-links.ts gets it.
+
+- exactLinks and linkSpans: a link ends before the first opening bracket ( [ { that it never closes; trailing punctuation is then trimmed as before. Balanced pairs such as Wikipedia's /wiki/Foo_(bar) stay inside the link.
+- badLinks: a Url or TextUrl entity whose covered text ends with an unclosed opening bracket is reported, besides the existing whitespace and non-ASCII checks; the check starts at the URL a label shows, so a label such as "docs (https://x.com/a" is not flagged.
+- Tests with the two measured texts (a full-width （ after the URL, and an ASCII ( with and without a space), the HTML path, an unclosed bracket inside the path, balanced brackets and read-back of swallowed and exact entities; the new tests fail on the previous safe-links.ts (5 of 64), and the plugin's 149 tests pass.
+- The send-message SKILL.md states the new rule.
+
 ## [35.4.1](https://github.com/terrylica/cc-skills/compare/v35.4.0...v35.4.1) (2026-12-04)
 
 
