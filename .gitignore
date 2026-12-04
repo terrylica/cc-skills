@@ -23,8 +23,17 @@ __pycache__/
 *.bun-build
 .*.bun-build
 
-# Claude Code local session
-.claude/
+# Claude Code local session: ignore everything under .claude except project skills.
+# `.claude/*` (not `.claude/`) so the negation below can re-include skills/.
+.claude/*
+!.claude/skills/
+# Generated, not original: `openspec init`/`openspec update` (npm @fission-ai/openspec,
+# MIT, github.com/Fission-AI/OpenSpec) writes these four from its built-in templates
+# (frontmatter `author: openspec`, `generatedBy`); regenerate them, never commit them.
+.claude/skills/openspec-apply-change/
+.claude/skills/openspec-archive-change/
+.claude/skills/openspec-explore/
+.claude/skills/openspec-propose/
 
 # Pi messenger (crew orchestration artifacts)
 .pi/
