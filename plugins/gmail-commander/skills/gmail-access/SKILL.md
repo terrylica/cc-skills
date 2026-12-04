@@ -307,7 +307,7 @@ The HTML part reads `The handbook says "<i>Every release needs two reviewers</i>
 - the quote marks go **inside** the marker and must match: `"…"`, `“…”`, `'…'`, `‘…’` or `«…»`; `<q>bare words</q>` is refused, so the plain part always shows it is a quotation;
 - one quotation per pair, on one line of the body file, no nesting; a stray `<q>` or `</q>` is refused rather than shown to the reader;
 - a `<q>` written inside a code span (`` `<q>` ``) is literal text, so writing about the element itself is safe;
-- links, `**bold**` and `*italic*` inside a quotation still render; the GitHub and Google link steps leave a marked quotation verbatim, as they leave `>` lines;
+- links, `**bold**` and `*italic*` inside a quotation still render, but emphasis or a named link must open and close on the same side of the marker: `*he said <q>"yes"</q> loudly*` shows its asterisks, because the text is split at the quotation; the GitHub and Google link steps leave a marked quotation verbatim, as they leave `>` lines;
 - with `--html` the authored part is yours: the builder still strips the markers from the plain part and checks it, but does not check the authored html.
 
 ### The command

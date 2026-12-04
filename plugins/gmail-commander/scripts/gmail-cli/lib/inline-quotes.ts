@@ -22,7 +22,12 @@
  *     ‘…’ or «…», so the plain part still shows it is a quotation;
  *   - a quotation stays on one line and does not nest;
  *   - every `<q>` and `</q>` outside a code span belongs to such a pair; a stray one is refused,
- *     because it would otherwise reach the reader as literal text.
+ *     because it would otherwise reach the reader as literal text (a ``` fence is not a code span
+ *     here: the draft builder has no fence handling, so a `<q>` in one is refused too).
+ *
+ * KNOWN LIMIT: the renderers split the text at each quotation, so Markdown emphasis or a named link
+ * that opens on one side of a marker and closes on the other is not recognised and shows its
+ * asterisks or brackets. Keep emphasis inside the quotation or outside it.
  *
  * Shared by `scripts/gmail-draft.ts` (the canonical draft builder) and this CLI's `gmail draft`.
  * Imports nothing, so gmail-draft.ts can still run with bare `bun` where the CLI's node_modules
