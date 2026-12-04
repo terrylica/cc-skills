@@ -1,3 +1,32 @@
+## [35.4.1](https://github.com/terrylica/cc-skills/compare/v35.4.0...v35.4.1) (2026-12-04)
+
+
+### Bug Fixes
+
+* **chatgpt-archive:** Markdown keeps the tail verbatim and every citation title ([#161](https://github.com/terrylica/cc-skills/issues/161)) ([6a2283d](https://github.com/terrylica/cc-skills/commit/6a2283d0b4135a9a5409416103968eb5f8a452de))
+
+* fix(chatgpt-archive): Markdown keeps the tail verbatim and every citation title
+
+An inline &lt;Cite/> marker inside the last 60 characters of an answer was replaced by "[cite: url]", so the tail was no longer contiguous in the Markdown. Markers now come out of the prose and are listed after it under "Inline citations" with the words before each one.
+
+A source card in model_dil_v2 that carried a url and title but no source_name or source_label (a product or shopping result) was dropped, so its title never reached the Markdown. Every url-bearing card that names itself is kept, and search_result_groups entries keep source_label.
+
+Synthetic fixtures (invented text) reproduce both shapes, and tests prove the checks still fail when a title or the tail is really missing.
+
+* fix(chatgpt-archive): strip cite markers from a message without parts too
+
+* fix(chatgpt-archive): keep message text unbroken past a fenced widget
+
+* **chatgpt-archive:** Mode B delivers without a download, and --files takes sediment:// pointers ([#160](https://github.com/terrylica/cc-skills/issues/160)) ([4837e6a](https://github.com/terrylica/cc-skills/commit/4837e6a472ac9916f51fce8147a659479bcc3632))
+
+The first live Mode B run (owner's Mac, 2026-12-04 ~08:00 PCT) found two defects.
+
+Delivery: Chrome's "ask where to save each file" opens a Save dialog nobody answers, so the Blob download was cancelled while the status still said saved; Playwright's download event never fires in extension mode. page-script now writes one browser_run_code_unsafe step (capture_wrapper.js around page_export.js) that keeps the page function's Blobs, makes the anchor click a no-op and returns them in the step result. New `collect <mcp-drive output> --out DIR` writes the export and files, and exits 1 unless everything asked for arrived; `saved` names only delivered files.
+
+Files: sediment://file_... pointers were counted as skipped; both schemes now resolve through files/download/{id}?conversation_id=...&inline=false, travel as base64 with name and mime kept, land in DIR/files/ with an index of pointer -> file, and stop at --max-bytes (default 200 MB), reporting what was skipped and why.
+
+Docs record what the live /backend-api/conversation/{id} returned and what is still unverified (forks).
+
 # [35.4.0](https://github.com/terrylica/cc-skills/compare/v35.3.0...v35.4.0) (2026-12-04)
 
 
