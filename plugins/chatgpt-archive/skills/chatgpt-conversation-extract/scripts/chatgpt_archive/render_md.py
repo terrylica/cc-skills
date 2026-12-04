@@ -27,7 +27,7 @@ def fence(src: str, lang: str = "") -> str:
     return f"{ticks}{lang}\n{src}\n{ticks}"
 
 
-def _render_part(msg: dict, pi: int, part: object, cite_urls: dict[str, list[str]]) -> str:
+def _render_part(msg: dict, pi: int, part: object, cite_urls: dict[str, list[str]], notes: list[str]) -> str:
     if not isinstance(part, str):
         return _part_text(part)
     text = part
@@ -35,24 +35,31 @@ def _render_part(msg: dict, pi: int, part: object, cite_urls: dict[str, list[str
     pos = 0
     for w in sorted((w for w in msg["widgets"] if w["part_index"] == pi), key=lambda w: w["span"][0]):
         a, b = w["span"]
-        out.append(_cites(text[pos:a], cite_urls))
+        out.append(_cites(text[pos:a], cite_urls, notes))
         label = f"widget {w['index'] + 1}" + (f": {w['title']}" if w.get("title") else "")
         out.append(f"\n**[{label}]**\n\n{fence(w['source'], 'dil')}\n")
         pos = b
-    out.append(_cites(text[pos:], cite_urls))
+    out.append(_cites(text[pos:], cite_urls, notes))
     return "".join(out)
 
 
-def _cites(text: str, cite_urls: dict[str, list[str]]) -> str:
-    def sub(m: re.Match) -> str:
+def _cites(text: str, cite_urls: dict[str, list[str]], notes: list[str]) -> str:
+    """Take each inline ``<Cite refs=…/>`` marker out of the prose, so the Markdown carries the answer's text
+    verbatim and unbroken, and record where it stood (the words just before it) and what it pointed to in ``notes``."""
+    out: list[str] = []
+    pos = 0
+    for m in CITE_MARKER_RE.finditer(text):
+        out.append(text[pos : m.start()])
+        pos = m.end()
         try:
             refs = json.loads(m.group(1))
         except json.JSONDecodeError:
-            return m.group(0)
-        urls = [u for r in refs for u in cite_urls.get(r, [])]
-        return f"[cite: {'; '.join(dict.fromkeys(urls))}]" if urls else m.group(0)
-
-    return CITE_MARKER_RE.sub(sub, text)
+            refs = []
+        urls = list(dict.fromkeys(u for r in refs for u in cite_urls.get(r, [])))
+        anchor = _one_line("".join(out))[-30:]
+        notes.append(f"- after `{anchor.replace('`', chr(39))}`: " + ("; ".join(f"<{u}>" for u in urls) if urls else f"unresolved {', '.join(map(str, refs))}"))
+    out.append(text[pos:])
+    return "".join(out)
 
 
 def render_message(rec: dict, sources: dict[str, dict] | None = None) -> str:
@@ -73,11 +80,20 @@ def render_message(rec: dict, sources: dict[str, dict] | None = None) -> str:
     for mk in m["cite_markers"]:
         for r in mk["resolved"]:
             cite_urls[r["ref"]] = list(dict.fromkeys([r["url"], *r.get("urls", [])]))
+    notes: list[str] = []
     if isinstance(m["parts"], list) and m["parts"]:
-        body = "\n\n".join(_render_part(m, i, p, cite_urls) for i, p in enumerate(m["parts"]))
+        body = "\n\n".join(_render_part(m, i, p, cite_urls, notes) for i, p in enumerate(m["parts"]))
     else:
-        body = m["text"]
+        body = _cites(m["text"], cite_urls, notes)
     sections = [head, body.strip("\n")]
+    if m["widgets"]:
+        # A fenced widget closes its fence between the widget's last character and the text after it, so the prose
+        # above cannot also be contiguous across that seam. This copy is: the message text exactly as the source
+        # has it, apart from the citation markers listed below.
+        plain = CITE_MARKER_RE.sub("", m["text"]).strip("\n")
+        sections.append(f"<details><summary>Message text without the fences</summary>\n\n{fence(plain, 'text')}\n\n</details>")
+    if notes:
+        sections.append("**Inline citations** (each marker is out of the text above, so the text stays verbatim)\n\n" + "\n".join(notes))
     cited = [c for c in m["citations"] if c["source"] != "metadata.search_result_groups"]
     found = [c for c in m["citations"] if c["source"] == "metadata.search_result_groups"]
     if cited:
