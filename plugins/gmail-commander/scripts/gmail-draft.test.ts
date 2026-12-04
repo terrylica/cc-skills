@@ -992,3 +992,136 @@ describe("address headers: a display name with RFC 5322 specials is quoted (2026
     expect(parseArgs(base).cc).toBeUndefined();
   });
 });
+
+// ── every verbatim quotation is italic, inline as well as in a > block (2026-12-03) ──
+//
+// A quotation inside a sentence is marked `<q>"exact words"</q>`; the html part italicises the words
+// and the plain part keeps the quote marks. The marker must reach neither part, and ordinary quote
+// marks must never be touched. findQuotationProblems is what the read-back runs on the STORED draft,
+// so it is proven here in both directions.
+import { findQuotationProblems, inlineQuoteExpectations } from "./gmail-draft.ts";
+import { linkGithubReferences } from "./github-links.ts";
+import { addGoogleAuthuser } from "./google-authuser.ts";
+
+describe("inline verbatim quotations <q>\"…\"</q> are italic in html and keep their quote marks in plain", () => {
+  const body = [
+    'The handbook says <q>"Every release needs two reviewers"</q>, so we wait.',
+    '- one item quotes <q>“ship it **today**”</q>\n- a plain item with "scare quotes"',
+    '> a block quotation with <q>"a quotation inside"</q>',
+  ].join("\n\n");
+  const blocks = splitBodyIntoBlocks(body);
+  const plain = blocksToPlainText(blocks);
+  const html = blocksToHtml(blocks);
+
+  test("html: the words are in <i>, the marks upright, nested emphasis still rendered", () => {
+    expect(html).toContain("The handbook says &quot;<i>Every release needs two reviewers</i>&quot;, so we wait.");
+    expect(html).toContain("<li>one item quotes “<i>ship it <b>today</b></i>”</li>");
+    expect(html).toContain(`<blockquote style="${QUOTE_BLOCK_STYLE}">a block quotation with &quot;<i>a quotation inside</i>&quot;</blockquote>`);
+  });
+
+  test("plain: the quote marks stay, the markers and emphasis markers go", () => {
+    expect(plain).toContain('The handbook says "Every release needs two reviewers", so we wait.');
+    expect(plain).toContain("one item quotes “ship it today”");
+    expect(plain).toContain('> a block quotation with "a quotation inside"');
+  });
+
+  test("no marker text leaks into either part", () => {
+    for (const part of [plain, html]) {
+      expect(part).not.toMatch(/<\/?q>/i);
+      expect(part).not.toMatch(/&lt;\/?q&gt;/i);
+    }
+  });
+
+  test("ordinary quote marks are never italicised", () => {
+    const b = splitBodyIntoBlocks('Set "retries" to 3; the "safe" value.');
+    expect(blocksToHtml(b)).not.toContain("<i>");
+    expect(blocksToPlainText(b)).toBe('Set "retries" to 3; the "safe" value.\n');
+  });
+
+  test("the expectations name every marked quotation, wherever it sits", () => {
+    expect(inlineQuoteExpectations(blocks).quotes.map((q) => q.plain)).toEqual([
+      '"Every release needs two reviewers"',
+      "“ship it today”",
+      '"a quotation inside"',
+    ]);
+  });
+
+  test("findQuotationProblems passes the parts as built", () => {
+    expect(findQuotationProblems(html, plain, blocks)).toEqual([]);
+  });
+
+  test("findQuotationProblems catches a quotation that lost its italics", () => {
+    const upright = html.replaceAll("<i>", "").replaceAll("</i>", "");
+    const problems = findQuotationProblems(upright, plain, blocks);
+    expect(problems).toHaveLength(3);
+    expect(problems[0]).toContain("not in <i> or <em>");
+  });
+
+  test("findQuotationProblems accepts <em> as well as <i>", () => {
+    const em = html.replaceAll("<i>", "<em>").replaceAll("</i>", "</em>");
+    expect(findQuotationProblems(em, plain, blocks)).toEqual([]);
+  });
+
+  test("findQuotationProblems catches a marker leaked into the html part, raw or escaped", () => {
+    expect(findQuotationProblems(html.replace("so we wait", "so &lt;q&gt;we wait"), plain, blocks).join()).toContain("leaked into the html part");
+    expect(findQuotationProblems(`${html}<q>x</q>`, plain, blocks).join()).toContain("2 inline-quotation marker(s)");
+  });
+
+  test("findQuotationProblems catches a marker leaked into the plain part, and a quotation that lost its marks", () => {
+    expect(findQuotationProblems(html, plain.replace("so we wait", "<q>so we wait"), blocks).join()).toContain("so 1 leaked");
+    expect(findQuotationProblems(html, plain.replace('"Every release needs two reviewers"', "Every release needs two reviewers"), blocks).join()).toContain(
+      "missing from the plain part",
+    );
+  });
+
+  test("findQuotationProblems catches a > quotation that is not italic", () => {
+    const upright = html.replace("font-style:italic", "font-style:normal");
+    expect(findQuotationProblems(upright, plain, blocks).join()).toContain("a > quotation is not italic");
+  });
+
+  test("Gmail folding the plain part's long lines is not a problem", () => {
+    const folded = plain.replace("needs two reviewers", "needs two\r\nreviewers");
+    expect(findQuotationProblems(html, folded, blocks)).toEqual([]);
+  });
+
+  test("a <q> written inside a code span stays literal and is not a leak", () => {
+    const b = splitBodyIntoBlocks("HTML calls it `<q>` for short.");
+    const h = blocksToHtml(b);
+    const p = blocksToPlainText(b);
+    expect(h).toContain("<code>&lt;q&gt;</code>");
+    expect(p).toBe("HTML calls it <q> for short.\n");
+    expect(findQuotationProblems(h, p, b)).toEqual([]);
+  });
+
+  test("authored --html skips the html checks (a real <q> element is legitimate there) but still checks the plain part", () => {
+    expect(findQuotationProblems("<p><q>Every release needs two reviewers</q></p>", plain, blocks, true)).toEqual([]);
+    expect(findQuotationProblems("<p>x</p>", `${plain}<q>`, blocks, true)).toHaveLength(1);
+  });
+
+  test("a stray marker is refused by loadDraftParts, before any network call", async () => {
+    await expect(loadDraftParts({ body: "/nonexistent/never-read.md", html: undefined }, 'He wrote <q>"yes".\n')).rejects.toThrow(/stray <q>/);
+    await expect(loadDraftParts({ body: "/nonexistent/never-read.md", html: undefined }, "He wrote <q>yes</q>.\n")).rejects.toThrow(/quote marks/);
+  });
+
+  test("the script refuses a stray marker before any token read (HOME is an empty dir)", () => {
+    const dir = mkdtempSync(join(tmpdir(), "gmail-draft-q-"));
+    const bodyPath = join(dir, "body.md");
+    writeFileSync(bodyPath, 'He wrote <q>"yes" and stopped.\n');
+    const run = Bun.spawnSync(
+      ["bun", join(import.meta.dir, "gmail-draft.ts"), "--account", "test", "--body", bodyPath, "--from", "A <a@example.com>", "--to", "c@example.com", "--subject", "S"],
+      { env: { ...process.env, HOME: dir, GMAIL_DRAFT_ACCOUNT: "" }, stdout: "pipe", stderr: "pipe" },
+    );
+    expect(run.exitCode).toBe(1);
+    expect(run.stderr.toString()).toContain("stray <q>");
+    expect(run.stderr.toString()).not.toMatch(/ENOENT|refresh_token|oauth2/);
+    expect(run.stdout.toString()).toBe("");
+  });
+
+  test("the GitHub and Google link steps leave a marked quotation verbatim, as they leave > lines", () => {
+    const line = 'Per #12, they wrote <q>"see #34 and https://docs.google.com/document/d/abc/edit"</q>.';
+    const linked = linkGithubReferences(line, "acme/handbook");
+    expect(linked).toContain("[#12](https://github.com/acme/handbook/issues/12)");
+    expect(linked).toContain('<q>"see #34 and https://docs.google.com/document/d/abc/edit"</q>');
+    expect(addGoogleAuthuser(line, "me@example.com")).toEqual({ body: line, links: 0 });
+  });
+});

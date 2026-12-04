@@ -30,6 +30,15 @@
  * block and answer it underneath. The HTML part renders every such block as a styled quotation
  * (see QUOTE_BLOCK_STYLE), so the reader sees at a glance whose words are whose.
  *
+ * EVERY VERBATIM QUOTATION IS ITALIC (2026-12-03): a `>` block already is (QUOTE_BLOCK_STYLE). A
+ * quotation inside a sentence is marked with HTML's inline-quotation element around its quote marks,
+ * `#12 says <q>"It needs her yes"</q>`, and the html part reads `#12 says "<i>It needs her yes</i>"`
+ * while the plain part reads `#12 says "It needs her yes"`; the marker reaches neither. Ordinary quote
+ * marks are never touched. A stray `<q>`, or one without its quote marks, is refused before any
+ * network call; code spans are exempt. Rules and rationale: `gmail-cli/lib/inline-quotes.ts`. The
+ * read-back (findQuotationProblems) proves on the STORED draft that each marked quotation sits in
+ * `<i>`, each `<blockquote>` is italic, and no marker leaked into either part.
+ *
  * BODY CONVERSION (deliberately minimal + predictable, not a full markdown renderer):
  *   - Blank-line-separated blocks become paragraphs; single newlines INSIDE a block are unwrapped
  *     to spaces (this is what defeats formatter-wrapped sources).
@@ -122,6 +131,12 @@
 import { describe as describeDraft, findLingering, listDraftMeta } from "./lingering-drafts.ts";
 import { GITHUB_LOGIN, GITHUB_REPO_SLUG, prepareGithubLinks } from "./github-links.ts";
 import { addGoogleAuthuser, GOOGLE_AUTHUSER_EMAIL } from "./google-authuser.ts";
+import {
+  ESCAPED_INLINE_QUOTE_MARKER,
+  INLINE_QUOTE_MARKER,
+  literalInlineQuoteMarkers,
+  splitInlineQuotes,
+} from "./gmail-cli/lib/inline-quotes.ts";
 
 interface Args {
   account: string;
@@ -206,7 +221,7 @@ export const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 /**
  * Guess a MIME type from the file extension; anything unknown is `application/octet-stream`, which
  * Gmail shows as a plain download. The same table as `gmail-cli/lib/gmail-drafts.ts`, copied rather
- * than imported because this script deliberately imports no package (only its siblings `lingering-drafts.ts` and `github-links.ts`, which have none): it must run with bare `bun` on a
+ * than imported because this script deliberately imports no package (only its siblings `lingering-drafts.ts`, `github-links.ts`, `google-authuser.ts` and `gmail-cli/lib/inline-quotes.ts`, which have none): it must run with bare `bun` on a
  * machine where the CLI's node_modules are missing (plugin updates delete them).
  */
 export function guessMimeType(filename: string): string {
@@ -274,15 +289,24 @@ export async function loadAttachments(paths: string[]): Promise<Attachment[]> {
  * run BEFORE any token or network call, so a refused --html costs nothing and is testable offline.
  * Throws `REFUSED --html …` naming every problem when the authored part may not be uploaded.
  */
-export async function loadDraftParts(args: Pick<Args, "body" | "html">, bodyText?: string): Promise<{ plain: string; html: string; authoredHtml?: string }> {
+export async function loadDraftParts(
+  args: Pick<Args, "body" | "html">,
+  bodyText?: string,
+): Promise<{ plain: string; html: string; authoredHtml?: string; blocks: BodyBlock[] }> {
   // bodyText: the body after the GitHub step (prepareGithubLinks); the file is read when it is absent.
   const blocks = splitBodyIntoBlocks(bodyText ?? (await Bun.file(args.body).text()));
+  // Throws on a stray or unmarked inline quotation (splitInlineQuotes), before any network call.
   const plain = blocksToPlainText(blocks);
-  if (args.html === undefined) return { plain, html: blocksToHtml(blocks) };
+  if (args.html === undefined) {
+    const html = blocksToHtml(blocks);
+    const quoteProblems = findQuotationProblems(html, plain, blocks);
+    if (quoteProblems.length > 0) throw new Error(`REFUSED: quotations would not render as the house style requires:\n  ${quoteProblems.join("\n  ")}`);
+    return { plain, html, blocks };
+  }
   const authoredHtml = await Bun.file(args.html).text();
-  const problems = findAuthoredHtmlProblems(authoredHtml, plain);
+  const problems = [...findAuthoredHtmlProblems(authoredHtml, plain), ...findQuotationProblems(authoredHtml, plain, blocks, true)];
   if (problems.length > 0) throw new Error(`REFUSED --html ${args.html}:\n  ${problems.join("\n  ")}`);
-  return { plain, html: authoredHtml, authoredHtml };
+  return { plain, html: authoredHtml, authoredHtml, blocks };
 }
 
 const TOKENS_DIR = `${process.env.HOME}/.claude/tools/gmail-tokens`;
@@ -493,6 +517,20 @@ export function stripInlineEmphasis(text: string): string {
  * each side separately avoids that class entirely.
  */
 export function escapeAndLinkify(text: string): string {
+  return splitInlineQuotes(text)
+    .map((seg) => (seg.kind === "text" ? escapeAndLinkifyProse(seg.text) : inlineQuoteHtml(seg.open, seg.words, seg.close)))
+    .join("");
+}
+
+/**
+ * One marked inline quotation as html: the author's quote marks stay upright and the words go in
+ * `<i>`, the same italic a `>` block gets (see inline-quotes.ts for the convention).
+ */
+const inlineQuoteHtml = (open: string, words: string, close: string): string =>
+  `${escapeHtml(open)}<i>${escapeAndLinkifyProse(words)}</i>${escapeHtml(close)}`;
+
+/** escapeAndLinkify for a stretch with no inline-quotation marker in it. */
+function escapeAndLinkifyProse(text: string): string {
   return mapNamedLinks(
     unwrapAutolinks(text),
     (label, url) => `<a href="${escapeHtml(url)}">${renderInlineEmphasis(escapeHtml(label))}</a>`,
@@ -571,6 +609,13 @@ function mapNamedLinks(text: string, onLink: (label: string, url: string) => str
  * or bare, are shielded from the emphasis stripper so `…/_draft_/…` keeps its underscores.
  */
 export function renderPlainInline(text: string): string {
+  return splitInlineQuotes(text)
+    .map((seg) => (seg.kind === "text" ? renderPlainProse(seg.text) : `${seg.open}${renderPlainProse(seg.words)}${seg.close}`))
+    .join("");
+}
+
+/** renderPlainInline for a stretch with no inline-quotation marker in it. */
+function renderPlainProse(text: string): string {
   return mapNamedLinks(
     unwrapAutolinks(text),
     (label, url) => {
@@ -655,6 +700,86 @@ export function findForcedLineBreaksInRenderedHtml(html: string): string[] {
     }
   }
   return violations;
+}
+
+// ── every verbatim quotation is italic (2026-12-03) ──
+
+/** What the parts must show for the quotations in these blocks: each marked inline quotation, rendered both ways. */
+export interface InlineQuoteExpectation {
+  /** The quote marks and the words as html, WITHOUT the italic tag, so the checker adds `<i>`/`<em>` itself. */
+  openHtml: string;
+  wordsHtml: string;
+  closeHtml: string;
+  /** The quotation as the plain part must read it, quote marks included. */
+  plain: string;
+}
+
+export function inlineQuoteExpectations(blocks: BodyBlock[]): { quotes: InlineQuoteExpectation[]; literalMarkers: number } {
+  const texts = blocks.flatMap((b) => (b.kind === "list" ? [b.leadIn ?? "", ...b.items] : [b.text]));
+  const quotes: InlineQuoteExpectation[] = [];
+  let literalMarkers = 0;
+  for (const text of texts) {
+    const segments = splitInlineQuotes(text);
+    literalMarkers += literalInlineQuoteMarkers(segments);
+    for (const seg of segments) {
+      if (seg.kind === "quote") {
+        quotes.push({
+          openHtml: escapeHtml(seg.open),
+          wordsHtml: escapeAndLinkifyProse(seg.words),
+          closeHtml: escapeHtml(seg.close),
+          plain: `${seg.open}${renderPlainProse(seg.words)}${seg.close}`,
+        });
+      }
+    }
+  }
+  return { quotes, literalMarkers };
+}
+
+const countOf = (haystack: string, needle: string): number => (needle === "" ? 0 : haystack.split(needle).length - 1);
+const countMatches = (s: string, re: RegExp): number => (s.match(re) ?? []).length;
+
+/**
+ * Prove the convention on the parts as built AND as Gmail stored them: every `>` block's
+ * <blockquote> is italic, every marked inline quotation sits in `<i>` in the html and keeps its
+ * quote marks in the plain part, and no `<q>` marker reached either part (a `<q>` written inside a
+ * code span is literal text and is allowed, in `<code>` in the html and as many times in the plain
+ * part as the body has it). `authoredHtml` skips the html checks: an authored part is the author's,
+ * and a real `<q>` element is legitimate html there. Whitespace in the plain part is compared
+ * collapsed, because Gmail may fold that part's long lines. Pure; returns one line per problem.
+ */
+export function findQuotationProblems(html: string, plain: string, blocks: BodyBlock[], authoredHtml = false): string[] {
+  const problems: string[] = [];
+  const { quotes, literalMarkers } = inlineQuoteExpectations(blocks);
+  const want = new Map<string, InlineQuoteExpectation & { n: number }>();
+  for (const q of quotes) {
+    const key = `${q.openHtml}${q.wordsHtml}${q.closeHtml}\u0000${q.plain}`;
+    const prev = want.get(key);
+    want.set(key, { ...q, n: (prev?.n ?? 0) + 1 });
+  }
+  if (!authoredHtml) {
+    for (const m of html.matchAll(/<blockquote\b[^>]*>/gi)) {
+      if (!/font-style\s*:\s*italic/i.test(m[0])) problems.push(`a > quotation is not italic: ${snippetForViolation(m[0])}`);
+    }
+    for (const q of want.values()) {
+      const found = ["i", "em"].reduce((n, tag) => n + countOf(html, `${q.openHtml}<${tag}>${q.wordsHtml}</${tag}>${q.closeHtml}`), 0);
+      if (found < q.n) {
+        problems.push(`inline quotation not in <i> or <em> in the html part (${found} of ${q.n}): ${snippetForViolation(`${q.openHtml}${q.wordsHtml}${q.closeHtml}`)}`);
+      }
+    }
+    const outsideCode = html.replace(/<code\b[^>]*>[\s\S]*?<\/code>/gi, "");
+    const leaked = countMatches(outsideCode, INLINE_QUOTE_MARKER) + countMatches(outsideCode, ESCAPED_INLINE_QUOTE_MARKER);
+    if (leaked > 0) problems.push(`${leaked} inline-quotation marker(s) (<q> or </q>) leaked into the html part`);
+  }
+  const flatPlain = plain.replace(/\s+/g, " ");
+  for (const q of want.values()) {
+    const found = countOf(flatPlain, q.plain.replace(/\s+/g, " "));
+    if (found < q.n) problems.push(`inline quotation missing from the plain part (${found} of ${q.n}): ${snippetForViolation(q.plain)}`);
+  }
+  const plainMarkers = countMatches(plain, INLINE_QUOTE_MARKER);
+  if (plainMarkers !== literalMarkers) {
+    problems.push(`the plain part carries ${plainMarkers} <q>/</q> marker(s); the body has ${literalMarkers} inside code spans, so ${plainMarkers - literalMarkers} leaked`);
+  }
+  return problems;
 }
 
 // ── authored html (--html) ──
@@ -1111,6 +1236,7 @@ async function assertCreatedDraftMatchesWhatWeSent(
   originalSubject: string,
   authoredHtml?: string,
   attachments: Attachment[] = [],
+  blocks: BodyBlock[] = [],
 ): Promise<void> {
   // Fetch the draft we just created, fully decoded (format=full).
   //
@@ -1183,6 +1309,15 @@ async function assertCreatedDraftMatchesWhatWeSent(
     );
   }
   const renderedHtml = Buffer.from(textHtmlPart.body.data, "base64url").toString("utf8");
+
+  // ── every verbatim quotation arrived italic, and no <q> marker reached the reader ──
+  // Read from what Gmail STORED, both parts: the pre-upload check proved the build, this proves the draft.
+  const storedPlain = Buffer.from(textPlainPart.body.data, "base64url").toString("utf8");
+  const quoteProblems = findQuotationProblems(renderedHtml, storedPlain, blocks, authoredHtml !== undefined);
+  if (quoteProblems.length > 0) {
+    throw new Error(`Quotations in draft ${draftId} did not arrive in the house style:\n  ${quoteProblems.join("\n  ")}`);
+  }
+
   if (authoredHtml !== undefined) {
     // An authored part is checked for identity, not for converter defects: Gmail must have stored
     // what the author wrote.
@@ -1328,7 +1463,7 @@ if (import.meta.main) {
     console.error(e instanceof Error ? e.message : String(e));
     process.exit(1);
   }
-  const { plain, html, authoredHtml } = parts;
+  const { plain, html, authoredHtml, blocks } = parts;
   const at = await accessToken(args.account);
 
   let threadId: string | undefined;
@@ -1407,7 +1542,7 @@ if (import.meta.main) {
   const createdDraftId = draft.id as string;
   const createdThreadId = ((draft.message as Record<string, unknown>)?.threadId as string) ?? threadId;
   try {
-    await assertCreatedDraftMatchesWhatWeSent(at, createdDraftId, subject, authoredHtml, attachments);
+    await assertCreatedDraftMatchesWhatWeSent(at, createdDraftId, subject, authoredHtml, attachments, blocks);
   } catch (e) {
     // The draft was created but round-trip verification failed. Report it clearly and exit non-zero.
     console.error(`LAYER 1 VERIFICATION FAILED on draft ${createdDraftId}:`);

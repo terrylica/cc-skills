@@ -296,6 +296,20 @@ The answer to that passage.
 
 The canonical builder (`scripts/gmail-draft.ts`) renders each `>` block as a `<blockquote>` in its own colour with a left bar (muted purple, italic; `QUOTE_BLOCK_STYLE`) in the HTML part, and keeps the `>` prefix in the plain-text part, so the reader sees at a glance whose words are whose. A block is a quotation only when **every** line in it starts with `>` (up to three spaces of indent); a stray `>` in prose stays prose. Do not hand-style quotes with HTML: the builder does it.
 
+**Every verbatim quotation is italic, inline as well as in a block (since 2026-12-03).** A `>` block already is. When a sentence quotes someone's or a document's exact words, mark the quotation by wrapping it, quote marks included, in HTML's inline-quotation element `<q>…</q>`:
+
+```markdown
+The handbook says <q>"Every release needs two reviewers"</q>, so the merge waits for a second review.
+```
+
+The HTML part reads `The handbook says "<i>Every release needs two reviewers</i>", so …`: the words italic, the quote marks upright. The plain part reads `The handbook says "Every release needs two reviewers", so …`. The marker reaches neither part. Why an explicit marker rather than italicising every `"…"`: quote marks also mark scare quotes, named terms, string values, titles and inches, so a rule on quote marks alone would misfire, and a guess cannot be verified. `<q>` is HTML's own element for an inline quotation, ordinary prose never contains a literal `<q>…</q>` pair, and because the builder knows which spans were marked, the read-back can prove each one arrived in `<i>`. The rules, all refused before any network call with a message naming the spot:
+
+- the quote marks go **inside** the marker and must match: `"…"`, `“…”`, `'…'`, `‘…’` or `«…»`; `<q>bare words</q>` is refused, so the plain part always shows it is a quotation;
+- one quotation per pair, on one line of the body file, no nesting; a stray `<q>` or `</q>` is refused rather than shown to the reader;
+- a `<q>` written inside a code span (`` `<q>` ``) is literal text, so writing about the element itself is safe;
+- links, `**bold**` and `*italic*` inside a quotation still render, but emphasis or a named link must open and close on the same side of the marker: `*he said <q>"yes"</q> loudly*` shows its asterisks, because the text is split at the quotation; the GitHub and Google link steps leave a marked quotation verbatim, as they leave `>` lines;
+- with `--html` the authored part is yours: the builder still strips the markers from the plain part and checks it, but does not check the authored html.
+
 ### The command
 
 ```bash
@@ -311,7 +325,7 @@ bun "$HOME/.claude/plugins/marketplaces/cc-skills/plugins/gmail-commander/script
   --replace <superseded draftId>
 ```
 
-`--attach` is repeatable and optional; `--cc` is repeatable (since 2026-11-28); `--to` and `--subject` are inherited from `--reply-to` when omitted (`--cc` is not: pass the copies yourself); `--replace` deletes the draft this one supersedes, only after the new one has passed verification. Every display name in From, To and Cc that holds an RFC 5322 special (a period, a comma) is written in quotes, `"Dr. Jane Doe Inc." <alias@example.com>`: sent through smtp.gmail.com without quotes, such a message left with no DKIM signature and gmail.com rejected it with `550 5.7.30` (measured 2026-11-28). Before it prints its one JSON line the builder proves, against what Gmail actually stored: the Subject round-trips, the HTML part exists (byte-identical when `--html` is used) with no forced mid-sentence line breaks, every attachment's SHA-256 equals the file sent, and the thread holds exactly one draft (exit 1 naming the others when it does not; delete the superseded ones before sending). The output lists each attachment with its byte count and SHA-256.
+`--attach` is repeatable and optional; `--cc` is repeatable (since 2026-11-28); `--to` and `--subject` are inherited from `--reply-to` when omitted (`--cc` is not: pass the copies yourself); `--replace` deletes the draft this one supersedes, only after the new one has passed verification. Every display name in From, To and Cc that holds an RFC 5322 special (a period, a comma) is written in quotes, `"Dr. Jane Doe Inc." <alias@example.com>`: sent through smtp.gmail.com without quotes, such a message left with no DKIM signature and gmail.com rejected it with `550 5.7.30` (measured 2026-11-28). Before it prints its one JSON line the builder proves, against what Gmail actually stored: the Subject round-trips, the HTML part exists (byte-identical when `--html` is used) with no forced mid-sentence line breaks, every `<blockquote>` is italic and every marked inline quotation sits in `<i>` (or `<em>`) with no `<q>` marker in either stored part, every attachment's SHA-256 equals the file sent, and the thread holds exactly one draft (exit 1 naming the others when it does not; delete the superseded ones before sending). The output lists each attachment with its byte count and SHA-256.
 
 ### GitHub issue links: numbered, linked, and only to people who can open them (since 2026-11-25)
 
@@ -359,14 +373,14 @@ Two things the converter will not do, and what to do instead:
 
 ### The other path, and why replies do not use it
 
-| Path                                     | `>` quotes in the HTML part                                   | File attachments                    | `--cc` | Read-back verification                                                                                         |
-| ---------------------------------------- | ------------------------------------------------------------- | ----------------------------------- | ------ | -------------------------------------------------------------------------------------------------------------- |
-| `scripts/gmail-draft.ts`                 | Styled `<blockquote>`                                         | `--attach`, repeatable (2026-10-30) | Yes    | Built in (subject, HTML, forced breaks, attachment hashes, one draft per thread, no earlier version lingering) |
-| `gmail draft` / `draft-update` (the CLI) | **Unstyled**: `>` is escaped and each line kept as plain text | `--attach`, repeatable              | **No** | None; read it back yourself                                                                                    |
+| Path                                     | `>` quotes in the HTML part                                   | Inline `<q>"…"</q>` quotations | File attachments                    | `--cc` | Read-back verification                                                                                                            |
+| ---------------------------------------- | ------------------------------------------------------------- | ------------------------------ | ----------------------------------- | ------ | --------------------------------------------------------------------------------------------------------------------------------- |
+| `scripts/gmail-draft.ts`                 | Styled `<blockquote>`                                         | Italic, marker stripped        | `--attach`, repeatable (2026-10-30) | Yes    | Built in (subject, HTML, forced breaks, italic quotations, attachment hashes, one draft per thread, no earlier version lingering) |
+| `gmail draft` / `draft-update` (the CLI) | **Unstyled**: `>` is escaped and each line kept as plain text | Italic, marker stripped        | `--attach`, repeatable              | **No** | None; read it back yourself                                                                                                       |
 
 The CLI is fine for a quick plain note to yourself. Every reply that quotes someone goes through `gmail-draft.ts`. Do not attach a file through Gmail's web compose afterwards: on save Gmail regenerates the plain part from the HTML and the `>` marks are lost (measured 2026-10-30, before `--attach` existed).
 
-After creating a draft, confirm it independently with `read <messageId> --json --attachment-dir <dir>`: every word equal to your source file, zero markdown markers, every `>` line present, and each downloaded attachment's hash equal to the original.
+After creating a draft, confirm it independently with `read <messageId> --json --attachment-dir <dir>`: every word equal to your source file, zero markdown markers and zero `<q>` markers, every `>` line present, and each downloaded attachment's hash equal to the original.
 
 ## 🔴 ATTRIBUTION DOCTRINE — run this before you ever write "they said X"
 
@@ -819,6 +833,10 @@ bun "$HOME/.claude/plugins/marketplaces/cc-skills/plugins/gmail-commander/script
 
 ## Evolution Log
 
+- **2026-12-03 — inline quotations were upright; every verbatim quotation is now italic.**
+  - _Trigger_: a real reply quoted one sentence of a document inside its own sentence, in straight quote marks. The `>` blocks in the same reply arrived italic and purple; the inline quotation arrived upright, indistinguishable from the writer's own words.
+  - _Fix_: the convention now covers every verbatim quotation. An inline one is marked `<q>"exact words"</q>` (the quote marks inside the marker); both builders render the words in `<i>` with the marks upright and strip the marker from both parts. Ordinary quote marks are never touched. A stray marker, or one without its quote marks, is refused before any network call; code spans are exempt. Logic shared by both paths in `scripts/gmail-cli/lib/inline-quotes.ts`; `gmail draft-update` now refuses a bad body before deleting the old draft. The GitHub and Google link steps leave a marked quotation verbatim.
+  - _Verification_: `findQuotationProblems` runs on the parts as built and again on the draft as Gmail stored it: every marked quotation in `<i>` or `<em>`, every `<blockquote>` italic, no `<q>` or `&lt;q&gt;` in either part beyond those written inside code spans. Unit tests in `gmail-draft.test.ts` and `gmail-cli/lib/inline-quotes.test.ts`, each shown to fail when the renderer, the splitter or the verifier was broken on purpose; and a live sample draft whose stored HTML was read back.
 - **2026-10-30 — the quoting convention, sender display names and the attribution parser each failed in a real reply.**
   - _Trigger_: a reply that quoted several passages and had to carry a file attachment.
   - _Defect 1_: this file said every draft goes through `scripts/gmail-draft.ts`, which styles `>` quotes. The CLI `gmail draft` / `draft-update` does not: it escapes `>` and keeps each line as plain text, has no `--cc`, and is the only path with `--attach` (`gmail-draft.ts` has no attachment flag). _Fix_: the table under "Quoting someone in a draft" says which path does what, and how to verify a CLI draft.
