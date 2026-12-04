@@ -1,3 +1,18 @@
+# [35.4.0](https://github.com/terrylica/cc-skills/compare/v35.3.0...v35.4.0) (2026-12-04)
+
+
+### Features
+
+* **chatgpt-archive:** outside-witness check, citation publishers ([#156](https://github.com/terrylica/cc-skills/issues/156)) ([e8dea87](https://github.com/terrylica/cc-skills/commit/e8dea8784af8c2e52e8ce2ff6b423e49e65360ea))
+
+* feat(chatgpt-archive): outside-witness check, citation publishers
+
+The completeness check graded the archive only against its own source. `--witness FILE` (and a `witness` subcommand) now grades conversation.md against an independently rendered copy of the share, such as a Firecrawl markdown: every substantive line must appear after normalisation, and a residual is accepted only by one of eight named, tested rules (svg_data_uri, katex_triple, katex_inline_triple, list_number, widget_caption, widget_computed_value, widget_control_labels, ui_chrome), each counted in check.json. Anything else is listed verbatim and fails the check.
+
+conversation.md now shows `title (publisher): <url>` for every citation, taking `source_name` and `source_label` from search_result_groups and from the widget source cards in model_dil_v2, and the completeness check verifies every title and publisher against the source.
+
+* docs(chatgpt-archive): state how weak a short witness line is
+
 # [35.3.0](https://github.com/terrylica/cc-skills/compare/v35.2.0...v35.3.0) (2026-12-04)
 
 
