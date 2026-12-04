@@ -18,7 +18,8 @@
  * the first whitespace or non-ASCII character — which covers every full-width and
  * CJK punctuation mark (U+3000–U+303F, U+FF00–U+FF65, “”‘’（）《》「」【】、。，：；！？)
  * and every ideograph — and loses trailing ASCII punctuation (.,;:!?'" and an
- * unbalanced ) ] }). URLs that really contain ideographs are not supported; send
+ * unbalanced ) ] }). It also ends before an opening ( [ { that it never closes, so
+ * `…/windows(不用登入)` links `…/windows` alone (2026-12-04). URLs that really contain ideographs are not supported; send
  * them percent-encoded. `badLinks` checks what the server stored.
  *
  * Linked text (2026-11-28): `bareLinks` / `bareGithubLinks` / `bareLinksInMessage` find links the
@@ -93,9 +94,39 @@ function count(s: string, ch: string): number {
   return n;
 }
 
-/** Remove trailing punctuation that ends a sentence rather than the URL. */
+const OPENERS: Record<string, string> = { "(": ")", "[": "]", "{": "}" };
+
+/**
+ * Index of the first opening bracket in `s` (from `from` on) that is never closed, or -1. Balanced pairs
+ * (`/wiki/Foo_(bar)`) are kept; `…/windows(不用登入)` leaves `…/windows(` once the ideographs stop the
+ * body, and that `(` is unbalanced (measured 2026-12-04 on a staff bot post).
+ */
+function unbalancedOpener(s: string, from = 0): number {
+  const open: number[] = [];
+  for (let i = from; i < s.length; i += 1) {
+    const ch = s[i] ?? "";
+    if (OPENERS[ch] !== undefined) {
+      open.push(i);
+    } else if (CLOSERS[ch] !== undefined) {
+      const top = open[open.length - 1];
+      if (top !== undefined && s[top] === CLOSERS[ch]) {
+        open.pop();
+      }
+    }
+  }
+  return open[0] ?? -1;
+}
+
+/**
+ * Remove trailing punctuation that ends a sentence rather than the URL, and cut the link before an
+ * opening bracket that is never closed inside it: a link ends before an unbalanced `(`, `[` or `{`.
+ */
 function trimTrailing(candidate: string, minLength: number): string {
   let s = candidate;
+  const cut = unbalancedOpener(s, minLength);
+  if (cut !== -1) {
+    s = s.slice(0, cut);
+  }
   while (s.length > minLength) {
     const last = s[s.length - 1] ?? "";
     const opener = CLOSERS[last];
@@ -323,6 +354,8 @@ export function badLinks(message: MessageLike): BadLink[] {
     if (type === "MessageEntityUrl") {
       if (NOT_URL_TEXT_RE.test(covered)) {
         reason = "the link covers whitespace or non-ASCII text after the URL";
+      } else if (unbalancedOpener(covered) !== -1) {
+        reason = "the link covers an opening bracket after the URL that it never closes";
       }
     } else if (type === "MessageEntityEmail") {
       if (NOT_URL_TEXT_RE.test(covered)) {
@@ -336,6 +369,8 @@ export function badLinks(message: MessageLike): BadLink[] {
         reason = `the visible text shows ${hostOf(other.url)} but the link opens ${hrefHost}`;
       } else if (shown.length > 0 && NOT_URL_TEXT_RE.test(covered.replace(/ /g, ""))) {
         reason = "the link covers non-ASCII text next to the URL";
+      } else if (shown.length > 0 && unbalancedOpener(covered) !== -1) {
+        reason = "the link covers an opening bracket after the URL that it never closes";
       }
     }
     if (reason !== undefined) {
