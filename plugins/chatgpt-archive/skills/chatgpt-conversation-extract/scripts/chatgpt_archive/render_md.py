@@ -58,7 +58,6 @@ def _cites(text: str, cite_urls: dict[str, list[str]], notes: list[str]) -> str:
         urls = list(dict.fromkeys(u for r in refs for u in cite_urls.get(r, [])))
         anchor = _one_line("".join(out))[-30:]
         notes.append(f"- after `{anchor.replace('`', chr(39))}`: " + ("; ".join(f"<{u}>" for u in urls) if urls else f"unresolved {', '.join(map(str, refs))}"))
-        pos = m.end()
     out.append(text[pos:])
     return "".join(out)
 
@@ -85,7 +84,7 @@ def render_message(rec: dict, sources: dict[str, dict] | None = None) -> str:
     if isinstance(m["parts"], list) and m["parts"]:
         body = "\n\n".join(_render_part(m, i, p, cite_urls, notes) for i, p in enumerate(m["parts"]))
     else:
-        body = m["text"]
+        body = _cites(m["text"], cite_urls, notes)
     sections = [head, body.strip("\n")]
     if notes:
         sections.append("**Inline citations** (each marker is out of the text above, so the text stays verbatim)\n\n" + "\n".join(notes))
