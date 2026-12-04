@@ -14,6 +14,7 @@
 
 import type { gmail_v1 } from "@googleapis/gmail";
 import { basename } from "node:path";
+import { splitInlineQuotes } from "./inline-quotes.ts";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // MIME builder (private helpers used by createDraft / updateDraft)
@@ -191,10 +192,16 @@ function escapeHtml(s: string): string {
  * their intended breaks). A blank line becomes an empty `<br>` = paragraph gap.
  */
 function toHtmlBody(body: string): string {
-  const lines = body.replace(/\r\n/g, "\n").split("\n").map(escapeHtml);
   // Join with <br> so each authored newline is one line break; long lines carry
-  // no internal breaks and reflow naturally.
-  const inner = lines.join("<br>\n");
+  // no internal breaks and reflow naturally. A marked inline quotation
+  // `<q>"exact words"</q>` becomes `"<i>exact words</i>"` (inline-quotes.ts).
+  const inner = splitInlineQuotes(body.replace(/\r\n/g, "\n"))
+    .map((seg) =>
+      seg.kind === "text"
+        ? seg.text.split("\n").map(escapeHtml).join("<br>\n")
+        : `${escapeHtml(seg.open)}<i>${escapeHtml(seg.words)}</i>${escapeHtml(seg.close)}`,
+    )
+    .join("");
   return [
     '<div style="font-family:Arial,Helvetica,sans-serif;font-size:14px;line-height:1.5;white-space:normal;word-break:normal;overflow-wrap:break-word">',
     inner,
@@ -202,21 +209,37 @@ function toHtmlBody(body: string): string {
   ].join("\n");
 }
 
+/** The plain part: the body as written, with each inline-quotation marker dropped and its quote marks kept. */
+function toPlainBody(body: string): string {
+  return splitInlineQuotes(body.replace(/\r\n/g, "\n"))
+    .map((seg) => (seg.kind === "text" ? seg.text : `${seg.open}${seg.words}${seg.close}`))
+    .join("");
+}
+
+/**
+ * Both bodies a draft carries, exported for the tests. Throws on a stray
+ * `<q>` or one without its quote marks, before anything is uploaded.
+ */
+export function renderDraftBodies(body: string): { plain: string; html: string } {
+  return { plain: toPlainBody(body), html: toHtmlBody(body) };
+}
+
 /** A `multipart/alternative` body: plain-text (unwrapped) + HTML (reflows). Returns
  *  its own boundary + the assembled block so callers can nest it under mixed/mixed. */
 function buildAlternativeBody(body: string): { contentType: string; block: string } {
+  const { plain, html } = renderDraftBodies(body);
   const boundary = `=_alt_${Math.random().toString(36).slice(2)}_${Date.now().toString(36)}`;
   const block = [
     `--${boundary}`,
     "Content-Type: text/plain; charset=utf-8",
     "Content-Transfer-Encoding: 8bit",
     "",
-    body, // UNWRAPPED plain fallback — long lines, no format=flowed, so nothing is pre-chopped
+    plain, // UNWRAPPED plain fallback — long lines, no format=flowed, so nothing is pre-chopped
     `--${boundary}`,
     "Content-Type: text/html; charset=utf-8",
     "Content-Transfer-Encoding: 8bit",
     "",
-    toHtmlBody(body),
+    html,
     `--${boundary}--`,
     "",
   ].join("\r\n");
@@ -393,6 +416,9 @@ export async function updateDraft(
   draftId: string,
   options: DraftOptions
 ): Promise<DraftResult> {
+  // Refuse a bad body (a stray or unmarked inline quotation) BEFORE the delete,
+  // or the old draft would be gone and no replacement made.
+  renderDraftBodies(options.body);
   // Delete old draft then create replacement
   await client.users.drafts.delete({ userId: "me", id: draftId });
   return createDraft(client, options);
