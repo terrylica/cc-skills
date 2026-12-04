@@ -83,6 +83,13 @@
             "--out"
           ]
         },
+        "--witness": {
+          "description": "also cross-check conversation.md against this independently rendered copy (rewrites check.json)",
+          "type": "string",
+          "x-option-strings": [
+            "--witness"
+          ]
+        },
         "dir": {
           "type": "string",
           "x-positional": true
@@ -101,6 +108,11 @@
         },
         "target": {
           "description": "https://chatgpt.com/share/<id> or the bare id",
+          "type": "string",
+          "x-positional": true
+        },
+        "witness": {
+          "description": "Firecrawl markdown or a rendered DOM's text of the same share",
           "type": "string",
           "x-positional": true
         }

@@ -14,8 +14,9 @@ from pathlib import Path
 from .normalise import CITE_MARKER_RE, flatten_content, reconstruct_raw, sha256_of
 from .turbo_stream import decode_page, extract_stream_text, find_conversation
 from .widgets import FENCE_RE
+from .witness import WitnessReport, check_witness
 
-CITE_KEYS = ("citations", "content_references", "genui_components", "search_result_groups")
+CITE_KEYS = ("citations", "content_references", "genui_components", "search_result_groups", "model_dil_v2")
 
 
 def _short(v: object, limit: int = 140) -> object:
@@ -39,16 +40,20 @@ class Check:
 @dataclass
 class Report:
     checks: list[Check] = field(default_factory=list)
+    witness: WitnessReport | None = None
 
     def add(self, name: str, expected: object, actual: object, detail: str = "", ok: bool | None = None) -> None:
         self.checks.append(Check(name, expected == actual if ok is None else ok, _short(expected), _short(actual), detail))
 
     @property
     def ok(self) -> bool:
-        return all(c.ok for c in self.checks)
+        return all(c.ok for c in self.checks) and (self.witness is None or self.witness.ok)
 
     def as_dict(self) -> dict:
-        return {"ok": self.ok, "checks": [c.__dict__ for c in self.checks]}
+        out = {"ok": self.ok, "checks": [c.__dict__ for c in self.checks]}
+        if self.witness is not None:
+            out["witness"] = self.witness.as_dict()
+        return out
 
     def render(self) -> str:
         lines = []
@@ -56,6 +61,8 @@ class Report:
             mark = "PASS" if c.ok else "FAIL"
             tail = f"  ({c.detail})" if c.detail else ""
             lines.append(f"{mark}  {c.name}: expected {c.expected!r}, got {c.actual!r}{tail}")
+        if self.witness is not None:
+            lines.append(self.witness.render())
         lines.append("RESULT: " + ("COMPLETE" if self.ok else "INCOMPLETE — see FAIL lines"))
         return "\n".join(lines)
 
@@ -74,6 +81,30 @@ def _urls(obj: object) -> set[str]:
         for v in obj:
             out |= _urls(v)
     out.discard("")
+    return out
+
+
+def _titles_and_publishers(raw: dict) -> set[str]:
+    """Every title, journal or outlet (``source_name``) and site (``source_label``) ChatGPT gave a cited URL, read from the source conversation."""
+    out: set[str] = set()
+
+    def visit(o: object) -> None:
+        if isinstance(o, dict):
+            if isinstance(o.get("url"), str):
+                out.update(o[k] for k in ("title", "source_name") if isinstance(o.get(k), str) and o[k].strip())
+                label = o.get("source_label")
+                if isinstance(label, str) and label.strip() and label != o.get("title"):
+                    out.add(label)
+            for v in o.values():
+                visit(v)
+        elif isinstance(o, list):
+            for v in o:
+                visit(v)
+
+    for n in raw["mapping"].values():
+        meta = (n.get("message") or {}).get("metadata") or {}
+        for key in CITE_KEYS:
+            visit(meta.get(key))
     return out
 
 
@@ -101,13 +132,18 @@ def source_path(raw: dict) -> list[str]:
     return path[::-1]
 
 
-def check_archive(archive: dict, html: str | None = None, markdown: str | None = None) -> Report:
+def check_archive(archive: dict, html: str | None = None, markdown: str | None = None, witness: str | None = None) -> Report:
     """Run every check; a check that cannot run is itself a failure, never a crash or a silent pass."""
     r = Report()
     try:
         _check(r, archive, html, markdown)
     except Exception as exc:  # noqa: BLE001 - surfaced as a FAIL line
         r.add("the check itself ran to the end", True, False, f"{type(exc).__name__}: {exc}")
+    if witness is not None:
+        if markdown is None:
+            r.add("a witness needs conversation.md to be graded against", True, False)
+        else:
+            r.witness = check_witness(markdown, witness)
     return r
 
 
@@ -213,14 +249,18 @@ def _check(r: Report, archive: dict, html: str | None, markdown: str | None) -> 
     if markdown is not None:
         absent = [u for u in sorted(all_urls) if u not in markdown]
         r.add("every citation URL is in the Markdown", [], absent[:5], f"{len(absent)} absent")
+        titled = _titles_and_publishers(raw)
+        flat_md = " ".join(markdown.split())
+        absent_meta = [t for t in sorted(titled) if " ".join(t.split()) not in flat_md]
+        r.add("every citation title and publisher is in the Markdown", [], absent_meta[:5], f"{len(absent_meta)} absent of {len(titled)}")
         wsrc = [w["source"] for n in nodes.values() if n["message"] for w in n["message"]["widgets"]]
         r.add("every widget source is in the Markdown", 0, sum(1 for s in wsrc if s not in markdown))
 
 
-def check_files(outdir: Path) -> Report:
+def check_files(outdir: Path, witness: str | None = None) -> Report:
     archive = json.loads((outdir / "conversation.json").read_text(encoding="utf-8"))
     html_path = outdir / "raw.html"
     html = html_path.read_text(encoding="utf-8") if html_path.exists() else None
     md_path = outdir / "conversation.md"
     md = md_path.read_text(encoding="utf-8") if md_path.exists() else None
-    return check_archive(archive, html=html, markdown=md)
+    return check_archive(archive, html=html, markdown=md, witness=witness)
