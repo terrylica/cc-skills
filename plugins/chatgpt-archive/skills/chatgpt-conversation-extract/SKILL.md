@@ -26,9 +26,9 @@ chatgpt_extract.py share https://chatgpt.com/share/<id> --out ./cgpt-<id8>
 It fetches with `curl -sL` and a browser User-Agent, decodes the turbo-stream payload (`window.__reactRouterContext` plus the `streamController.enqueue("...")` chunks) with a real decoder, finds the conversation object, walks the `mapping` tree, and writes:
 
 - `conversation.json`: lossless. Every message keeps its original object verbatim in `raw`; the derived fields are views. `reconstruct_raw` rebuilds the source exactly and the file records its digest.
-- `conversation.md`: readable, with widget source in fenced `dil` blocks, citations as URL lists, times in Pacific time.
+- `conversation.md`: readable, with widget source in fenced `dil` blocks, each citation as `title (publisher): <url>`, times in Pacific time.
 - `raw.html`: the page as fetched, except the `client-bootstrap` script, which describes the requesting client (IP address, geolocation, anonymous ids) and is replaced by a stub whose original digest is recorded in `source`. `--keep-bootstrap` keeps it.
-- `check.json`: the completeness report.
+- `check.json`: the completeness report, and the witness counts when a witness was given.
 
 Decode a page you already saved with `share --html FILE`. The command exits 1 when the check fails, after writing the files.
 
@@ -52,7 +52,34 @@ Settings, Data controls, Export data. OpenAI emails a ZIP that holds the convers
 
 ## The completeness check
 
-`chatgpt_extract.py check DIR` (also run after every extraction). It recomputes the expectations from the source (re-decoding `raw.html` when present) and fails loudly, one `FAIL` line per gap: the archive rebuilds the source exactly, node, message, user, assistant, tool and system counts, the current path, turn count and prompts, every node on the path or in a branch, widget markers (`{@`, `<card`, `<box`, `<grid`) in the text equal those in the extracted widget sources, widget spans verbatim and parse-error free, compiled widget code present, every citation URL present, the last message's text and its tail in the page stream and the Markdown, the final answer of every turn in the Markdown. Unresolved inline `<Cite/>` references are reported but do not fail, because the source holds no URL for them.
+`chatgpt_extract.py check DIR` (also run after every extraction). It recomputes the expectations from the source (re-decoding `raw.html` when present) and fails loudly, one `FAIL` line per gap: the archive rebuilds the source exactly, node, message, user, assistant, tool and system counts, the current path, turn count and prompts, every node on the path or in a branch, widget markers (`{@`, `<card`, `<box`, `<grid`) in the text equal those in the extracted widget sources, widget spans verbatim and parse-error free, compiled widget code present, every citation URL present, every citation title and publisher present in the Markdown (read from the source, not from the archive), the last message's text and its tail in the page stream and the Markdown, the final answer of every turn in the Markdown. Unresolved inline `<Cite/>` references are reported but do not fail, because the source holds no URL for them.
+
+## The outside witness
+
+The check above grades the archive against its own source. A witness grades it against someone else's render of the same share: every substantive line of it (three or more letters or digits) must appear in `conversation.md` after normalisation.
+
+```bash
+curl -sS -X POST https://api.firecrawl.dev/v2/scrape -H 'Content-Type: application/json' \
+  -d '{"url":"https://chatgpt.com/share/<id>","formats":["markdown"],"waitFor":10000}' | jq -r .data.markdown > witness.md
+chatgpt_extract.py share <url> --out DIR --witness witness.md     # or: witness DIR witness.md, or: check DIR --witness witness.md
+```
+
+Firecrawl is the witness that works on gpu-host: headless Chrome will not start there (the AppArmor user-namespace sandbox) and Lightpanda gets only the login shell. Anything else that renders the page works too, such as the text of a rendered DOM. The witness is read as text; it is never trusted over the archive. A line counts as found when its folded form is a substring of the folded Markdown, so a very short line is weak evidence and a long line is strong evidence; the check is a net for lost paragraphs, not a proof of order.
+
+Normalisation drops markdown syntax, link targets, images, `[cite: ...]` markers, escapes, list markers, zero-width characters and case, and nothing else. A line still missing is a residual. It is accepted only by one of these rules, in this order, each tested, each counted in `check.json` under `witness.explained_by_rule`:
+
+| Rule | Artifact it explains | What it verifies before accepting |
+| --- | --- | --- |
+| `svg_data_uri` | `![](data:image/svg+xml...)` a widget drew | the Markdown holds an `<svg` source; each text node of the image is in the Markdown or is a computed axis label (a number, sign, unit); text beside the image is in the Markdown |
+| `katex_triple` | MathML, LaTeX annotation and glyphs run together | the line is, or contains, one of the archive's own LaTeX lines, and every word it adds is one the archive has |
+| `katex_inline_triple` | a variable printed as `aaa`, `XXX` or `μ\muμ` | collapsing it gives a line that is in the Markdown |
+| `list_number` | `1. ` the renderer puts before a prompt | the line without the number is in the Markdown |
+| `widget_caption` | `{s.n.toLocaleString()} candidate strategies` shown as `1,000 candidate strategies` | the caption's literal parts are at least three letters, and the shown value is in the same widget's source |
+| `widget_computed_value` | `{mu.toFixed(2)}%` shown as `0.10%` | the literal part is in the source, every name in the expression is declared by the widget, the number has the `toFixed` shape. The value is not recomputed: that needs the widget's runtime |
+| `widget_control_labels` | `Random samplingAdaptive sampling` | the line is consecutive option labels of one control |
+| `ui_chrome` | "View sources", "Worked for 27s", "No internet•This may take a while...", the logged-out login dialog | the whole line matches one named pattern in `witness.py` |
+
+Everything else is listed verbatim as `UNEXPLAINED`, the check exits 1, and `check.json` carries the list. Do not widen a rule to make a share pass: add a new named rule with its own test, or fix the archive. The Post-Execution Reflection below says when.
 
 ## Reading the output
 
@@ -72,7 +99,7 @@ Settings, Data controls, Export data. OpenAI emails a ZIP that holds the convers
 
 After an extraction, before closing:
 
-1. **Did `check` print COMPLETE?** If not, the FAIL line names the gap: a new content type, a widget shape the scanner missed, or a changed page payload. Fix the code, add the case to `tests/test_chatgpt_archive.py`, and record the date and the change in `references/FORMAT.md`.
+1. **Did `check` print COMPLETE, and did a witness AGREE?** If not, the FAIL line names the gap: a new content type, a widget shape the scanner missed, or a changed page payload. An `UNEXPLAINED` witness line is either a real loss (the archive is missing it) or a new renderer artifact (a new rule). Fix the code, add the case to `tests/test_chatgpt_archive.py`, and record the date and the change in `references/FORMAT.md`.
 2. **Was a Mode B run done live?** If so, record what the real `/backend-api/conversation/{id}` returned (fields, branches, tool messages) in `references/FORMAT.md` and drop the "not run live" notes here and in the plugin `CLAUDE.md`.
 3. **Did the token or any signed URL end up in a file, log or transcript?** If so, treat it as a leak: it must not.
 

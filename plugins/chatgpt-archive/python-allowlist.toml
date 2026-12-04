@@ -11,7 +11,7 @@ reason = "CLI entry point (uv script, stdlib only) over the turbo-stream decoder
 
 [[allow]]
 path = "skills/chatgpt-conversation-extract/scripts/chatgpt_archive/*.py"
-reason = "Library modules of that CLI: turbo_stream, widgets, normalise, render_md, completeness, share."
+reason = "Library modules of that CLI: turbo_stream, widgets, normalise, render_md, completeness, witness, share."
 
 [[allow]]
 path = "tests/test_chatgpt_archive.py"

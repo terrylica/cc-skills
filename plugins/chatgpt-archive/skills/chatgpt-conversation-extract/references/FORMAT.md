@@ -25,6 +25,8 @@ Titles found in the example's widgets (the brief's names, where they differ from
 
 `<Cite refs={["turn755164search2"]}/>` in the text resolves through `ref_id` `{turn_index, ref_type, ref_index}` of a `search_result_groups` entry (`turn755164search2`), and through `genui_components` entries of type `cite` that carry `safe_urls` and `entities[].ref`. `content_references` holds `hidden` (a list of `safe_urls`), `sources_footnote` and `followup_a` records. Archived URLs keep ChatGPT's `?utm_source=chatgpt.com` suffix as found.
 
+Titles and publishers sit in two places. A `search_result_groups` entry has `title`, `source_name` (the journal or outlet, e.g. "Proceedings of Machine Learning Research") and `attribution` (the domain). A widget's source card, under `metadata.model_dil_v2.appData.opGenui.componentResults.<id>.state` (and its `items`), has `title`, `source_name` and `source_label` (the site, e.g. "Wiley Online Library"; it repeats the title when the card is a bare domain). The archive reads both as citations (`metadata.search_result_groups`, `metadata.model_dil_v2`), and `conversation.md` shows every title and publisher the archive holds for a URL beside it, so a footnote that carries only a URL is not shown bare.
+
 ## Output schema `chatgpt-archive/1`
 
 ```
@@ -34,7 +36,7 @@ conversation_raw   every top-level key except mapping, verbatim
 current_path       node ids, root to current_node
 turns[]            {index, user_node_id, response_node_ids, final_answer_node_id}
 branches[]         {branch_id, kind: alternate|detached, fork_node_id, root_node_id, node_ids}
-sources[]          {url, titles, node_ids}, every URL cited anywhere
+sources[]          {url, titles, publishers, node_ids}, every URL cited anywhere
 stats, warnings
 nodes{id: {id, parent_id, children, depth, path_kind, on_current_path, branch_id,
            message_key_present, node_raw, message|null}}
@@ -43,7 +45,7 @@ message{node_id, id, role, name, recipient, status, end_turn, create_time(+_iso_
         content_type, parts, text, hidden, is_user_system_message, merged_from,
         widgets[{index, title, title_from, span, part_index, source, state_sources, element_sources, root_tags, parse_errors}],
         widget_compiled_code, cite_markers[{span, marker, refs, resolved, unresolved}],
-        citations[{url, title, snippet, source, type, index, span, refs, ref, domain}], urls,
+        citations[{url, title, snippet, source_name, source_label, source, type, index, span, refs, ref, domain}], urls,
         links, attachments, asset_pointers[{pointer, scheme, file_id, path, detail}], raw}
 ```
 
