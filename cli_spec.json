@@ -22,7 +22,7 @@
         },
         "--files": {
           "default": false,
-          "description": "also download file-service:// files (best effort)",
+          "description": "also download file-service:// and sediment:// files (base64 through the same capture)",
           "type": "boolean",
           "x-option-strings": [
             "--files"
@@ -65,6 +65,14 @@
             "--max"
           ]
         },
+        "--max-bytes": {
+          "default": 200000000,
+          "description": "stop downloading files once their total would pass this (default 200 MB); the rest are reported as skipped",
+          "type": "integer",
+          "x-option-strings": [
+            "--max-bytes"
+          ]
+        },
         "--mode": {
           "default": "backend",
           "enum": [
@@ -77,7 +85,6 @@
           ]
         },
         "--out": {
-          "default": "steps.json",
           "type": "string",
           "x-option-strings": [
             "--out"
@@ -102,6 +109,11 @@
           "type": "string",
           "x-positional": true
         },
+        "output": {
+          "description": "the saved stdout of the mcp-drive run",
+          "type": "string",
+          "x-positional": true
+        },
         "src": {
           "type": "string",
           "x-positional": true
@@ -118,6 +130,7 @@
         }
       },
       "required": [
+        "--out",
         "--out"
       ],
       "title": "plugins/chatgpt-archive/skills/chatgpt-conversation-extract/scripts/chatgpt_extract.py",

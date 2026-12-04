@@ -19,7 +19,7 @@ Retrieved and checked verbatim on 2026-12-03 with `verify-citations.ts` (8 of 8 
 - **Verbatim.** "`chatgpt-account-id`: Store as `OAI_ACC_ID`" and "session.account.id"
 - **Reproduce.** `curl -sL https://raw.githubusercontent.com/netr0m/chatgpt-exporter/46e7562a0caf416d5f083b1cabcba969efcf5bc7/README.md | grep -n 'account'`
 
-Scope: the gist does not send `chatgpt-account-id`; netr0m's script does. The page function sends it when the session has an account id, and omits it otherwise. `GET /backend-api/conversation/{id}` itself is the operator's research and is not quoted in either source; it is the one Mode B endpoint with no cited authority, and it is why the live test is pending.
+Scope: the gist does not send `chatgpt-account-id`; netr0m's script does. The page function sends it when the session has an account id, and omits it otherwise. `GET /backend-api/conversation/{id}` is not quoted in either source. Its authority is a live run: on 2026-12-04 at about 08:00 PCT (UTC−7) the page function fetched three real conversations through it and `normalise` gave COMPLETE on all of them (4, 7 and 13 nodes, tool messages present, no forks). The same run probed `files/download/{file_id}`: 200, with `download_url` serving the bytes. The keys it returns are in [FORMAT.md](./FORMAT.md). A dated observation of the owner's own account, not a URL anyone else can open; what it did not cover (forks, `--all` over a large account) is listed in SKILL.md.
 
 ## The official export
 

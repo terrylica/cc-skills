@@ -398,6 +398,66 @@ def test_page_function_source_has_no_logging_or_storage_of_the_token():
     assert all(("let token" in ln) or ("token = " in ln) or ("!token" in ln) or ('"Bearer " + token' in ln) for ln in uses), uses
 
 
+@pytest.mark.skipif(shutil.which("bun") is None, reason="bun not installed")
+@pytest.mark.parametrize("files", [False, True])
+def test_capture_delivers_when_the_anchor_click_is_a_noop(tmp_path: Path, files: bool):
+    """The owner's Chrome asks where to save: a real click opens a dialog nobody answers. The wrapper keeps the Blobs instead."""
+    steps = tmp_path / "steps.json"
+    argv = ["page-script", "--id", "cid-1", "--out", str(steps), "--delay-ms", "0"] + (["--files", "--max-bytes", "1000000"] if files else [])
+    assert subprocess.run([sys.executable, str(SCRIPTS / "chatgpt_extract.py"), *argv], capture_output=True, text=True).returncode == 0
+    proc = subprocess.run(["bun", str(HERE / "harness_capture.js"), str(steps), str(HERE / "fixtures" / "backend-conversation.json")], capture_output=True, text=True, check=True, timeout=60)
+    lines = proc.stdout.strip().splitlines()
+    info = json.loads(lines[-1].removeprefix("HARNESS "))
+    assert info["real_clicks"] == 0, "the real click must never run: it opens the Save dialog"
+    assert info["bearer_in_result"] is False  # no token, no "Bearer", no JWT prefix anywhere in what is delivered
+    out_file = tmp_path / "run.out"
+    out_file.write_text("[1] browser_run_code_unsafe: ok\n### Result\n" + lines[-2] + "\n", encoding="utf-8")  # as mcp-drive prints it
+    out = tmp_path / "out"
+    r = subprocess.run([sys.executable, str(SCRIPTS / "chatgpt_extract.py"), "collect", str(out_file), "--out", str(out)], capture_output=True, text=True)
+    exports = list(out.glob("chatgpt-export-*.json"))
+    assert len(exports) == 1 and not list(out.glob("*.jpg")), "only the export's own Blob is written, not the page's JPEG"
+    text = exports[0].read_text(encoding="utf-8")
+    assert "eyJhbGciOi" not in text and "Bearer" not in text
+    assert json.loads(text)[0]["conversation_id"] == "cid-1"
+    st = json.loads((out / "status.json").read_text())
+    assert st["saved"][0] == exports[0].name and len(st["saved"]) == (2 if files else 1)
+    if not files:
+        assert r.returncode == 0 and "DELIVERED" in r.stdout, r.stdout + r.stderr
+        return
+    wav = (out / "files").glob("file_000000AAAA-voice_note.wav")
+    (wav_path,) = list(wav)
+    assert wav_path.read_bytes() == bytes(i % 256 for i in range(70000)), "binary bytes survive base64 intact"
+    (entry,) = json.loads((out / "files" / "index.json").read_text())
+    assert entry["pointers"] == ["sediment://file_000000AAAA"] and entry["mime_type"] == "audio/wav" and entry["bytes"] == 70000
+    reasons = {sk["pointer"]: sk["reason"] for sk in st["files_skipped"]}
+    assert "max-bytes" in reasons["sediment://file_000000BIG0"] and "no download endpoint" in reasons["sandbox:///mnt/data/x.csv"]
+    assert st["files"] == 1 and len(st["saved"]) == 2
+    assert any("conversation_id=cid-1&inline=false" in u for u in info["urls"])
+    # the fixture's own file-service pointer 404s in this mock: that is an error, so the run is not reported as complete
+    assert st["errors"] == [{"step": "file", "id": "file-IMG000000001", "error": "HTTP 404"}]
+    assert r.returncode == 1 and "NOT DELIVERED IN FULL" in r.stdout and "file-IMG000000001" in r.stdout
+
+
+def test_collect_does_not_claim_a_file_that_was_not_delivered(tmp_path: Path):
+    res = {"status": {"ok": False, "saved": [], "errors": [{"step": "deliver", "error": "not delivered: chatgpt-export-x.json"}]}, "delivered": []}
+    f = tmp_path / "run.out"
+    f.write_text("[1] browser_run_code_unsafe: ok\n" + json.dumps(json.dumps(res)) + "\n", encoding="utf-8")
+    r = subprocess.run([sys.executable, str(SCRIPTS / "chatgpt_extract.py"), "collect", str(f), "--out", str(tmp_path / "o")], capture_output=True, text=True)
+    assert r.returncode == 1 and "saved: []" in r.stdout and "NOT DELIVERED" in r.stdout
+    assert not list((tmp_path / "o").glob("chatgpt-export-*"))
+
+
+def test_collect_rejects_truncated_output_and_path_names(tmp_path: Path):
+    f = tmp_path / "run.out"
+    f.write_text('[1] browser_run_code_unsafe: ok\n"{\\"status\\":{\\"ok\\":tr', encoding="utf-8")
+    run = lambda src: subprocess.run([sys.executable, str(SCRIPTS / "chatgpt_extract.py"), "collect", str(src), "--out", str(tmp_path / "o")], capture_output=True, text=True)  # noqa: E731
+    assert run(f).returncode == 3
+    evil = {"status": {"ok": True, "saved": ["x"], "errors": []}, "delivered": [{"name": "../../escape.json", "mime_type": "application/json", "bytes": 2, "encoding": "utf8", "data": "[]"}]}
+    f.write_text(json.dumps(json.dumps(evil)) + "\n", encoding="utf-8")
+    assert run(f).returncode == 0
+    assert (tmp_path / "o" / "escape.json").exists() and not (tmp_path.parent / "escape.json").exists()
+
+
 # ── CLI ───────────────────────────────────────────────────────────────────────────────────
 
 
@@ -451,9 +511,10 @@ def test_cli_page_script_writes_mcp_drive_steps(tmp_path: Path):
     r = subprocess.run([sys.executable, str(SCRIPTS / "chatgpt_extract.py"), "page-script", "--id", "abc-1", "--out", str(out)], capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     steps = json.loads(out.read_text())
-    assert [s["tool"] for s in steps] == ["browser_navigate", "browser_evaluate"]
-    fn = steps[1]["args"]["function"]
-    assert '"ids": ["abc-1"]' in fn and fn.lstrip().startswith("async () =>") and "/*CONFIG*/" not in fn
+    assert [s["tool"] for s in steps] == ["browser_navigate", "browser_run_code_unsafe"]
+    fn = steps[1]["args"]["code"]
+    assert '"ids": ["abc-1"]' in fn and fn.lstrip().startswith("async (page) =>") and "/*CONFIG*/" not in fn and "/*PAGEFN*/" not in fn
+    assert "HTMLAnchorElement.prototype.click" in fn and not steps[1].get("quiet")
 
 
 if __name__ == "__main__":
