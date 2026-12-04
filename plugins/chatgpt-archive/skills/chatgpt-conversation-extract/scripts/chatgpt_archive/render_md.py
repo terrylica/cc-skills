@@ -86,6 +86,12 @@ def render_message(rec: dict, sources: dict[str, dict] | None = None) -> str:
     else:
         body = _cites(m["text"], cite_urls, notes)
     sections = [head, body.strip("\n")]
+    if m["widgets"]:
+        # A fenced widget closes its fence between the widget's last character and the text after it, so the prose
+        # above cannot also be contiguous across that seam. This copy is: the message text exactly as the source
+        # has it, apart from the citation markers listed below.
+        plain = CITE_MARKER_RE.sub("", m["text"]).strip("\n")
+        sections.append(f"<details><summary>Message text without the fences</summary>\n\n{fence(plain, 'text')}\n\n</details>")
     if notes:
         sections.append("**Inline citations** (each marker is out of the text above, so the text stays verbatim)\n\n" + "\n".join(notes))
     cited = [c for c in m["citations"] if c["source"] != "metadata.search_result_groups"]

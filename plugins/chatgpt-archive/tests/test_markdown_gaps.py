@@ -135,6 +135,27 @@ def test_tail_of_a_cjk_answer_ending_in_bold_is_verbatim_in_the_markdown(answer:
     assert TAIL in md or TAIL[:20] in md
 
 
+WIDGET_TAIL = (
+    "<WritingBlock><card><caption>小标题</caption><divider /><text>一些发明的文字</text></card>"
+    "果农与买家。</WritingBlock>\n\n**结论：先看产地，再看价格，最后看口碑。**"
+)
+
+
+@pytest.mark.parametrize("cite", ["", "<Cite refs={[\"turn0search0\"]} />"])
+def test_tail_spanning_a_fenced_widget_and_a_bold_paragraph_is_in_the_markdown(cite: str):
+    answer = "前文介绍了很多发明的内容，" + cite + "接着是下面这个块。\n\n" + WIDGET_TAIL
+    a, md, report = _check(conversation(answer, {}))
+    assert a["nodes"]["a1"]["message"]["widgets"], "fixture must hold a widget"
+    assert report.ok, [c for c in report.checks if not c.ok]
+    assert "果农与买家。</WritingBlock>\n\n**结论：先看产地，再看价格，最后看口碑。**" in md
+
+
+def test_check_fails_when_the_tail_after_a_widget_is_missing():
+    a, md, _ = _check(conversation("前文。\n\n" + WIDGET_TAIL, {}))
+    bad = md.replace("**结论：先看产地，再看价格，最后看口碑。**", "")
+    assert "last message tail is in the Markdown" in _failed(check_archive(a, markdown=bad))
+
+
 def test_check_fails_when_a_title_is_missing_from_the_markdown():
     a, md, _ = _check(conversation("Plain answer.", shapes_meta()))
     for title in (DOUBLE_SPACE_TITLE, PRODUCT_TITLE):
