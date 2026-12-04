@@ -1,12 +1,16 @@
 async () => {
   // Mode B page function. It runs INSIDE the owner's own signed-in chatgpt.com tab (Playwright's
-  // browser_evaluate on the owner's Mac). The session token is read from /api/auth/session into this
+  // browser_run_code_unsafe on the owner's Mac). The session token is read from /api/auth/session into this
   // closure, used only as the Authorization header of same-origin requests, and never returned,
   // logged, stored or put into a downloaded file. No password is read or typed.
+  // It hands each result to save(), an anchor click on a Blob URL; capture_wrapper.js, which `page-script`
+  // wraps around this function, keeps those Blobs and stops the click, so Chrome's "ask where to save"
+  // dialog never opens. Run bare, it would download, and a Save dialog nobody answers loses the file.
   // CONFIG is replaced by `chatgpt_extract.py page-script`; edit nothing else.
-  const CONFIG = /*CONFIG*/ { ids: [], all: false, max: 0, delayMs: 600, files: false } /*END*/;
+  const CONFIG = /*CONFIG*/ { ids: [], all: false, max: 0, delayMs: 600, files: false, maxBytes: 200000000 } /*END*/;
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  const status = { ok: false, conversations: 0, saved: [], files: 0, files_skipped: 0, errors: [] };
+  // saved = names handed to save(); the wrapper replaces it by what was really delivered.
+  const status = { ok: false, conversations: 0, saved: [], files: 0, file_map: [], files_skipped: [], errors: [] };
 
   let token;
   let accountId;
@@ -92,20 +96,47 @@ async () => {
   }
 
   if (CONFIG.files) {
-    const wanted = new Set();
+    // file_id -> {pointers, cid}. Both schemes resolve through files/download/{file_id}: file-service://file-…
+    // and sediment://file_… (live 2026-12-04: 200, download_url serves the bytes).
+    const wanted = new Map();
     for (const c of conversations) {
+      const cid = c.conversation_id || c.id;
       for (const n of Object.values(c.mapping || {})) {
         const text = JSON.stringify(n.message || {});
-        for (const m of text.matchAll(/file-service:\/\/(file-[A-Za-z0-9]+)/g)) wanted.add(m[1]);
-        status.files_skipped += (text.match(/sediment:\/\//g) || []).length;
+        for (const m of text.matchAll(/(?:file-service|sediment):\/\/(file[-_][A-Za-z0-9]+)/g)) {
+          const w = wanted.get(m[1]) || { pointers: new Set(), cid };
+          w.pointers.add(m[0]);
+          wanted.set(m[1], w);
+        }
+        for (const m of text.matchAll(/sandbox:\/\/[^"\\\s)]+/g)) {
+          status.files_skipped.push({ pointer: m[0], reason: "sandbox:// has no download endpoint" });
+        }
       }
     }
-    for (const fid of wanted) {
+    let total = 0;
+    for (const [fid, w] of wanted) {
+      const pointers = [...w.pointers];
       try {
-        const meta = await api("files/download/" + encodeURIComponent(fid));
-        const blob = await (await fetch(meta.download_url)).blob();
-        save(fid + "-" + String(meta.file_name || "file").replace(/[^\w.-]+/g, "_"), blob);
+        const q = w.cid ? "?conversation_id=" + encodeURIComponent(w.cid) + "&inline=false" : "";
+        const meta = await api("files/download/" + encodeURIComponent(fid) + q);
+        const declared = Number(meta.file_size_bytes) || 0;
+        if (total + declared > CONFIG.maxBytes) {
+          status.files_skipped.push({ pointer: pointers[0], file_id: fid, reason: "over --max-bytes (" + CONFIG.maxBytes + "): " + declared + " bytes would take the total past it" });
+          continue;
+        }
+        const r = await fetch(meta.download_url);
+        if (!r.ok) throw new Error("download HTTP " + r.status);
+        const raw = await r.blob();
+        if (total + raw.size > CONFIG.maxBytes) {
+          status.files_skipped.push({ pointer: pointers[0], file_id: fid, reason: "over --max-bytes (" + CONFIG.maxBytes + "): " + raw.size + " bytes would take the total past it" });
+          continue;
+        }
+        const mime = meta.mime_type || raw.type || "application/octet-stream";
+        const name = fid + "-" + String(meta.file_name || "file").replace(/[^\w.-]+/g, "_");
+        save(name, new Blob([raw], { type: mime }));
+        total += raw.size;
         status.files += 1;
+        status.file_map.push({ name, file_id: fid, pointers, mime_type: mime, bytes: raw.size });
       } catch (e) {
         status.errors.push({ step: "file", id: fid, error: String(e && e.message) });
       }

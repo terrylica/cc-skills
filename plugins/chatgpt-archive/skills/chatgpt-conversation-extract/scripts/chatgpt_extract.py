@@ -14,6 +14,8 @@
   witness DIR FILE                   the same check, plus: every substantive line of an independently rendered copy of the
                                      share (a Firecrawl markdown, a rendered DOM's text) must be in conversation.md.
   page-script (--id ID... | --all)   write the mcp-drive steps.json that runs Mode B inside the owner's own signed-in tab.
+  collect <mcp-drive output> --out DIR   write the export file(s), and with --files the downloaded files under DIR/files/,
+                                     from the saved output of that run; exits 1 unless everything asked for was delivered.
   scrub-html IN OUT                  drop the requesting client's IP/ids from a saved share page.
 
 Writes DIR/conversation.json (lossless), DIR/conversation.md (readable) and, for a share, DIR/raw.html.
@@ -23,6 +25,7 @@ Standard library only.
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import json
 import re
@@ -138,17 +141,90 @@ def cmd_page_script(args: argparse.Namespace) -> int:
     if not args.id and not args.all:
         print("page-script: give --id ID (repeatable) or --all", file=sys.stderr)
         return 2
-    js = (Path(__file__).resolve().parent / "page_export.js").read_text(encoding="utf-8")
-    cfg = {"ids": args.id or [], "all": bool(args.all), "max": args.max, "delayMs": args.delay_ms, "files": bool(args.files)}
+    here = Path(__file__).resolve().parent
+    js = (here / "page_export.js").read_text(encoding="utf-8")
+    cfg = {"ids": args.id or [], "all": bool(args.all), "max": args.max, "delayMs": args.delay_ms, "files": bool(args.files), "maxBytes": args.max_bytes}
     start, end = js.index("/*CONFIG*/"), js.index("/*END*/")
     js = js[:start] + json.dumps(cfg) + js[end + len("/*END*/") :]
+    code = (here / "capture_wrapper.js").read_text(encoding="utf-8").replace("/*PAGEFN*/", js.strip())
     steps = [
         {"tool": "browser_navigate", "args": {"url": "https://chatgpt.com/"}, "quiet": True},
-        {"tool": "browser_evaluate", "args": {"function": js}, "max": 4000},
+        # not quiet: the result is the delivery. It holds conversation text and files, never the token. "max" is
+        # only a ceiling on the printed characters; it must not truncate the result, which collect cannot parse then.
+        {"tool": "browser_run_code_unsafe", "args": {"code": code}, "max": 10**10},
     ]
     Path(args.out).write_text(json.dumps(steps, indent=1) + "\n", encoding="utf-8")
-    print(f"wrote {args.out}: run it on the Mac with `bun \"$(cc-plugin-root chrome-profiles)/scripts/mcp-drive.ts\" ext <account-email> {args.out}`")
+    print(f"wrote {args.out}: run it on the Mac with `bun \"$(cc-plugin-root chrome-profiles)/scripts/mcp-drive.ts\" ext <account-email> {args.out} > run.out`, then `chatgpt_extract.py collect run.out --out DIR`")
     return 0
+
+
+def _result_in(text: str) -> dict:
+    """The capture wrapper's result in mcp-drive output: a line that is a JSON string (`"{...`) holding {status, delivered}."""
+    for line in text.splitlines():
+        line = line.strip()
+        if not line.startswith(('"{', "{")):
+            continue
+        try:
+            val = json.loads(line)
+            if isinstance(val, str):
+                val = json.loads(val)
+        except ValueError:
+            continue
+        if isinstance(val, dict) and isinstance(val.get("status"), dict) and isinstance(val.get("delivered"), list):
+            return val
+    raise SchemaError("no Mode B result in the mcp-drive output: the step failed, or its text was cut short (page-script sets max high enough; was the output piped through head?)")
+
+
+def _safe_name(name: object) -> str:
+    base = re.sub(r"[^\w.-]+", "_", Path(str(name)).name).lstrip(".")
+    if not base:
+        raise SchemaError(f"delivered file has no usable name: {name!r}")
+    return base[:150]
+
+
+def cmd_collect(args: argparse.Namespace) -> int:
+    result = _result_in(Path(args.output).read_text(encoding="utf-8"))
+    status, delivered = result["status"], result["delivered"]
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    file_map = {m.get("name"): m for m in status.get("file_map") or []}
+    index, written, rc = [], [], 0
+    for item in delivered:
+        name = _safe_name(item.get("name"))
+        enc = item.get("encoding")
+        if enc == "utf8":
+            data = str(item.get("data", "")).encode("utf-8")
+        elif enc == "base64":
+            data = base64.b64decode(item.get("data", ""), validate=True)
+        else:
+            raise SchemaError(f"{name}: unknown encoding {enc!r}")
+        if len(data) != item.get("bytes"):
+            print(f"FAIL {name}: {len(data)} bytes arrived, the page counted {item.get('bytes')}", file=sys.stderr)
+            rc = 1
+            continue
+        meta = file_map.get(item.get("name"))
+        target = out / "files" / name if meta else out / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+        written.append(str(target.relative_to(out)))
+        if meta:
+            index.append({"file": f"files/{name}", "file_id": meta.get("file_id"), "pointers": meta.get("pointers"), "mime_type": item.get("mime_type"),
+                          "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest()})
+    if index:
+        (out / "files" / "index.json").write_text(json.dumps(index, indent=1) + "\n", encoding="utf-8")
+    (out / "status.json").write_text(json.dumps(status, indent=1) + "\n", encoding="utf-8")
+    skipped = status.get("files_skipped") or []
+    print(f"saved: {written}")
+    for sk in skipped:
+        print(f"skipped {sk.get('pointer')}: {sk.get('reason')}")
+    for er in status.get("errors") or []:
+        print(f"error {er}")
+    # honest: ok only when the page said so AND every file written is one the page named (written is what is on disk)
+    ok = bool(status.get("ok")) and rc == 0 and bool(written)
+    if not written:
+        print("nothing was delivered", file=sys.stderr)
+    print(f"RESULT: {'DELIVERED' if ok else 'NOT DELIVERED IN FULL'}; next: chatgpt_extract.py normalise {out}/chatgpt-export-*.json --out DIR")
+    return 0 if ok else 1
 
 
 def cmd_scrub(args: argparse.Namespace) -> int:
@@ -188,9 +264,14 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--all", action="store_true", help="every conversation in the account")
     g.add_argument("--max", type=int, default=0, help="stop listing after this many (0 = no limit)")
     g.add_argument("--delay-ms", type=int, default=600)
-    g.add_argument("--files", action="store_true", help="also download file-service:// files (best effort)")
+    g.add_argument("--files", action="store_true", help="also download file-service:// and sediment:// files (base64 through the same capture)")
+    g.add_argument("--max-bytes", type=int, default=200_000_000, help="stop downloading files once their total would pass this (default 200 MB); the rest are reported as skipped")
     g.add_argument("--out", default="steps.json")
     g.set_defaults(func=cmd_page_script)
+    k = sub.add_parser("collect", help="Mode B: write the delivered files from the saved mcp-drive output")
+    k.add_argument("output", help="the saved stdout of the mcp-drive run")
+    k.add_argument("--out", required=True)
+    k.set_defaults(func=cmd_collect)
     x = sub.add_parser("scrub-html", help="remove client-bootstrap from a saved share page")
     x.add_argument("src")
     x.add_argument("dst")

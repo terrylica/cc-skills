@@ -11,6 +11,15 @@ Everything about ChatGPT's page below was measured on 2026-12-03 on one public s
 - Share nodes carry `id` and `children` only, no `parent`; the normaliser derives parents. The synthetic root node's id differs between fetches of the same share (measured: `94fc3816-…` in the saved page, `42d24289-…` live); compare messages by their own ids.
 - The `client-bootstrap` script (about 530 KB) describes the requesting client: IP address, city and coordinates, an anonymous user id, session id, User-Agent. It is not part of the conversation and is stripped from stored HTML.
 
+## The backend response (Mode B, measured live)
+
+Measured on 2026-12-04 at about 08:00 PCT (UTC−7), on the owner's Mac, in the Chrome profile signed in to ChatGPT, through `GET /backend-api/conversation/{id}` with the session's bearer token. Three conversations, sampled by the owner:
+
+- `normalise` gave COMPLETE on all three: 4, 7 and 13 nodes. Tool messages were present in the real response. There were no forks in the sample, so the alternate-branch handling is covered only by the synthetic fixture.
+- `GET /backend-api/files/download/{file_id}?conversation_id={cid}&inline=false` (the query is optional) returns 200 with the keys `status`, `download_url`, `metadata`, `file_name`, `creation_time`, `no_auth_user_upload`, `mime_type`, `file_size_bytes`. `download_url` serves the bytes (one probe: audio/wav, 555,418 bytes).
+- All three asset pointers in the sample were `sediment://file_…` (an underscore after `file`); older uploads are `file-service://file-…` (a hyphen). Both resolve through the same `files/download/{file_id}` call, so the page function treats them alike. `sandbox://` pointers have no download endpoint and are reported as skipped.
+- Chrome's "Ask where to save each file" (`download.prompt_for_download`) loses a Blob download, and Playwright's `page.on("download")` never fires in Playwright Extension mode, so the page function's results come back as the step's return value instead (`capture_wrapper.js`; see SKILL.md).
+
 ## What the example share holds
 
 62 nodes, 61 messages: 4 user, 30 assistant, 14 system, 13 tool. Three visible user prompts (the fourth user message is the hidden stub "Original custom instructions no longer available"). 52 `text`, 4 `thoughts`, 3 `reasoning_recap`, 2 `model_editable_context` messages. 26 widgets, 661 unique URLs in 1,312 citation records, 6 messages with compiled widget code (`metadata.model_dil_v2.code`).
