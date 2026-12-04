@@ -13,7 +13,6 @@ node_modules/
 *.log
 # LevelDB write-ahead logs are test fixtures here, not logs
 !plugins/chrome-profiles/scripts/fixtures/**/*.log
-npm-debug.log*
 
 # Build artifacts
 dist/
@@ -23,20 +22,28 @@ __pycache__/
 *.bun-build
 .*.bun-build
 
-# Claude Code local session: ignore everything under .claude except project skills.
-# `.claude/*` (not `.claude/`) so the negation below can re-include skills/.
+# Claude Code: ignore .claude/* and re-include only the shared config Claude Code's docs say to commit.
+# `.claude/*` (not `.claude/`) so the negations below work. Everything else under .claude stays ignored:
+# settings.local.json, worktrees/, agent-memory-local/, scheduled_tasks.*, plans, loop state.
 .claude/*
+!.claude/settings.json
+!.claude/CLAUDE.md
 !.claude/skills/
-# Generated, not original: `openspec init`/`openspec update` (npm @fission-ai/openspec,
-# MIT, github.com/Fission-AI/OpenSpec) writes these four from its built-in templates
-# (frontmatter `author: openspec`, `generatedBy`); regenerate them, never commit them.
+!.claude/commands/
+!.claude/agents/
+!.claude/rules/
+!.claude/hooks/
+!.claude/output-styles/
+CLAUDE.local.md
+# Generated, not original: `openspec init`/`openspec update` (npm @fission-ai/openspec, MIT,
+# github.com/Fission-AI/OpenSpec) writes these from its built-in templates (skill frontmatter
+# `author: openspec`, `generatedBy`; its Claude adapter writes .claude/commands/opsx/<id>.md).
+# Regenerate them, never commit them.
 .claude/skills/openspec-apply-change/
 .claude/skills/openspec-archive-change/
 .claude/skills/openspec-explore/
 .claude/skills/openspec-propose/
-
-# Pi messenger (crew orchestration artifacts)
-.pi/
+.claude/commands/opsx/
 
 # Lint/validation result caches
 .lint-relative-paths-results.txt
@@ -47,12 +54,10 @@ __pycache__/
 # Python/Rust caches
 .pytest_cache/
 .ruff_cache/
-__pycache__/
 *.pyc
 
 # Temporary workspace files
 tmp/
-.loop-state/
 
 # Rust build artifacts. The arxiv-source-first tools are invoked with
 # `cargo run --release --manifest-path ...`, which rebuilds from source, so a
