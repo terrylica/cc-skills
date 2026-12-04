@@ -369,7 +369,7 @@ export function badLinks(message: MessageLike): BadLink[] {
         reason = `the visible text shows ${hostOf(other.url)} but the link opens ${hrefHost}`;
       } else if (shown.length > 0 && NOT_URL_TEXT_RE.test(covered.replace(/ /g, ""))) {
         reason = "the link covers non-ASCII text next to the URL";
-      } else if (shown.length > 0 && unbalancedOpener(covered) !== -1) {
+      } else if (shown.some((sp) => unbalancedOpener(covered.slice(sp.offset)) !== -1)) {
         reason = "the link covers an opening bracket after the URL that it never closes";
       }
     }

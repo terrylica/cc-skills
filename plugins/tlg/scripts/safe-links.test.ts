@@ -268,6 +268,11 @@ describe("badLinks — a link that swallowed a bracket and the Chinese after it 
     expect(textUrlBad[0]?.reason).toContain("bracket");
   });
 
+  test("a bracket in a label before the URL it shows is not flagged", () => {
+    const text = "docs (https://x.com/a";
+    expect(badLinks({ message: text, entities: [{ className: "MessageEntityTextUrl", offset: 0, length: text.length, url: "https://x.com/a" }] })).toEqual([]);
+  });
+
   test("a Wikipedia-style link with balanced parentheses is fine", () => {
     const wiki = "https://en.wikipedia.org/wiki/Foo_(bar)";
     expect(badLinks({ message: `看 ${wiki}，好`, entities: [{ className: "MessageEntityUrl", offset: 2, length: wiki.length }] })).toEqual([]);
