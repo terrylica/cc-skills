@@ -145,18 +145,20 @@ def _ref_string(ref_id: Any) -> str | None:
 
 
 def _dil_sources(obj: Any) -> list[dict]:
-    """The source cards a widget's ``appData`` carries (``componentResults`` state and items): url, title, the
-    journal or outlet (``source_name``) and the site (``source_label``, skipped when it only repeats the title)."""
+    """The source cards a widget's ``appData`` carries (``componentResults`` state and items, product cards
+    included): url, title, the journal or outlet (``source_name``) and the site (``source_label``, skipped when
+    it only repeats the title)."""
     out: list[dict] = []
 
     def visit(o: Any) -> None:
         if isinstance(o, dict):
-            if isinstance(o.get("url"), str) and ("source_label" in o or "source_name" in o):
+            if isinstance(o.get("url"), str):
                 rec = {"url": o["url"]}
                 for k in ("title", "source_name", "source_label", "snippet"):
                     if isinstance(o.get(k), str) and o[k].strip() and not (k == "source_label" and o[k] == o.get("title")):
                         rec[k] = o[k]
-                out.append(rec)
+                if len(rec) > 1:  # a card that names itself; a bare url is already a citation elsewhere
+                    out.append(rec)
             for v in o.values():
                 visit(v)
         elif isinstance(o, list):
@@ -194,7 +196,7 @@ def extract_citations(meta: dict) -> list[dict]:
             continue
         for ei, e in enumerate(g.get("entries") or []):
             if isinstance(e, dict) and isinstance(e.get("url"), str):
-                rec = {k: e[k] for k in ("url", "title", "snippet", "attribution", "source_name", "pub_date") if k in e}
+                rec = {k: e[k] for k in ("url", "title", "snippet", "attribution", "source_name", "source_label", "pub_date") if k in e}
                 rec.update({"source": "metadata.search_result_groups", "index": [gi, ei], "domain": g.get("domain")})
                 ref = _ref_string(e.get("ref_id"))
                 if ref:
