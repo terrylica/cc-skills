@@ -1,3 +1,67 @@
+# [35.3.0](https://github.com/terrylica/cc-skills/compare/v35.2.0...v35.3.0) (2026-12-04)
+
+
+### Features
+
+* **chatgpt-archive:** lossless ChatGPT conversation extractor (share link, owner's tab, export) ([#155](https://github.com/terrylica/cc-skills/issues/155)) ([a228864](https://github.com/terrylica/cc-skills/commit/a22886413a559fdab6d4e6d4452c046c432c7362))
+
+* feat(chatgpt-archive): lossless ChatGPT conversation extractor
+
+A new plugin with one skill that turns a ChatGPT conversation into per-turn JSON plus Markdown for postmortem analysis. Mode A fetches a public share page with curl and decodes the React Router turbo-stream payload with a real decoder, walks the mapping tree from the root to current_node, keeps alternate branches marked, and keeps widget DSL source, state, citations, assets, models and timestamps. Mode B is an in-page function for the owner's own signed-in tab (the token never leaves the page), and the official export is accepted by the same normaliser. A completeness check fails loudly.
+
+research-archival and firecrawl-research-patterns now route chatgpt.com/share to it, with the measured coverage in their evolution logs. Two public shares are saved as scrubbed fixtures.
+
+* fix(chatgpt-archive): sanitise export folder names, bound ZIP members, omit absent values
+
+* **gmail-commander:** every verbatim quotation is italic, inline too ([#159](https://github.com/terrylica/cc-skills/issues/159)) ([0d84ea8](https://github.com/terrylica/cc-skills/commit/0d84ea8523ca87f464261df3f207672304378864))
+
+A reply that quoted one sentence of a document inside its own sentence showed that sentence upright, so it read like the writer's own words, while the `>` blocks in the same reply arrived italic and purple. The house convention now covers every verbatim quotation of a person's or a document's exact words, inline as well as in a block.
+
+An inline quotation is marked by wrapping it, quote marks included, in HTML's own inline-quotation element: `The handbook says <q>"Every release needs two reviewers"</q>`. The html part reads `"<i>Every release needs two reviewers</i>"` (words italic, marks upright) and the plain part reads `"Every release needs two reviewers"`. The marker reaches neither part. An explicit marker was chosen over italicising every quoted span because quote marks also mark scare quotes, named terms, string values, titles and inches; a rule on quote marks alone would misfire, and a guess cannot be verified.
+
+- scripts/gmail-cli/lib/inline-quotes.ts: the shared splitter (no imports, so gmail-draft.ts still runs with bare bun). It refuses a stray or unclosed marker, a quotation without matching quote marks ("…", “…”, '…', ‘…’, «…»), and one spanning a line; a marker inside a code span is literal text.
+- gmail-draft.ts: both renderers apply it in prose, list items and `>` blocks. findQuotationProblems runs on the parts as built (before any network call) and again on the draft as Gmail stored it: every marked quotation in &lt;i> or &lt;em>, every &lt;blockquote> italic, and no &lt;q> or &lt;q&gt; in either part beyond those written in code spans. The checker builds the &lt;i> form itself, so a renderer that stops italicising cannot also change the expectation.
+- gmail draft / draft-update (CLI): the same rendering in its html part, markers stripped from the plain part; draft-update now refuses a bad body before deleting the old draft.
+- github-links.ts and google-authuser.ts leave a marked quotation verbatim, as they already leave `>` lines.
+- Tests: 28 new cases in gmail-draft.test.ts and gmail-cli/lib/inline-quotes.test.ts, each shown to fail when the renderer, the plain renderer, the splitter, the code-span exemption, the GitHub step or any one of the three verifier checks was broken on purpose.
+- Docs: gmail-access SKILL.md (house style section, path table, evolution log), plugin CLAUDE.md, docs/draft-integrity-guards.md (Layer 4).
+
+- Self-review: emphasis or a named link that opens on one side of a &lt;q> marker and closes on the other shows its markers (the text is split at each quotation), and a &lt;q> inside a fence is refused; both are stated in SKILL.md and inline-quotes.ts.
+
+* **tlg:** an Orca bot's name and id go inside the one footer line, never a line of their own ([#157](https://github.com/terrylica/cc-skills/issues/157)) ([125f5c6](https://github.com/terrylica/cc-skills/commit/125f5c65588d3e9756c76d08f2738f98fe4df08c))
+
+* feat(tlg): an Orca bot's name and id go inside the one footer line, never a line of their own
+
+Every Telegram message a bot sends now ends with exactly one footer block, and the bot's name and id are a segment inside that block's line rather than a separate line above it.
+
+tlg's session footer gains an optional bot segment: --bot-name/--bot-id or ORCA_BOT_NAME/ORCA_BOT_ID make a send a bot's, and the footer becomes 'via Claude Code | &lt;name> · bot:&lt;8 hex> | session &lt;8 hex> | &lt;context> | &lt;time>' under the one ------ line. A bot send needs name, id and CLAUDE_CODE_SESSION_ID or exits 2; --no-footer is refused for a bot; a hand-written '— &lt;name> · bot:' line or a second footer block is refused. A person's footer is unchanged.
+
+gmail-commander, calcom-commander and devops-tools dual-channel-watchexec, which post to Telegram with their own bot tokens, put the same one block (bot id = first 8 hex of the SHA-256 of the numeric Telegram bot id) on every message.
+
+* fix(release): check the CDN smoke-test status without piping curl into grep -q
+
+shellcheck 0.12 flags `curl | grep -q` under pipefail as a race (SC2337), which failed tasks/tests/test-iter142-successcmd-extracted-to-script.sh and with it repo:check on main. The status code is now captured first and compared, with the same outcome for a 200 and for any failure.
+
+* fix(bot-footer): leave room under 4,096 and escape for MarkdownV2
+
+gmail-commander split long replies at exactly 4,096 characters, and the new bot footer is then appended to every chunk on its way out, so a full chunk would exceed Telegram's limit and be rejected. bot-footer.ts now exports BOT_FOOTER_RESERVE (128, the longest block it can append), and chunkTelegramHtml lowers any limit above 4,096 minus that reserve, which covers every caller at once.
+
+MarkdownV2 reserves the footer's own "-", "|" and "." characters, so withBotFooter takes a markdownV2 option: it escapes the footer line and reads the text without its escapes when checking for an existing block or a hand-written bot line, so applying it twice still changes nothing. calcom-commander's sendTelegramMessage and gmail-commander's grammY transformer pass it from the parse mode.
+
+- Tests: the block fits the reserve for a 48-character name; every chunk of a long message stays within 4,096 once stamped; the MarkdownV2 footer is escaped, idempotent and still refuses a hand-written bot line.
+
+* **tlg:** the footer is one short italic line naming the bot ([#158](https://github.com/terrylica/cc-skills/issues/158)) ([c4b23fd](https://github.com/terrylica/cc-skills/commit/c4b23fdd2e6b87eb76d3f49e6c2b0f86668f25ea))
+
+* feat(tlg): the footer is one short italic line naming the bot
+
+The two-line footer (a ------ rule, then via Claude Code | …) took three lines of a chat. It is now ONE italic line on the last line, one newline after the text: &lt;i>via &lt;bot name> · bot:&lt;8 hex> · cc:&lt;8 hex>&lt;/i> for an Orca bot, &lt;i>via Claude Code · cc:&lt;8 hex>&lt;/i> for a person's session. No Claude Code word in a bot's line, no context label and no time (Telegram shows the time). `<i>` in an --html send, `__…__` in the default markdown mode.
+
+A bot session still needs name, id and CLAUDE_CODE_SESSION_ID, and the old two-line form, a second footer, a hand-written bot line and --no-footer are refused for it. The plugins that post with their own bot tokens (the mail and calendar bots, and the watchexec restart notifier example) end every message with &lt;i>via &lt;bot name> · bot:&lt;8 hex>&lt;/i>; the mail bot's grammY transformer sends plain text escaped in parse mode HTML.
+
+* fix(bot-footer): a MarkdownV2 footer whose bot name has an underscore is recognised on re-send
+
+The MarkdownV2 form of the footer line is _via &lt;name> · bot:&lt;8 hex>_, with the name's own underscores escaped. The check for a text that already ends with this bot's line excluded underscores inside the italic markers, so re-sending or re-editing such a text failed to recognise the footer and refused it as a hand-written bot line. The match now allows them; a test covers a name with an underscore.
+
 # [35.2.0](https://github.com/terrylica/cc-skills/compare/v35.1.1...v35.2.0) (2026-11-29)
 
 
