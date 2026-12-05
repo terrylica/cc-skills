@@ -1,4 +1,9 @@
 {
+  // The TypeScript gate: `moon run repo:typecheck` runs `tsc --noEmit -p tsconfig.json`.
+  // Every hook .ts file is checked BY DEFAULT, so a new file is covered with no edit here.
+  // The exclude list below holds the files that do not type-check yet. It may only SHRINK:
+  // scripts/typecheck-exclude-list.test.ts fails when a listed file now checks clean (delete
+  // its line) or no longer exists. Never add a file to hide a new error; fix the error.
   "compilerOptions": {
     "target": "ESNext",
     "module": "ESNext",
@@ -11,5 +16,18 @@
     "allowImportingTsExtensions": true
   },
   "include": ["plugins/*/hooks/**/*.ts"],
-  "exclude": ["node_modules", "**/node_modules"]
+  "exclude": [
+    "node_modules",
+    "**/node_modules",
+
+    // Sample code for the pushover-budget detector: it imports libraries that are deliberately
+    // not installed (axios, node-fetch, pushover-notifications, node-pushover), so the files
+    // cannot type-check by design. Two also have loose typing the detector must see verbatim.
+    "plugins/itp-hooks/hooks/tests/pushover-budget-fixtures/typescript/pushover_axios_post.ts",
+    "plugins/itp-hooks/hooks/tests/pushover-budget-fixtures/typescript/pushover_image_attachment_base64.ts",
+    "plugins/itp-hooks/hooks/tests/pushover-budget-fixtures/typescript/pushover_node_client_named_import.ts",
+    "plugins/itp-hooks/hooks/tests/pushover-budget-fixtures/typescript/pushover_node_pushover_lib.ts",
+    "plugins/itp-hooks/hooks/tests/pushover-budget-fixtures/typescript/pushover_title_only_message.ts",
+    "plugins/itp-hooks/hooks/tests/pushover-budget-fixtures/typescript/pushover_with_escape_hatch.ts"
+  ]
 }
