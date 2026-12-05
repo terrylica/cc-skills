@@ -1,0 +1,89 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/terrylica/cc-skills/main/plugins/sevs/schemas/assessment.schema.json",
+  "title": "SEVS Assessment",
+  "description": "An evaluation of one artifact against SEVS criteria (SPECIFICATION.md sections 4 to 6). Structured notation uses criteria; Extended notation adds assessments with confidence, rationale, evidence and provenance. Semantic checks the schema cannot express (codes registered or declared, values inside their scale, units present) are made by scripts/sevs.ts.",
+  "type": "object",
+  "required": ["sevs"],
+  "additionalProperties": false,
+  "properties": {
+    "sevs": {
+      "type": "object",
+      "required": ["version"],
+      "additionalProperties": false,
+      "anyOf": [{ "required": ["criteria"] }, { "required": ["assessments"] }],
+      "properties": {
+        "version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$" },
+        "scale": { "$ref": "#/$defs/scale" },
+        "perspective": { "enum": ["prospective", "retrospective", "current-state"] },
+        "subject": {
+          "type": "object",
+          "required": ["type", "ref"],
+          "additionalProperties": false,
+          "properties": { "type": { "type": "string", "minLength": 1 }, "ref": { "type": "string", "minLength": 1 } }
+        },
+        "context": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": { "profile": { "type": "string", "minLength": 1 }, "objective": { "type": "string", "minLength": 1 }, "perspective": { "enum": ["prospective", "retrospective", "current-state"] } }
+        },
+        "extensions": { "$ref": "#/$defs/extensions" },
+        "criteria": {
+          "type": "object",
+          "propertyNames": { "$ref": "#/$defs/code" },
+          "additionalProperties": { "$ref": "#/$defs/entry" }
+        },
+        "assessments": {
+          "type": "object",
+          "propertyNames": { "$ref": "#/$defs/code" },
+          "additionalProperties": { "$ref": "#/$defs/entryObject" }
+        },
+        "provenance": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "assessor": { "type": "string", "minLength": 1 },
+            "assessed_at": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}(T[0-9:.]+(Z|[+-][0-9]{2}:[0-9]{2}))?$" },
+            "review_required": { "type": "boolean" }
+          }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "scale": { "type": "string", "pattern": "^ordinal-[0-9]+$", "description": "ordinal-5 (default) or ordinal-8; other ordinal-N are rejected by the validator unless a profile declares them" },
+    "code": { "type": "string", "pattern": "^([A-Z]{3}|[a-z][a-z0-9-]*:[A-Z]{3})$" },
+    "extensions": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["code", "name", "question"],
+        "additionalProperties": false,
+        "properties": {
+          "code": { "type": "string", "pattern": "^[a-z][a-z0-9-]*:[A-Z]{3}$" },
+          "name": { "type": "string", "minLength": 1 },
+          "question": { "type": "string", "minLength": 1 },
+          "unit": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "entry": { "oneOf": [{ "type": "integer", "minimum": 1 }, { "$ref": "#/$defs/entryObject" }] },
+    "entryObject": {
+      "type": "object",
+      "additionalProperties": false,
+      "oneOf": [{ "required": ["value"] }, { "required": ["status"] }],
+      "properties": {
+        "value": { "type": ["integer", "number", "string", "boolean", "object"] },
+        "status": { "enum": ["unknown", "unavailable", "not-applicable"] },
+        "reason": { "type": "string", "minLength": 1 },
+        "scale": { "$ref": "#/$defs/scale" },
+        "type": { "enum": ["ordinal", "ratio", "percentage", "probability", "monetary-rate", "duration", "timestamp", "boolean", "categorical", "interval"] },
+        "unit": { "type": "string", "minLength": 1 },
+        "basis": { "enum": ["measured", "estimate", "assumption", "judgment"] },
+        "confidence": { "type": "integer", "minimum": 1, "maximum": 5 },
+        "rationale": { "type": "string", "minLength": 1 },
+        "evidence": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+      }
+    }
+  }
+}

@@ -1,0 +1,16 @@
+sevs_profile:
+  version: "0.1.0"
+  name: example-tally
+  scale: ordinal-8
+  objective: { maximize: long-term-system-reliability }
+  criteria:
+    IMP: { preference: maximize }
+    URG: { preference: maximize }
+    EFF: { preference: minimize }
+  decision_model: { method: pareto }
+  constraints: { respect_dependencies: true }
+  governance:
+    agent_may_select_criteria: true
+    agent_may_propose_extensions: true
+    agent_may_select_method: false
+    document_method_changes: true
