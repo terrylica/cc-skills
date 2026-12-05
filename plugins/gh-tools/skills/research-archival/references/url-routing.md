@@ -6,20 +6,16 @@ Route scrape requests to the correct backend based on URL pattern.
 
 | URL Pattern                 | Scraper   | Why                                      | Endpoint                                   |
 | --------------------------- | --------- | ---------------------------------------- | ------------------------------------------ |
-| `chatgpt.com/share/*`       | chatgpt-archive | The page carries every turn and every widget's source in its own stream; Firecrawl loses widget state; Jina truncates | `Skill(chatgpt-archive:chatgpt-conversation-extract)`, `share <url>` |
+| `chatgpt.com/share/*`       | chatgpt-archive | ChatGPT's own share JSON (`backend-api/share/<id>`, no login) holds every node and every widget's source; the page is a shell to non-browser clients; Firecrawl loses widget state; Jina truncates | `Skill(chatgpt-archive:chatgpt-conversation-extract)`, `share <url>` |
 | `gemini.google.com/share/*` | Firecrawl | JS-heavy SPA, needs a headless browser   | `POST https://api.firecrawl.dev/v2/scrape` |
 | `claude.ai/artifacts/*`     | Firecrawl | JS-rendered                              | `POST https://api.firecrawl.dev/v2/scrape` |
 | Simple static pages         | Either    | Jina is one GET and adequate             | `https://r.jina.ai/{URL}`                  |
 
-**Default to Firecrawl for anything JS-rendered.** On two `chatgpt.com/share/*` links measured
-2026-08-13, Jina returned 9,397 and 15,960 chars against Firecrawl's 57,616 and 136,590 — **17% and
-12% coverage** — and truncated mid-sentence, while Firecrawl reached the true page footer both
-times. The extra bulk was real content (76 vs 12 headings, 128 vs 22 table rows), not boilerplate.
+**Default to Firecrawl for anything else JS-rendered; never Jina for a chat share.** On two `chatgpt.com/share/*` links measured 2026-08-13, Jina returned 9,397 and 15,960 chars against Firecrawl's 57,616 and 136,590 — **17% and 12% coverage** — and truncated mid-sentence, while Firecrawl reached the true page footer both times. The extra bulk was real content (76 vs 12 headings, 128 vs 22 table rows), not boilerplate.
 
 ## Firecrawl (public API)
 
-**Base**: `https://api.firecrawl.dev` — public internet, **no API key required**, no tunnel, no
-tailnet, no host to be down. There is no health endpoint; do not probe for one.
+**Base**: `https://api.firecrawl.dev` — public internet, **no API key required**, no tunnel, no tailnet, no host to be down. There is no health endpoint; do not probe for one.
 
 ```bash
 curl -sS --max-time 180 -X POST https://api.firecrawl.dev/v2/scrape \
@@ -31,17 +27,12 @@ curl -sS --max-time 180 -X POST https://api.firecrawl.dev/v2/scrape \
 
 **Parameters that matter**:
 
-- `waitFor` — milliseconds to let the SPA render. Without it a share link returns the app shell.
-  Raise to 15000 if output looks like chrome rather than content.
+- `waitFor` — milliseconds to let the SPA render. Without it a share link returns the app shell. Raise to 15000 if output looks like chrome rather than content.
 - `timeout` — server-side cap, in milliseconds.
 
-**Use v2, not v1.** Both answer unauthenticated, but the `search` response shape differs
-(`v1: data: [...]` vs `v2: data: {web: [...]}`) and v1 is being sunset — a malformed v1 body is
-answered with _"please review the v2 API documentation"_.
+**Use v2, not v1.** Both answer unauthenticated, but the `search` response shape differs (`v1: data: [...]` vs `v2: data: {web: [...]}`) and v1 is being sunset — a malformed v1 body is answered with _"please review the v2 API documentation"_.
 
-> **Do not reintroduce a self-hosted Firecrawl.** The gpu-host-2 deployment (ports 3002/3003) was
-> retired 2026-08-13, reclaiming ~18 GB. At this repo's volume the public API is sufficient, and it
-> removes the health-check, container-restart and WORKER-STALLED triage the self-hosted stack needed.
+> **Do not reintroduce a self-hosted Firecrawl.** The self-hosted deployment was retired 2026-08-13, reclaiming ~18 GB. At this repo's volume the public API is sufficient, and it removes the health-check, container-restart and WORKER-STALLED triage the self-hosted stack needed.
 
 ## Jina Reader (fallback)
 
@@ -51,8 +42,7 @@ answered with _"please review the v2 API documentation"_.
 curl -s -H "x-timeout: 30" "https://r.jina.ai/${URL}"
 ```
 
-The `x-timeout` header is **required** — without it, a JS-rendered page returns ~321 bytes of login
-chrome that reads like a successful scrape. Always check the byte count before trusting the output.
+The `x-timeout` header is **required** — without it, a JS-rendered page returns ~321 bytes of login chrome that reads like a successful scrape. Always check the byte count before trusting the output.
 
 ## Fallback Chain
 

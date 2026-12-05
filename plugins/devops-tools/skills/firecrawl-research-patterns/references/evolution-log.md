@@ -4,6 +4,12 @@
 
 ---
 
+## 2026-12-05: ChatGPT shares never come to Firecrawl
+
+**Trigger**: chatgpt-archive moved to ChatGPT's own share JSON (`backend-api/share/<id>`, no login) with a chrome-headless-shell render as its witness, by the owner's decision; the share page now returns a 2,938-byte shell to non-browser clients.
+
+**Change**: the intent-routing section covers Gemini and Claude shares only; ChatGPT shares go to `Skill(chatgpt-archive:chatgpt-conversation-extract)` with no Firecrawl fallback, and the Jina paragraph now says never Jina for any chat share.
+
 ## 2026-12-03: ChatGPT shares route to `chatgpt-archive`, not Firecrawl
 
 **Trigger**: The operator measured one share (`https://chatgpt.com/share/6b11b757-232c-83e8-8f03-b18885979ce2`) three ways and found Firecrawl's markdown lossy where it matters for postmortem analysis.

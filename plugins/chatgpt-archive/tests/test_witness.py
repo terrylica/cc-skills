@@ -4,8 +4,9 @@
 # ///
 """Tests for the outside-witness cross-check and the citation titles and publishers in conversation.md.
 
-The two owner shares are graded against Firecrawl renders fetched 2026-12-03 (tests/fixtures/witness-*.md.gz);
-each artifact rule has a synthetic accept case and a reject case. Offline.
+The two owner shares are graded against chrome-headless-shell renders taken 2026-12-05 with ``witness-render``
+(tests/fixtures/witness-*.txt.xz: the text of every transcript turn); each artifact rule has an accept case and a
+reject case, the accept cases of the 2026-12-05 rules taken verbatim from the 276-node share of 2026-12-05. Offline.
 
 Run: uv run tests/test_witness.py   (or: uv run --with pytest pytest tests)
 """
@@ -13,8 +14,8 @@ Run: uv run tests/test_witness.py   (or: uv run --with pytest pytest tests)
 from __future__ import annotations
 
 import copy
-import gzip
 import json
+import lzma
 import re
 import subprocess
 import sys
@@ -30,24 +31,24 @@ sys.path.insert(0, str(SCRIPTS))
 from chatgpt_archive.completeness import check_archive  # noqa: E402
 from chatgpt_archive.normalise import normalise  # noqa: E402
 from chatgpt_archive.render_md import render_markdown  # noqa: E402
-from chatgpt_archive.turbo_stream import decode_page, find_conversation  # noqa: E402
+from chatgpt_archive.share import parse_share_json  # noqa: E402
 from chatgpt_archive.witness import RULES, check_witness, fold  # noqa: E402
 
 SHARES = {"6b11b757": "6b11b757-232c-83e8-8f03-b18885979ce2", "6b11c074": "6b11c074-0ed4-83e8-bdc9-6ccc6a319b03"}
-# per-rule counts measured 2026-12-03 against the two fixtures; the reasoning is in SKILL.md
+# per-rule counts measured 2026-12-05 against the two headless-shell witnesses; the reasoning is in SKILL.md
 EXPECTED = {
-    "6b11b757": {"lines": 512, "exact": 443, "rules": dict(svg_data_uri=7, katex_triple=7, katex_inline_triple=6, list_number=6,
-                                                            widget_caption=12, widget_computed_value=0, widget_control_labels=1, ui_chrome=30)},
-    "6b11c074": {"lines": 316, "exact": 273, "rules": dict(svg_data_uri=2, katex_triple=4, katex_inline_triple=3, list_number=2,
-                                                            widget_caption=0, widget_computed_value=4, widget_control_labels=0, ui_chrome=28)},
+    "6b11b757": {"lines": 601, "exact": 583, "rules": {**dict.fromkeys(RULES, 0), "widget_caption": 12, "katex_rendered": 5, "link_nbsp": 1}},
+    "6b11c074": {"lines": 365, "exact": 357, "rules": {**dict.fromkeys(RULES, 0), "widget_computed_value": 4, "katex_rendered": 4}},
 }
 
 
+def _xz(name: str) -> str:
+    return lzma.decompress((HERE / "fixtures" / name).read_bytes()).decode("utf-8")
+
+
 def _load(short: str) -> tuple[dict, str, str]:
-    html = gzip.decompress((HERE / "fixtures" / f"share-{short}.html.gz").read_bytes()).decode("utf-8")
-    witness = gzip.decompress((HERE / "fixtures" / f"witness-{short}.md.gz").read_bytes()).decode("utf-8")
-    archive = normalise(find_conversation(decode_page(html)), {"mode": "share", "url": f"https://chatgpt.com/share/{SHARES[short]}"})
-    return archive, render_markdown(archive), witness
+    archive = normalise(parse_share_json(_xz(f"share-{short}.json.xz")), {"mode": "share", "url": f"https://chatgpt.com/share/{SHARES[short]}"})
+    return archive, render_markdown(archive), _xz(f"witness-{short}.txt.xz")
 
 
 @pytest.fixture(scope="module", params=sorted(SHARES))
@@ -55,7 +56,7 @@ def share(request):
     return (request.param, *_load(request.param))
 
 
-def test_both_owner_shares_agree_with_their_firecrawl_witness(share):
+def test_both_owner_shares_agree_with_their_headless_shell_witness(share):
     short, _archive, md, witness = share
     rep = check_witness(md, witness)
     assert rep.residuals == []
@@ -199,6 +200,98 @@ def test_rule_ui_chrome_is_an_explicit_anchored_list():
     assert not check_witness("nothing\n", "Retry the experiment with a bigger sample").ok
 
 
+# The 2026-12-05 rules. Each accept case is a line chrome-headless-shell rendered from the 276-node share of 2026-12-05, with the
+# archive text it came from; each reject case is the nearest line the archive does not support.
+
+
+def test_rule_katex_rendered_reads_display_math_row_by_row():
+    md = "Intro\n\n\\[\nH_{\\text{event}}=\\operatorname{SHA256}(\\operatorname{JCS}(\\text{event}))\n\\]\n\n" \
+         "\\[\n\\begin{aligned}\n&p(V,S,R\\mid X)\\\\\n&=p(V\\mid X)\\,\np(S\\mid V,X)\n\\end{aligned}\n\\]\n" \
+         "\\boxed{\\text{Entities}+\\text{Operations}+\\text{Flows}+\\text{Evidence}}\n- \\(\\mu\\) = expected directional return\n" \
+         "{\\sum_{i=1}^{h}|P_{t+i}-P_{t+i-1}|}\n"
+    lines = ["=SHA256(JCS(event))", "Entities+Operations+Flows+Evidence", "p(V,S,R∣X)", "=p(V∣X)p(S∣V,X)", "μ = expected directional return", "t+i−1"]
+    rep = check_witness(md, "\n".join(lines))
+    assert rep.ok and rep.rules["katex_rendered"] == len(lines), rep.render()
+    assert not check_witness(md, "=SHA512(JCS(event))").ok, "not what the archive's LaTeX renders to"
+    assert not check_witness(md, "Entities+Operations+Flows+Profit").ok
+    assert not check_witness(md, "t+i+1").ok, "a short fragment with no math-only glyph is too weak"
+    assert not check_witness("plain prose, no LaTeX\n", "Entities+Operations+Flows+Evidence").ok
+
+
+def test_rule_dil_link_title_shows_a_link_element_as_its_title():
+    md = ('One existing technology deserves particular attention: **<Link url="https://www.ocel-standard.org/" '
+          'title="Object-Centric Event Log 2.0 (OCEL 2.0)"/>**.\n'
+          "GitHub's <Link url=\"https://github.com/github/spec-kit\" title=\"Spec Kit\"/> is also relevant for generating implementations.\n")
+    good = ["One existing technology deserves particular attention: Object-Centric Event Log 2.0 (OCEL 2.0)\u00a0.",
+            "GitHub's Spec Kit\u00a0 is also relevant for generating implementations."]
+    rep = check_witness(md, "\n".join(good))
+    assert rep.ok and rep.rules["dil_link_title"] == 2, rep.render()
+    assert not check_witness(md, "GitHub's Spec Kit\u00a0 is also irrelevant for generating implementations.").ok
+    assert not check_witness(md.replace('title="Spec Kit"', 'title="Speckle"'), good[1]).ok, "the title must be the link's own"
+
+
+def test_rule_link_nbsp_needs_a_link_ending_before_the_padding():
+    md = "- **Provost, Jensen and Oates (1999)** — [Efficient Progressive Sampling](https://x.example/eps). Examines growth.\n"
+    rep = check_witness(md, "Provost, Jensen and Oates (1999) — Efficient Progressive Sampling\u00a0. Examines growth.")
+    assert rep.ok and rep.rules["link_nbsp"] == 1, rep.render()
+    assert not check_witness(md, "Provost, Jensen and Oates (1999) — Efficient Progressive\u00a0. Examines growth.").ok, "no link ends there"
+    assert not check_witness(md, "Provost, Jensen and Oates (1999) — Efficient Progressive Sampling\u00a0. Examines decay.").ok
+
+
+def test_rule_word_joiner_after_a_file_link():
+    md = "| [Native identifier mapping](sandbox:/mnt/data/proj-1.0/reference/native-identifiers.md) | Cross-ecosystem mapping |\n"
+    rep = check_witness(md, "Native identifier mapping\u2060")
+    assert rep.ok and rep.rules["word_joiner"] == 1
+    assert not check_witness(md, "Foreign identifier mapping\u2060").ok
+
+
+def test_rule_widget_table_row_is_one_row_of_one_widget():
+    md = ("```dil\n<card>\n  <table>\n    <table-row>\n      <table-cell>GUI</table-cell>\n      <table-cell>Reserve material action</table-cell>\n"
+          "    </table-row>\n    <table-row>\n      <table-cell>Vercel AI SDK</table-cell>\n      <table-cell>Typed agent tool</table-cell>\n"
+          "    </table-row>\n  </table>\n</card>\n```\n")
+    rep = check_witness(md, "GUI\tReserve material action\nVercel AI SDK\tTyped agent tool")
+    assert rep.ok and rep.rules["widget_table_row"] == 2, rep.render()
+    assert not check_witness(md, "GUI\tTyped agent tool").ok, "cells of two different rows"
+    assert not check_witness(md, "CLI\tReserve material action").ok
+
+
+QUESTIONS = ('```dil\n{@body const qs=[{id:"scope",title:"Q1 — Where?",options:[["shared","A shared repository"],'
+             '["hybrid","Shared standard plus project-specific implementation profiles"]],rec:"hybrid"},'
+             '{id:"fifo",title:"Q3 — FIFO?",options:[["all","All API and MCP requests"],["commands","Authoritative state-changing commands only"]],rec:"commands"}]}\n'
+             '{@body const [a,setA]=DIL.useState({})}\n<card>\n  <caption>{Object.keys(a).length} of {qs.length} questions answered</caption>\n'
+             '  {#each qs as q}\n  <radio-group>\n  {#each q.options as o}\n  <radio value={o[0]}>\n'
+             '            {o[1]}{o[0]===q.rec?" (recommended)":""}\n  </radio>\n  {/each}\n  </radio-group>\n  {/each}\n</card>\n```\n')
+
+
+def test_rule_widget_option_label_marks_only_the_questions_own_recommendation():
+    good = "Shared standard plus project-specific implementation profiles (recommended)\nAuthoritative state-changing commands only (recommended)"
+    rep = check_witness(QUESTIONS, good)
+    assert rep.ok and rep.rules["widget_option_label"] == 2, rep.render()
+    assert not check_witness(QUESTIONS, "A shared repository (recommended)").ok, "not that question's rec"
+    assert not check_witness(QUESTIONS, "All API and MCP requests (recommended)").ok
+    assert not check_witness(QUESTIONS.replace('" (recommended)"', '""'), good.splitlines()[0]).ok, "the widget never prints the suffix"
+
+
+def test_rule_widget_count_caption_checks_the_array_length():
+    rep = check_witness(QUESTIONS, "2 of 2 questions answered\n1 of 2 questions answered")
+    assert rep.ok and rep.rules["widget_count_caption"] == 2, rep.render()
+    assert not check_witness(QUESTIONS, "6 of 6 questions answered").ok, "qs holds two questions, not six"
+    assert not check_witness(QUESTIONS, "3 of 2 questions answered").ok, "more answers than questions"
+    assert not check_witness(QUESTIONS, "two of 2 questions answered").ok
+
+
+PRICE = ("```dil\n{@body const [price,setPrice]=DIL.useState(12)}\n<card>\n  <caption>100 kg × ${price.toFixed(2)}/kg</caption>\n"
+         "  <row>\n    <label>Current supplier price</label>\n    **${price.toFixed(2)}/kg**\n  </row>\n</card>\n```\n")
+
+
+def test_rule_widget_text_value_reads_bare_text_lines_and_folded_literals():
+    rep = check_witness(PRICE, "100 kg × $12.00/kg\n$12.00/kg")
+    assert rep.ok and rep.rules["widget_text_value"] == 2, rep.render()
+    assert not check_witness(PRICE, "100 kg × $12.0/kg").ok, "toFixed(2) prints two decimals"
+    assert not check_witness(PRICE, "100 lb × $12.00/kg").ok
+    assert not check_witness(PRICE.replace("const [price,setPrice]", "const [cost,setCost]"), "$12.00/kg").ok, "price is not declared"
+
+
 def test_normalisation_is_not_a_blanket_ignore():
     md = "- **Politis, Romano and Wolf (1999)** — *Subsampling*. Foundational method [cite: https://x.example/a].\n"
     assert check_witness(md, "   - Politis, Romano and Wolf (1999) — Subsampling. Foundational method.").ok
@@ -233,12 +326,12 @@ def test_completeness_fails_when_a_publisher_is_missing_from_the_markdown():
 
 def test_cli_witness_subcommand_and_flag(tmp_path: Path):
     run = lambda *a: subprocess.run([sys.executable, str(SCRIPTS / "chatgpt_extract.py"), *a], capture_output=True, text=True, timeout=120)  # noqa: E731
-    page = tmp_path / "page.html"
-    page.write_bytes(gzip.decompress((HERE / "fixtures" / "share-6b11c074.html.gz").read_bytes()))
-    wit = tmp_path / "witness.md"
-    wit.write_bytes(gzip.decompress((HERE / "fixtures" / "witness-6b11c074.md.gz").read_bytes()))
+    page = tmp_path / "share.json"
+    page.write_text(_xz("share-6b11c074.json.xz"), encoding="utf-8")
+    wit = tmp_path / "witness.txt"
+    wit.write_text(_xz("witness-6b11c074.txt.xz"), encoding="utf-8")
     out = tmp_path / "out"
-    r = run("share", "--html", str(page), "--out", str(out), "--witness", str(wit))
+    r = run("share", "--json", str(page), "--out", str(out), "--witness", str(wit))
     assert r.returncode == 0 and "WITNESS: AGREES" in r.stdout, r.stdout + r.stderr
     rec = json.loads((out / "check.json").read_text())
     assert rec["witness"]["explained_by_rule"]["widget_computed_value"] == 4 and rec["witness"]["unexplained"] == []

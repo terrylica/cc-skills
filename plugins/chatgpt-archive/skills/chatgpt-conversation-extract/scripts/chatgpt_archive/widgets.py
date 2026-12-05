@@ -10,7 +10,10 @@ A widget is, in the text of a message part, either
 
 Directives that directly precede an element (only blank lines between) are grouped with it, because
 they are that widget's state. Every span is verbatim: ``text[start:end] == source``.
-Fenced code blocks (``` or ~~~) are skipped: DSL shown as an example is not a rendered widget.
+Code is skipped: DSL shown as an example is not a rendered widget. Code is a fenced block (``` or ~~~) or a
+``<CodeBlock ...>`` element, which ChatGPT renders as a code block up to ``</CodeBlock>``, or to the end of the
+message when the model never closes it (measured 2026-12-05: a ``<CodeBlock language="markdown" editable>`` closed
+by a stray Markdown fence showed as code, fence and all, to the end of the answer).
 """
 
 from __future__ import annotations
@@ -23,6 +26,8 @@ OPEN_RE = re.compile(r"<([A-Za-z][\w:.-]*)(?=[\s/>])")
 ROOT_TAGS = {"card", "box", "grid", "row"}
 DIRECTIVE_RE = re.compile(r"^\{@(\w+)", re.M)
 FENCE_RE = re.compile(r"^(?P<f>`{3,}|~{3,})[^\n]*\n.*?^(?P=f)[ \t]*$", re.M | re.S)
+CODEBLOCK_RE = re.compile(r"""<CodeBlock\b(?:[^>"']|"[^"]*"|'[^']*')*>""")
+CODEBLOCK_CLOSE = "</CodeBlock>"
 TITLE_RE = re.compile(r"<title\b[^>]*>(.*?)</title>", re.S)
 LABEL_RES = (
     ("caption", re.compile(r"<caption\b[^>]*>(.*?)</caption>", re.S)),
@@ -164,8 +169,30 @@ def element_end(s: str, start: int) -> int:
     raise WidgetParseError(f"element at {start} is never closed (open: {stack})")
 
 
-def _fenced_spans(text: str) -> list[tuple[int, int]]:
-    return [(m.start(), m.end()) for m in FENCE_RE.finditer(text)]
+def code_spans(text: str) -> list[tuple[int, int]]:
+    """Spans of code: fenced blocks, and ``<CodeBlock>`` elements up to their close tag or the end of the text."""
+    spans = [(m.start(), m.end()) for m in FENCE_RE.finditer(text)]
+    pos = 0
+    while (m := CODEBLOCK_RE.search(text, pos)) is not None:
+        if any(a <= m.start() < b for a, b in spans):
+            pos = m.end()
+            continue
+        close = text.find(CODEBLOCK_CLOSE, m.end())
+        end = len(text) if close < 0 else close + len(CODEBLOCK_CLOSE)
+        spans.append((m.start(), end))
+        pos = end
+    return sorted(spans)
+
+
+def strip_code(text: str) -> str:
+    """The text without its code spans (see ``code_spans``)."""
+    out, pos = [], 0
+    for a, b in code_spans(text):
+        if a >= pos:
+            out.append(text[pos:a])
+            pos = b
+    out.append(text[pos:])
+    return "".join(out)
 
 
 def _in(spans: list[tuple[int, int]], pos: int) -> bool:
@@ -174,7 +201,7 @@ def _in(spans: list[tuple[int, int]], pos: int) -> bool:
 
 def find_pieces(text: str) -> list[Piece]:
     """Top-level widget pieces in text order (anything nested inside one belongs to it)."""
-    fences = _fenced_spans(text)
+    fences = code_spans(text)
     cands: list[tuple[int, str, str]] = []  # (start, kind, name)
     for m in DIRECTIVE_RE.finditer(text):
         cands.append((m.start(), "directive", m.group(1)))

@@ -115,7 +115,7 @@
     },
     {
       "name": "chatgpt-archive",
-      "description": "Lossless, machine-readable extraction of a ChatGPT conversation for postmortem analysis: per-turn JSON plus Markdown with widget source and state, citations with URLs, assets, models, timestamps and branches. Mode A decodes a public share page's React Router stream with curl (no login); Mode B runs in the owner's own signed-in tab; the official export is accepted too. A completeness check fails loudly.",
+      "description": "Lossless, machine-readable extraction of a ChatGPT conversation for postmortem analysis: per-turn JSON plus Markdown with widget source and state, citations with URLs, assets, models, timestamps and branches. Mode A fetches ChatGPT's own share JSON with curl (no login); Mode B runs in the owner's own signed-in tab; the official export is accepted too. A completeness check fails loudly, and a chrome-headless-shell render of the share (driven by agent-browser) is the outside witness, with every image it shows saved with its SHA-256.",
       "version": "35.5.0",
       "source": "./plugins/chatgpt-archive",
       "category": "productivity",
@@ -128,7 +128,8 @@
         "share",
         "conversation",
         "export",
-        "turbo-stream",
+        "share-json",
+        "headless-shell",
         "widgets",
         "citations",
         "postmortem",
