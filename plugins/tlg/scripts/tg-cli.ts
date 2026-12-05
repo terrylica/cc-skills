@@ -35,7 +35,7 @@ import { Logger, LogLevel } from "./vendor/telegram.js";
 import { StringSession } from "./vendor/telegram.js";
 import { OP_SA_TOKEN_UNCONFIGURED_HINT, resolveOpSaToken } from "./op-sa-token.ts";
 import { PROFILES_RELATIVE_PATH, unknownProfileMessage } from "./profile-hint.ts";
-import { applyFooter, FooterError, resolveBot } from "./session-footer.ts";
+import { applyFooter, FooterError, loadBotRegistry, resolveBot } from "./session-footer.ts";
 import {
   badLinks,
   bareLinks,
@@ -340,8 +340,11 @@ function annotatePart(chunk: string, index: number, total: number, parseMode: st
 function withFooter(message: string, flags: Flags, mode: string | undefined): string {
   try {
     // The footer is ONE italic line (`<i>` in --html, `__…__` in the default markdown mode). A bot session (ORCA_BOT_NAME /
-    // ORCA_BOT_ID or --bot-name / --bot-id) has its name and id in that line.
-    const bot = resolveBot(process.env, { botName: flags.get("--bot-name"), botId: flags.get("--bot-id") });
+    // ORCA_BOT_ID or --bot-name / --bot-id) has its name in that line, taken from its id when a bot registry is given
+    // (--bot-registry or TLG_BOT_REGISTRY), as the relay takes it.
+    const registryPath = flags.get("--bot-registry") ?? process.env.TLG_BOT_REGISTRY;
+    const registry = registryPath ? loadBotRegistry(registryPath) : null;
+    const bot = resolveBot(process.env, { botName: flags.get("--bot-name"), botId: flags.get("--bot-id") }, registry);
     return applyFooter(message, {
       noFooter: flags.has("--no-footer"),
       context: flags.get("--context"),
@@ -1467,7 +1470,8 @@ Usage: bun tg-cli.ts [-p <profile>] <command> [args]
 Profiles: ${Object.keys(PROFILES).join(", ")} (default: ${DEFAULT_PROFILE})
 
 Messaging:   send <to> <text> [--html] [--reply-to ID] | draft <to> <text> [--html]
-             [--bot-name N --bot-id ID]  an Orca bot's send (or ORCA_BOT_NAME / ORCA_BOT_ID): name and id are in the one italic footer line
+             [--bot-name N --bot-id ID]  an Orca bot's send (or ORCA_BOT_NAME / ORCA_BOT_ID): footer <name> · cc:<8 hex>
+             [--bot-registry FILE]  (or TLG_BOT_REGISTRY) a TOML bot list ([[bot]] id, name): the name comes from the bot id
              send-file <to> <path> [-c CAP] [--html] [--voice|--video-note|--document]
              forward <from> <ids> <to> | edit <chat> <id> <text> [--html]
              relink <chat> <ids>   (make every link in sent messages cover exactly its URL)
