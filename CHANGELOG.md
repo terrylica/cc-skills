@@ -1,3 +1,23 @@
+# [35.6.0](https://github.com/terrylica/cc-skills/compare/v35.5.0...v35.6.0) (2026-12-05)
+
+
+### Features
+
+* **chatgpt-archive:** share JSON source, headless-shell witness ([f35397a](https://github.com/terrylica/cc-skills/commit/f35397a2940b53c05492d0d44211f138f663ba71))
+
+ChatGPT's share page now returns a 2,938-byte shell to any non-browser client, so `share <url>` failed with "no streamController.enqueue(...) call found in the page". The owner chose (2026-12-05) ChatGPT's own share JSON, https://chatgpt.com/backend-api/share/&lt;id>, fetched with plain curl and no login, as the primary source, and the page rendered by Google's chrome-headless-shell under Vercel's agent-browser as the outside witness.
+
+- share: fetches the share JSON, stores it as share.json and re-reads it in the check; `share --json FILE` reads a saved one. The turbo-stream page decoder, its tests, the client-bootstrap scrub and `scrub-html` are removed.
+- witness-render: renders the share, visits every transcript turn (the page virtualises user turns as empty data-transcript-spacer placeholders), saves the transcript text as witness.txt and every image, inline SVG and canvas under assets/ with a SHA-256 manifest; checks the archive when the directory holds one. --no-sandbox is refused in code for anything but a chatgpt.com/share URL and is on by default only where AppArmor blocks Chrome's sandbox.
+- widgets: a &lt;CodeBlock> is code to &lt;/CodeBlock> or the end of the message (as ChatGPT renders it), fixing the two parse errors on that share.
+- witness: eight new named rules (katex_rendered, dil_link_title, link_nbsp, word_joiner, widget_table_row, widget_option_label, widget_count_caption, widget_text_value), each with accept and reject tests; no existing rule widened.
+- fixtures: the two owner shares as share JSON (xz) with headless-shell witnesses; per-rule counts re-pinned.
+- routing: firecrawl-research-patterns, research-archival and agent-reach send ChatGPT shares to chatgpt-archive and never to Firecrawl, Jina or agent-reach's web channel.
+
+The 276-node test share (2026-12-05): before, INCOMPLETE (2 widget parse errors, 41 unexplained witness lines); after, COMPLETE 28/28 and the witness AGREES, 3,987 lines, 0 unexplained.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
 # [35.5.0](https://github.com/terrylica/cc-skills/compare/v35.4.2...v35.5.0) (2026-12-05)
 
 
