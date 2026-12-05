@@ -1,17 +1,17 @@
 ---
 name: chatgpt-conversation-extract
-description: Turn a ChatGPT conversation into lossless, machine-readable JSON plus Markdown for postmortem analysis - every turn, widget source and state, citation URL, asset pointer, model slug, timestamp and branch - from a public share link with no login (decoded from the page's own React Router stream, not scraped) or from the owner's own account in their signed-in browser, and fail loudly if anything is missing. Use instead of Firecrawl for chatgpt.com/share links when widgets, state or exact turns matter. TRIGGERS - chatgpt share, chatgpt.com/share, extract chatgpt conversation, chatgpt postmortem, chatgpt widgets, conversations.json, chatgpt export, lossless chatgpt archive.
+description: Turn a ChatGPT conversation into lossless, machine-readable JSON plus Markdown for postmortem analysis - every turn, widget source and state, citation URL, asset pointer, model slug, timestamp and branch - from a public share link with no login (ChatGPT's own share JSON, fetched with curl, not scraped) or from the owner's own account in their signed-in browser, and fail loudly if anything is missing; graded against the page as Google's chrome-headless-shell renders it, images and widget SVGs saved with SHA-256. Every chatgpt.com/share link goes here, never Firecrawl or Jina. TRIGGERS - chatgpt share, chatgpt.com/share, backend-api/share, extract chatgpt conversation, witness render, headless shell, chatgpt postmortem, chatgpt widgets, conversations.json, chatgpt export, lossless chatgpt archive.
 ---
 
 # ChatGPT conversation extract
 
-> **Self-Evolving skill** — ChatGPT's page and backend formats are undocumented and change without notice. If a decode, a widget count or the completeness check starts failing, fix `scripts/chatgpt_archive/` and `references/FORMAT.md` together; see the Post-Execution Reflection at the bottom.
+> **Self-Evolving skill** — ChatGPT's share JSON, page and backend formats are undocumented and change without notice. If a fetch, a widget count, the completeness check or the witness starts failing, fix `scripts/chatgpt_archive/` and `references/FORMAT.md` together; see the Post-Execution Reflection at the bottom.
 
 One normaliser, three sources, one output schema (`chatgpt-archive/1`).
 
 | Source | When | Needs |
 | --- | --- | --- |
-| Mode A: public share | A `https://chatgpt.com/share/<id>` link | curl; no login |
+| Mode A: public share | A `https://chatgpt.com/share/<id>` link | curl; no login (the witness: agent-browser and chrome-headless-shell) |
 | Mode B: owner's account | The owner's own chats, hidden branches and tool messages included | The owner's signed-in Chrome, on the owner's Mac |
 | Official export | Bulk, sanctioned | Settings, Data controls, Export data |
 
@@ -21,16 +21,17 @@ Run the CLI as `uv run --script "$(cc-plugin-root chatgpt-archive)/skills/chatgp
 
 ```bash
 chatgpt_extract.py share https://chatgpt.com/share/<id> --out ./cgpt-<id8>
+chatgpt_extract.py witness-render https://chatgpt.com/share/<id> --out ./cgpt-<id8>
 ```
 
-It fetches with `curl -sL` and a browser User-Agent, decodes the turbo-stream payload (`window.__reactRouterContext` plus the `streamController.enqueue("...")` chunks) with a real decoder, finds the conversation object, walks the `mapping` tree, and writes:
+`share` fetches `https://chatgpt.com/backend-api/share/<id>` with plain `curl` and no login. That endpoint returns ChatGPT's own share JSON: the conversation object with `mapping`, `current_node`, `title`, `linear_conversation`, `safe_urls`, `blocked_urls`, `moderation_results` and more. The share page itself returns only a 2,938-byte shell to a non-browser client (measured 2026-12-05). `share` walks the `mapping` tree and writes:
 
 - `conversation.json`: lossless. Every message keeps its original object verbatim in `raw`; the derived fields are views. `reconstruct_raw` rebuilds the source exactly and the file records its digest.
 - `conversation.md`: readable, with widget source in fenced `dil` blocks, each citation as `title (publisher): <url>`, times in Pacific time.
-- `raw.html`: the page as fetched, except the `client-bootstrap` script, which describes the requesting client (IP address, geolocation, anonymous ids) and is replaced by a stub whose original digest is recorded in `source`. `--keep-bootstrap` keeps it.
+- `share.json`: the share JSON exactly as fetched; `check` re-reads it. It describes the conversation, not the client that fetched it.
 - `check.json`: the completeness report, and the witness counts when a witness was given.
 
-Decode a page you already saved with `share --html FILE`. The command exits 1 when the check fails, after writing the files.
+Read a share JSON you already saved with `share --json FILE` (add the URL or id to record it). The command exits 1 when the check fails, after writing the files.
 
 ## Mode B: the owner's own conversations
 
@@ -57,19 +58,26 @@ Settings, Data controls, Export data. OpenAI emails a ZIP that holds the convers
 
 ## The completeness check
 
-`chatgpt_extract.py check DIR` (also run after every extraction). It recomputes the expectations from the source (re-decoding `raw.html` when present) and fails loudly, one `FAIL` line per gap: the archive rebuilds the source exactly, node, message, user, assistant, tool and system counts, the current path, turn count and prompts, every node on the path or in a branch, widget markers (`{@`, `<card`, `<box`, `<grid`) in the text equal those in the extracted widget sources, widget spans verbatim and parse-error free, compiled widget code present, every citation URL present, every citation title and publisher present in the Markdown (read from the source, not from the archive), the last message's text and its tail in the page stream and the Markdown, the final answer of every turn in the Markdown. The Markdown keeps every message's text verbatim: inline `<Cite/>` markers are taken out of the prose and listed after it under **Inline citations** (the words before the marker, then its URLs), so the tail check compares unbroken text. A message with widgets also carries its text without fences in a collapsed block, because a widget's closing fence cannot sit inside unbroken text. Unresolved inline `<Cite/>` references are reported but do not fail, because the source holds no URL for them.
+`chatgpt_extract.py check DIR` (also run after every extraction). It recomputes the expectations from the source (re-reading `share.json` when present) and fails loudly, one `FAIL` line per gap: the archive rebuilds the source exactly, node, message, user, assistant, tool and system counts, the current path, turn count and prompts, every node on the path or in a branch, widget markers (`{@`, `<card`, `<box`, `<grid`) in the text equal those in the extracted widget sources, widget spans verbatim and parse-error free (a `<CodeBlock>` is code, not a widget: it runs to `</CodeBlock>`, or to the end of the message when the model never closes it, as ChatGPT renders it), compiled widget code present, every citation URL present, every citation title and publisher present in the Markdown (read from the source, not from the archive), the last message's text and its tail in the saved share JSON and the Markdown, the final answer of every turn in the Markdown. The Markdown keeps every message's text verbatim: inline `<Cite/>` markers are taken out of the prose and listed after it under **Inline citations** (the words before the marker, then its URLs), so the tail check compares unbroken text. A message with widgets also carries its text without fences in a collapsed block, because a widget's closing fence cannot sit inside unbroken text. Unresolved inline `<Cite/>` references are reported but do not fail, because the source holds no URL for them.
 
 ## The outside witness
 
-The check above grades the archive against its own source. A witness grades it against someone else's render of the same share: every substantive line of it (three or more letters or digits) must appear in `conversation.md` after normalisation.
+The check above grades the archive against its own source. A witness grades it against the page as a browser renders it: every substantive line of it (three or more letters or digits) must appear in `conversation.md` after normalisation.
 
 ```bash
-curl -sS -X POST https://api.firecrawl.dev/v2/scrape -H 'Content-Type: application/json' \
-  -d '{"url":"https://chatgpt.com/share/<id>","formats":["markdown"],"waitFor":10000}' | jq -r .data.markdown > witness.md
-chatgpt_extract.py share <url> --out DIR --witness witness.md     # or: witness DIR witness.md, or: check DIR --witness witness.md
+chatgpt_extract.py witness-render <url> --out DIR      # DIR holding an archive: renders, then checks it
+chatgpt_extract.py check DIR --witness DIR/witness.txt  # or: witness DIR DIR/witness.txt
 ```
 
-Firecrawl is the witness that works on gpu-host: headless Chrome will not start there (the AppArmor user-namespace sandbox) and Lightpanda gets only the login shell. Anything else that renders the page works too, such as the text of a rendered DOM. The witness is read as text; it is never trusted over the archive. A line counts as found when its folded form is a substring of the folded Markdown, so a very short line is weak evidence and a long line is strong evidence; the check is a net for lost paragraphs, not a proof of order.
+`witness-render` uses Google's chrome-headless-shell driven by Vercel's agent-browser, the fleet's tier 2 headless browser (lowest memory of the engines that render this page; Lightpanda gets only ChatGPT's login shell, so it is no fallback here). It never touches the desktop Chrome: it starts its own browser for the one share, with no profile, login or inherited agent-browser setting, and closes it in every case. The share page virtualises its transcript: each turn is an `<li data-message-role>` in `ol[data-conversation-transcript]`, and a user turn far from the viewport is an empty `data-transcript-spacer` placeholder that fills when scrolled into view and empties again when far away. So the command visits every turn in order, waits until it is filled, walks it through the viewport, and takes its text and images while it is filled; a turn that stays a placeholder is an error. It writes:
+
+- `witness.txt`: the text of every transcript turn, in order. The page around the transcript (log-in prompts, sidebar, the share's date) goes to `page_chrome.txt`, not into the witness.
+- `assets/`: every image, inline SVG chart and canvas the turns render (uploaded and generated images, widget SVGs, citation favicons), one file per distinct source, and `assets/manifest.json` with each file's SHA-256, bytes, mime type, kind and the turns that show it. An asset that cannot be saved is listed under `failures` and the command exits 1.
+- `render.json`: the turns (role, message id, characters, images), the engine, the time taken and the witness digest. When DIR holds an archive, every visible prompt on the current path must have been rendered and every rendered turn must be a message of the archive.
+
+On a Linux host where AppArmor stops Chrome's sandbox (`/proc/sys/kernel/apparmor_restrict_unprivileged_userns` is 1, Ubuntu 24.04 and later), the command runs chrome-headless-shell with `--no-sandbox`, and only for a `https://chatgpt.com/share/<id>` URL: the code refuses `--no-sandbox` for any other URL. `--sandbox` keeps the sandbox anyway; `--no-sandbox` asks for it explicitly. The binary is found at `--headless-shell`, `$CHATGPT_ARCHIVE_HEADLESS_SHELL`, the fleet path `~/.local/share/browser-stack/chrome-headless-shell/chrome-headless-shell`, then `PATH`.
+
+The witness is read as text; it is never trusted over the archive. A line counts as found when its folded form is a substring of the folded Markdown, so a very short line is weak evidence and a long line is strong evidence; the check is a net for lost paragraphs, not a proof of order.
 
 Normalisation drops markdown syntax, link targets, images, `[cite: ...]` markers, escapes, list markers, zero-width characters and case, and nothing else. A line still missing is a residual. It is accepted only by one of these rules, in this order, each tested, each counted in `check.json` under `witness.explained_by_rule`:
 
@@ -82,9 +90,17 @@ Normalisation drops markdown syntax, link targets, images, `[cite: ...]` markers
 | `widget_caption` | `{s.n.toLocaleString()} candidate strategies` shown as `1,000 candidate strategies` | the caption's literal parts are at least three letters, and the shown value is in the same widget's source |
 | `widget_computed_value` | `{mu.toFixed(2)}%` shown as `0.10%` | the literal part is in the source, every name in the expression is declared by the widget, the number has the `toFixed` shape. The value is not recomputed: that needs the widget's runtime |
 | `widget_control_labels` | `Random samplingAdaptive sampling` | the line is consecutive option labels of one control |
+| `katex_rendered` | a formula as its visible glyphs alone (`=SHA256(JCS(event))`, `p(V,S,R∣X)`, `μ = expected directional return`) | without spaces, the line is part of what one of the archive's LaTeX lines, or one display block row by row, renders to (text wrappers unwrapped, named symbols as glyphs); at least 6 characters, or 4 with a glyph only math produces (U+2212, U+2223) |
+| `dil_link_title` | `<Link url=... title="Spec Kit"/>` shown as `Spec Kit` with a no-break space | the line holds a Link title of the archive and, spaces aside, is in the Markdown with each Link replaced by its title |
+| `link_nbsp` | `Efficient Progressive Sampling\u00a0.`: a Markdown link padded with a no-break space before punctuation | the text before each such space ends a link's text in the Markdown, and without them the line is in the Markdown |
+| `word_joiner` | `AGENTS.md` followed by U+2060 WORD JOINER (a file link's icon) | without it the line is in the Markdown |
+| `widget_table_row` | `GUI⇥Reserve material action`: a widget `<table-row>` as tab-joined cells | the cells equal one row of one widget source |
+| `widget_option_label` | `Authoritative state-changing commands only (recommended)` | the label is one `["key","label"]` option of a widget that appends `" (recommended)"`, and `key` is that question's `rec` |
+| `widget_count_caption` | `{Object.keys(a).length} of {qs.length} questions answered` shown as `6 of 6 questions answered` | every expression is a `.length` of a name the widget declares, each value a whole number; a literal array must hold exactly that many elements, and a key count may not exceed it |
+| `widget_text_value` | `**${price.toFixed(2)}/kg**` shown as `$12.00/kg`, in a bare text line or with a literal the normal form changes | the literal parts frame the value in the normal form; the one expression's names are declared; the number has the `toFixed` shape. Not recomputed |
 | `ui_chrome` | "View sources", "Worked for 27s", "No internet•This may take a while...", the logged-out login dialog | the whole line matches one named pattern in `witness.py` |
 
-Everything else is listed verbatim as `UNEXPLAINED`, the check exits 1, and `check.json` carries the list. Do not widen a rule to make a share pass: add a new named rule with its own test, or fix the archive. The Post-Execution Reflection below says when.
+The first seven rules were written for a Markdown witness (2026-12-03); the next eight for the headless-shell render (2026-12-05). Everything else is listed verbatim as `UNEXPLAINED`, the check exits 1, and `check.json` carries the list. Do not widen a rule to make a share pass: add a new named rule with its own test, or fix the archive. The Post-Execution Reflection below says when.
 
 ## Reading the output
 
@@ -98,13 +114,14 @@ Everything else is listed verbatim as `UNEXPLAINED`, the check exits 1, and `che
 
 - A share page does not carry the owner's hidden branches or real tool outputs (tool messages read "The output of this plugin was redacted."). Use Mode B or the export for those.
 - Asset pointers (`sediment://`, `file-service://`) are recorded, not downloaded, in Mode A: a share page offers no public file download. Mode B `--files` downloads them.
-- ChatGPT can change the page format at any time. The decoder fails loudly on a payload it does not understand rather than guessing.
+- ChatGPT can change the share JSON or the page at any time. `share` fails loudly on JSON that holds no conversation, and `witness-render` on a page that never settles or a turn that never fills, rather than guessing.
+- A share renders no uploaded file it does not show: `assets/` holds what the page displays, while asset pointers it does not display stay pointers in the archive.
 
 ## Post-Execution Reflection
 
 After an extraction, before closing:
 
-1. **Did `check` print COMPLETE, and did a witness AGREE?** If not, the FAIL line names the gap: a new content type, a widget shape the scanner missed, or a changed page payload. An `UNEXPLAINED` witness line is either a real loss (the archive is missing it) or a new renderer artifact (a new rule). Fix the code, add the case to `tests/test_chatgpt_archive.py`, and record the date and the change in `references/FORMAT.md`.
+1. **Did `check` print COMPLETE, and did a witness AGREE?** If not, the FAIL line names the gap: a new content type, a widget shape the scanner missed, or a changed share JSON or page. An `UNEXPLAINED` witness line is either a real loss (the archive is missing it) or a new renderer artifact (a new rule). Fix the code, add the case to `tests/test_chatgpt_archive.py`, and record the date and the change in `references/FORMAT.md`.
 2. **Did a Mode B run cover something the Status paragraph lists as not verified (a fork, `--all`, the capture or `sediment://` paths)?** If so, record what the real response held in `references/FORMAT.md` and move it to verified here.
 3. **Did the token or any signed URL end up in a file, log or transcript?** If so, treat it as a leak: it must not.
 

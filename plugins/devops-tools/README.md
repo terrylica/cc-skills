@@ -49,7 +49,7 @@ Skills are model-invoked — Claude automatically activates them based on contex
 - "DBeaver config", "connection setup" -> clickhouse-pydantic-config
 - "publish to PyPI" -> doppler-workflows
 - "add to Doppler", "validate token" -> doppler-secret-validation
-- "firecrawl scrape", "scrape a chat share", "JS-rendered page to markdown", "deep research" -> firecrawl-research-patterns
+- "firecrawl scrape", "scrape a Gemini or Claude chat share", "JS-rendered page to markdown", "deep research" -> firecrawl-research-patterns
 - "Polars vs Pandas", "ML data pipeline", "zero-copy" -> ml-data-pipeline-architecture
 - "POC validation", "fail-fast checks", "ML experiment validation" -> ml-failfast-validation
 - "log backtest", "MLflow metrics", "search runs" -> mlflow-python

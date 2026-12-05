@@ -8,6 +8,14 @@ Reverse chronological — newest entries on top.
      identity block in SKILL.md contains no parameter-expansion defaults. Removing the quotation
      would delete the evidence for the fix. -->
 
+## 2026-12-05 — ChatGPT shares: the share JSON, graded by a headless-shell render; never Firecrawl or Jina
+
+**Trigger**: `chatgpt_extract.py share <url>` failed with "no streamController.enqueue(...) call found in the page": the share page now returns a 2,938-byte shell (title "Check out this chat", no data) to any non-browser client.
+
+**Measured (2026-12-05, a 276-node owner share)**: `curl https://chatgpt.com/backend-api/share/<id>` returns ChatGPT's own share JSON with no login (11 MB: `mapping`, `current_node`, `title`, `linear_conversation`, `safe_urls`, ...). For the two 2026-12-03 shares it holds the same messages the page stream held.
+
+**Change (owner's decisions, 2026-12-05)**: chatgpt-archive fetches the share JSON; its page-stream decoder is gone. Its outside witness is the page rendered by Google's chrome-headless-shell driven by agent-browser (`witness-render`), not Firecrawl. The decision tree and `url-routing.md` say so, and say never Jina or agent-reach's web channel for a chat share.
+
 ## 2026-12-03 — ChatGPT shares route to `chatgpt-archive`, not Firecrawl
 
 **Trigger**: The operator measured one share (`https://chatgpt.com/share/6b11b757-232c-83e8-8f03-b18885979ce2`) three ways and found Firecrawl's markdown lossy where it matters for postmortem analysis.
