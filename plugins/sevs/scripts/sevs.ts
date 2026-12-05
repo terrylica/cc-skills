@@ -36,7 +36,7 @@ export async function main(argv: string[], io = { out: (s: string) => console.lo
         if (!file) throw new Usage("give a file to validate");
         const k = flag(args, "--kind");
         if (k && !(k in KINDS)) throw new Usage(`--kind is one of ${Object.keys(KINDS).join(", ")}`);
-        const r = await validateDoc(await readDoc(file), k as Kind | undefined);
+        const r = await validateDoc(await readFile(file), k as Kind | undefined);
         io.out(JSON.stringify({ file, ...r }, null, 1));
         return r.ok ? 0 : 1;
       }
@@ -50,7 +50,10 @@ export async function main(argv: string[], io = { out: (s: string) => console.lo
         }
         if (sub === "format") {
           if (!rest[0]) throw new Usage("give an assessment file");
-          io.out(formatCompact(await readDoc(rest[0])));
+          const doc = await readFile(rest[0]);
+          const r = await validateDoc(doc, "assessment");
+          if (!r.ok) throw new Error(`assessment is invalid: ${r.errors.map((e) => `${e.path} ${e.message}`).join("; ")}`);
+          io.out(formatCompact(doc));
           return 0;
         }
         throw new Usage("compact parse TEXT | compact format FILE");
@@ -70,7 +73,7 @@ export async function main(argv: string[], io = { out: (s: string) => console.lo
         const [a, p] = positional(args);
         const axes = flag(args, "--axes")?.split(",").map((s) => s.trim()).filter(Boolean);
         if (!a || !p || !axes?.length) throw new Usage("levels ASSESSMENT PROFILE --axes CODE,CODE,…");
-        const [ad, pd] = [await readDoc(a), await readDoc(p)];
+        const [ad, pd] = [await readFile(a), await readFile(p)];
         for (const [d, kind] of [[ad, "assessment"], [pd, "profile"]] as const) {
           const r = await validateDoc(d, kind);
           if (!r.ok) throw new Error(`${kind} is invalid: ${r.errors.map((e) => `${e.path} ${e.message}`).join("; ")}`);
@@ -92,5 +95,11 @@ export async function main(argv: string[], io = { out: (s: string) => console.lo
 }
 
 class Usage extends Error {}
+
+/** A file that cannot be read is a usage error (exit 2), not an invalid document. */
+async function readFile(file: string): Promise<unknown> {
+  if (!(await Bun.file(file).exists())) throw new Usage(`no such file: ${file}`);
+  return readDoc(file);
+}
 
 if (import.meta.main) process.exit(await main(process.argv.slice(2)));

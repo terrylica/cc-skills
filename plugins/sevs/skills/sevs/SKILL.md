@@ -26,7 +26,7 @@ bun "$SEVS" vocab                       # every criterion and its question
 bun "$SEVS" vocab EFF                   # one criterion, as JSON
 bun "$SEVS" validate assessment.yaml    # schema + semantic rules; the kind is read from the top-level key
 bun "$SEVS" compact parse "[SEVS IMP5 URG4 EFF2] Fix token expiry"
-bun "$SEVS" compact format assessment.yaml        # [SEVS/8 IMP8 URG6 EFF2 …]
+bun "$SEVS" compact format assessment.yaml        # [SEVS/8 IMP8 URG6 EFF2 …]; an invalid assessment is refused
 bun "$SEVS" levels assessment.yaml profile.yaml --axes IMP,URG,EFF   # 8 6 7, for braille-tally
 bun "$SEVS" spec                        # the command set as JSON
 ```
@@ -37,7 +37,7 @@ bun "$SEVS" spec                        # the command set as JSON
 
 | You have | Write |
 | --- | --- |
-| A title that people scan | Compact: `[SEVS IMP5 URG4 EFF2] Fix token expiry` |
+| A line of text where the profile allows it | Compact: `[SEVS IMP5 URG4 EFF2] Fix token expiry`. Not a default for titles: where a Braille Tally title rule applies, the title is the glyph alone and the SEVS codes go in the body |
 | An assessment a program reads | Structured (`sevs:` with `criteria`) |
 | One that must be defended later | Extended (`assessments` with `basis`, `confidence`, `rationale`, `evidence`, `provenance`) |
 | A commit | Conventional Commits subject plus `SEVS-` trailers ([spec 5.4](../../spec/SPECIFICATION.md#54-on-a-commit)) |

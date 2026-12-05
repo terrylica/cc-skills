@@ -24,6 +24,7 @@ export const loadVocabulary = async (): Promise<Vocabulary> =>
 
 const isObj = (v: unknown): v is Record<string, any> => !!v && typeof v === "object" && !Array.isArray(v);
 const CORE = /^[A-Z]{3}$/;
+const fin = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 const ISO = /^\d{4}-\d{2}-\d{2}(T[\d:.]+(Z|[+-]\d{2}:\d{2}))?$/;
 
 /** Which kind a document is, from its single top-level key. */
@@ -55,6 +56,7 @@ type Ext = Record<string, { code: string; name: string; question: string; unit?:
 function checkCodes(codes: string[], ext: Ext | undefined, vocab: Vocabulary, base: string, out: Issue[]) {
   const core = new Set(vocab.criteria.map((c) => c.code));
   const declared = new Set(Object.values(ext ?? {}).map((e) => e.code));
+  if (declared.size < Object.keys(ext ?? {}).length) out.push({ path: `${base}/extensions`, message: "two extensions declare the same code" });
   for (const c of declared) if (core.has(c)) out.push({ path: `${base}/extensions`, message: `extension code ${c} redefines a core code` });
   for (const code of codes) {
     if (CORE.test(code) && !core.has(code)) out.push({ path: `${base}/${code}`, message: `${code} is not a registered SEVS Core code; extend with a namespaced code such as ns:${code} and declare it under extensions` });
@@ -73,16 +75,16 @@ function checkValue(e: Record<string, any>, scale: string, path: string, out: Is
       if (!Number.isInteger(v) || v < 1 || v > SCALES[scale]!) bad(`ordinal value must be an integer from 1 to ${SCALES[scale]} on ${scale}, got ${JSON.stringify(v)}`);
       break;
     case "ratio": case "duration": case "monetary-rate":
-      if (typeof v !== "number" || v < 0) bad(`${type} value must be a non-negative number`);
+      if (!fin(v) || v < 0) bad(`${type} value must be a finite, non-negative number`);
       if (!e.unit) bad(`${type} needs a unit`);
       break;
-    case "percentage": if (typeof v !== "number" || v < 0 || v > 100) bad("percentage must be a number from 0 to 100"); break;
-    case "probability": if (typeof v !== "number" || v < 0 || v > 1) bad("probability must be a number from 0 to 1"); break;
+    case "percentage": if (!fin(v) || v < 0 || v > 100) bad("percentage must be a finite number from 0 to 100"); break;
+    case "probability": if (!fin(v) || v < 0 || v > 1) bad("probability must be a finite number from 0 to 1"); break;
     case "timestamp": if (typeof v !== "string" || !ISO.test(v) || Number.isNaN(Date.parse(v)) || (v.length === 10 && new Date(v).toISOString().slice(0, 10) !== v)) bad("timestamp must be an ISO 8601 date or date-time"); break;
     case "boolean": if (typeof v !== "boolean") bad("boolean value must be true or false"); break;
     case "categorical": if (typeof v !== "string" || !v) bad("categorical value must be a non-empty string"); break;
     case "interval":
-      if (!isObj(v) || typeof v.min !== "number" || typeof v.max !== "number" || v.min > v.max) bad("interval value must be {min, max} with min <= max");
+      if (!isObj(v) || !fin(v.min) || !fin(v.max) || v.min > v.max) bad("interval value must be {min, max}, both finite, with min <= max");
       if (!e.unit) bad("interval needs a unit");
       break;
     default: bad("state the measurement type: the value alone does not say what it is");
@@ -178,6 +180,11 @@ export function parseCompact(text: string, vocab?: Vocabulary): Compact {
   return { scale, criteria, prefix: m[0].trimEnd(), title: text.slice(m[0].length) };
 }
 
+const level = (code: string, v: number, scale: string): number => {
+  if (!Number.isInteger(v) || v < 1 || v > SCALES[scale]!) throw new Error(`${code} is ${v}: Compact carries whole levels 1 to ${SCALES[scale]} on ${scale}, so it cannot be written`);
+  return v;
+};
+
 /** Format the ordinal and status entries of an assessment as a Compact prefix; refuses entries Compact cannot carry. */
 export function formatCompact(doc: any): string {
   const s = doc?.sevs;
@@ -186,9 +193,9 @@ export function formatCompact(doc: any): string {
   const toks: string[] = [];
   const entries = { ...(s.criteria ?? {}), ...(s.assessments ?? {}) } as Record<string, any>;
   for (const [code, e] of Object.entries(entries)) {
-    if (Number.isInteger(e)) toks.push(`${code}${e}`);
+    if (Number.isInteger(e)) toks.push(`${code}${level(code, e, scale)}`);
     else if (isObj(e) && e.status) toks.push(`${code}${STATUS_MARK[e.status as Status]}`);
-    else if (isObj(e) && Number.isInteger(e.value) && !e.unit && (e.type ?? "ordinal") === "ordinal" && (e.scale ?? scale) === scale) toks.push(`${code}${e.value}`);
+    else if (isObj(e) && Number.isInteger(e.value) && !e.unit && (e.type ?? "ordinal") === "ordinal" && (e.scale ?? scale) === scale) toks.push(`${code}${level(code, e.value, scale)}`);
     else throw new Error(`${code} is not an ordinal value on ${scale} (or a status), so Compact cannot carry it; use Structured`);
   }
   if (!toks.length) throw new Error("no criteria to write");

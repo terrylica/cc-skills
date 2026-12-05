@@ -10,6 +10,8 @@ The principle: **standardise the language of evaluation, decentralise its applic
 [SEVS IMP5 URG4 EFF2] Fix token expiration
 ```
 
+That is the Compact display notation of the proposal. A profile chooses where it appears; it is not a default for titles, and a repository that uses the Braille Tally keeps its titles as the glyph alone, with the SEVS codes in the body.
+
 ## What the plugin gives you
 
 | Part | What it is |
