@@ -83,7 +83,14 @@ tasks:
     # nothing reported it — the second occurrence of this exact failure (the prior
     # regen commit is titled "regenerate to unbreak the drift gate"). A gate that
     # is not in the gate is not a gate.
-    deps: ["~:lint", "~:test", "~:test-hooks", "~:cli-spec-check", "~:verify-doc-counts", "~:hook-lint", "~:link-check", "~:vendor-deps-check"]
+    deps: ["~:lint", "~:test", "~:test-hooks", "~:cli-spec-check", "~:verify-doc-counts", "~:hook-lint", "~:link-check", "~:vendor-deps-check", "~:typecheck"]
+
+  # ── TypeScript gate ───────────────────────────────────────────────────────
+  # tsc 7 over tsconfig.json: every plugins/*/hooks .ts file, minus the commented, shrink-only
+  # exclude list in that file (ratchet: scripts/typecheck-exclude-list.test.ts, run by `test`).
+  typecheck:
+    description: "tsc --noEmit over every hook .ts file except the shrink-only exclude list in tsconfig.json."
+    script: "bunx tsc --noEmit -p tsconfig.json"
 
   # ── Hook lints ───────────────────────────────────────────────────────────
   # Every tasks/hook-lint/*.sh static audit (hooks.json schema, matcher hygiene, orchestrator
