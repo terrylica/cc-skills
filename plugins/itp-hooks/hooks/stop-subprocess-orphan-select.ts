@@ -81,7 +81,7 @@ export function selectOrphans(table: Map<number, Proc>, root: number, selfPid: n
   const out: number[] = [];
   for (const p of table.values()) {
     if (p.pid === root || p.pid === selfPid || p.pid <= 1) continue;
-    if (p.ppid === 1 && p.sid === r.sid && p.tty === r.tty) out.push(p.pid);
+    if (p.ppid === 1 && p.tty === r.tty) out.push(p.pid);
   }
   return out;
 }
