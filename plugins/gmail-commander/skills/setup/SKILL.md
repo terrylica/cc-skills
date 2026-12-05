@@ -66,7 +66,13 @@ GMAIL_CLI="$HOME/.claude/plugins/marketplaces/cc-skills/plugins/gmail-commander/
 "$GMAIL_CLI" list -n 1 2>&1 | head -5
 ```
 
-The first run opens a browser for Google OAuth consent. Sign in with the account that the chosen 1Password item belongs to, then confirm with the user that the listed message comes from the intended mailbox.
+The first run needs Google OAuth consent, which the CLI gives only to an interactive terminal. From an agent's shell it exits 1 and prints the command to run in Orca's floating terminal instead:
+
+```bash
+"$(cc-plugin-root orca-tools)/skills/floating-terminal/scripts/orca-float" run --title "Gmail consent" -- env GMAIL_OP_UUID="$GMAIL_OP_UUID" "$GMAIL_CLI" auth
+```
+
+Sign in with the account that the chosen 1Password item belongs to, then confirm with the user that the reported address is the intended mailbox.
 
 ## Success Criteria
 

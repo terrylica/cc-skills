@@ -111,6 +111,7 @@ USAGE:
   gmail <command> [options]
 
 COMMANDS:
+  auth              Complete browser consent for GMAIL_OP_UUID (or confirm its token works)
   list              List recent emails
   search <query>    Search emails using Gmail query syntax
   read <id>         Read a specific email with full body
@@ -143,11 +144,16 @@ OPTIONS:
 ENVIRONMENT:
   GMAIL_OP_UUID     1Password item UUID for OAuth credentials (required)
   GMAIL_OP_VAULT    1Password vault (default: Employee)
+  GMAIL_ALLOW_BROWSER_CONSENT
+                    Set to 1 to let a non-interactive process (stdin not a terminal)
+                    open the consent page. Without it, such a process exits 1 with
+                    the command the operator runs instead.
   HTTPS_PROXY       Honored by gaxios for HTTP egress — but this CLI auto-injects
                     *.googleapis.com into NO_PROXY at startup so corporate proxies
                     that can't tunnel to Google don't cause silent HTTP 502s.
 
 EXAMPLES:
+  gmail auth
   gmail list -n 10
   gmail list -l INBOX -l UNREAD --json
   gmail search "from:someone@example.com"
@@ -213,6 +219,13 @@ async function main() {
     const client = await createGmailClient();
 
     switch (command) {
+      case "auth": {
+        // createGmailClient above already ran consent if there was no token; prove the token works.
+        const profile = await client.users.getProfile({ userId: "me" });
+        console.log(`Authorized: GMAIL_OP_UUID=${process.env.GMAIL_OP_UUID} is ${profile.data.emailAddress}`);
+        break;
+      }
+
       case "list": {
         const emails = await listEmails(client, {
           maxResults,

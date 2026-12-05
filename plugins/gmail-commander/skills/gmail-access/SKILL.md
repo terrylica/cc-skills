@@ -88,7 +88,7 @@ echo "Token file: $([ -f "$TOKEN_FILE" ] && echo "EXISTS" || echo "MISSING")"
 echo "App credentials: $([ -f "$APP_CREDS" ] && echo "CACHED" || echo "MISSING — will need 1Password on first run")"
 ```
 
-**If token file is MISSING**: First run will open a browser for OAuth consent. This is expected. **If app credentials are MISSING**: 1Password will be called once to cache `client_id`/`client_secret`, then never again.
+**If token file is MISSING**: the account needs browser consent once. The CLI gives it only to an interactive terminal: from an agent's own shell it exits 1 without opening anything and prints the command to run instead, `gmail auth` in Orca's floating terminal (see [Auth Flow](#auth-flow-1password-is-one-time-only)). **If app credentials are MISSING**: 1Password will be called once to cache `client_id`/`client_secret`, then never again.
 
 ---
 
@@ -194,7 +194,7 @@ echo "GMAIL_OP_UUID: ${GMAIL_OP_UUID:-NOT_SET}"
 GMAIL_OP_UUID="${GMAIL_OP_UUID}" $HOME/.claude/plugins/marketplaces/cc-skills/plugins/gmail-commander/scripts/gmail-cli/gmail list -n 1
 ```
 
-**If OAuth prompt appears**: This is expected on first run. Browser will open for Google consent.
+**If the CLI says the account needs browser consent**: run the `gmail auth` command it prints in Orca's floating terminal; an agent's own shell is not interactive, so the CLI never opens a consent page from it.
 
 ---
 
@@ -774,7 +774,13 @@ Network-layer errors (`ECONNREFUSED`, `ENOTFOUND`, etc.) are surfaced with their
 ### Auth Flow (1Password is one-time only)
 
 1. **First run**: 1Password is called to fetch `client_id`/`client_secret` → cached to `<uuid>.app-credentials.json`
-2. **First run**: Browser opens for Google OAuth consent → tokens saved to `<uuid>.json`
+2. **First run**: Browser opens for Google OAuth consent → tokens saved to `<uuid>.json`. Only in an interactive terminal (stdin is a TTY) or with `GMAIL_ALLOW_BROWSER_CONSENT=1`; anything else exits 1 with the command to run, and does not read 1Password first. An agent runs it in Orca's floating terminal, where the operator signs in:
+
+   ```bash
+   "$(cc-plugin-root orca-tools)/skills/floating-terminal/scripts/orca-float" run --title "Gmail consent" -- env GMAIL_OP_UUID=<uuid> "$GMAIL_CLI" auth
+   ```
+
+   A cached `<uuid>.app-credentials.json` without a non-empty `client_id` and `client_secret` (such as `{}`) is ignored with a stderr line naming it, and a 1Password item missing either field is an error naming the item and the missing labels: nothing is cached and no consent URL is built (2026-12-05, after an empty cache opened two `Error 400: invalid_request` consent pages from an agent loop).
 3. **All subsequent runs**: Reads cached files only — **no 1Password call, no browser**
 4. **Hourly refresher** (launchd): Keeps access_token alive by calling Google's token endpoint with the cached refresh_token
 
@@ -794,9 +800,9 @@ A refresh token in a Google OAuth app whose **publishing status is "Testing"** e
 # 1. Back up and remove the expired token
 mv ~/.claude/tools/gmail-tokens/<uuid>.json ~/.claude/tools/gmail-tokens/<uuid>.json.expired
 
-# 2. Run any gmail command — browser will open for OAuth consent
+# 2. Re-consent in a terminal the operator can see (Orca's floating terminal from an agent)
 #    (sign in with the SPECIFIC account that <uuid> maps to — see accounts.json labels)
-$GMAIL_CLI list -n 1
+"$(cc-plugin-root orca-tools)/skills/floating-terminal/scripts/orca-float" run --title "Gmail consent" -- env GMAIL_OP_UUID=<uuid> "$GMAIL_CLI" auth
 
 # 3. Verify the hourly refresher picks up the new token
 ~/.claude/automation/gmail-token-refresher/gmail-oauth-token-refresher 2>&1
