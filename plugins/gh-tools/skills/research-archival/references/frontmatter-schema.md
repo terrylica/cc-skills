@@ -25,7 +25,7 @@ YAML frontmatter contract for archived research files.
 
 | Value             | Platform                      | Scraper     |
 | ----------------- | ----------------------------- | ----------- |
-| `chatgpt-share`   | ChatGPT shared conversations  | chatgpt-archive (curl + stream decode) |
+| `chatgpt-share`   | ChatGPT shared conversations  | chatgpt-archive (share JSON via curl) |
 | `gemini-share`    | Google Gemini shared outputs  | Firecrawl   |
 | `claude-artifact` | Claude artifacts/shared links | Firecrawl   |
 | `web-page`        | General web pages             | Jina Reader |

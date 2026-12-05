@@ -4,8 +4,9 @@
 # ///
 """Tests for the chatgpt-archive extractor.
 
-Oracles are measured facts about the saved example share (tests/fixtures/share-6b11b757.html.gz,
-fetched 2026-12-03) and the documented schema, not the extractor's own output. Offline, no network.
+Oracles are measured facts about the saved example share (tests/fixtures/share-6b11b757.json.xz, ChatGPT's share
+JSON from backend-api/share/<id>, fetched 2026-12-05; the same conversation the 2026-12-03 page held) and the
+documented schema, not the extractor's own output. Offline, no network.
 
 Run: uv run tests/test_chatgpt_archive.py   (or: uv run --with pytest pytest tests)
 """
@@ -13,8 +14,8 @@ Run: uv run tests/test_chatgpt_archive.py   (or: uv run --with pytest pytest tes
 from __future__ import annotations
 
 import copy
-import gzip
 import json
+import lzma
 import re
 import shutil
 import subprocess
@@ -30,27 +31,27 @@ sys.path.insert(0, str(SCRIPTS))
 from chatgpt_archive.completeness import check_archive  # noqa: E402
 from chatgpt_archive.normalise import conversations_in, normalise, reconstruct_raw, sha256_of  # noqa: E402
 from chatgpt_archive.render_md import pct, render_markdown  # noqa: E402
-from chatgpt_archive.share import FetchError, scrub_bootstrap, share_url  # noqa: E402
-from chatgpt_archive.turbo_stream import (  # noqa: E402
-    TurboStreamError,
-    decode_page,
-    decode_stream,
-    find_conversation,
-)
-from chatgpt_archive.widgets import find_widgets  # noqa: E402
+from chatgpt_archive.render import RenderError, browser_args, save_assets, turns_against_archive  # noqa: E402
+from chatgpt_archive.share import FetchError, is_share_url, parse_share_json, share_url  # noqa: E402
+from chatgpt_archive.widgets import code_spans, find_widgets, strip_code  # noqa: E402
 
 SHARE_ID = "6b11b757-232c-83e8-8f03-b18885979ce2"
 LAST_NODE = "9d3b0b11-6cda-46f9-90fd-f507b40d17a7"
 
 
-@pytest.fixture(scope="module")
-def html() -> str:
-    return gzip.decompress((HERE / "fixtures" / "share-6b11b757.html.gz").read_bytes()).decode("utf-8")
+def _share_json(short: str) -> str:
+    return lzma.decompress((HERE / "fixtures" / f"share-{short}.json.xz").read_bytes()).decode("utf-8")
 
 
 @pytest.fixture(scope="module")
-def raw(html: str) -> dict:
-    return find_conversation(decode_page(html))
+def share_json() -> str:
+    """The saved share JSON, exactly as fetched."""
+    return _share_json("6b11b757")
+
+
+@pytest.fixture(scope="module")
+def raw(share_json: str) -> dict:
+    return parse_share_json(share_json)
 
 
 @pytest.fixture(scope="module")
@@ -63,39 +64,17 @@ def backend() -> dict:
     return json.loads((HERE / "fixtures" / "backend-conversation.json").read_text())
 
 
-# ── turbo-stream ──────────────────────────────────────────────────────────────────────────
+# ── the share JSON ────────────────────────────────────────────────────────────────────────
 
 
-def test_decoder_handles_objects_shared_refs_specials_and_promises():
-    # {"a": [1, 1], "b": null, "c": undefined, "d": <promise 9>, "e": same list as "a"}.
-    # A deferred line's array is appended to the shared table, so its indices are absolute (9, 10, 11).
-    table = [
-        {"_1": 2, "_3": -5, "_4": -7, "_5": 6, "_7": 2},
-        "a", [8, 8], "b", "c", "d", ["P", 9], "e", 1,
-    ]
-    root = decode_stream(json.dumps(table) + "\nP9:" + json.dumps([{"_10": 11}, "k", "resolved"]) + "\n")
-    assert root["a"] == [1, 1] and root["b"] is None
-    assert repr(root["c"]) == "undefined"
-    assert root["d"] == {"k": "resolved"}
-    assert root["a"] is root["e"], "a shared value must stay shared"
+def test_share_json_parser_rejects_what_is_not_a_conversation():
+    for bad in ["not json", '{"x":1}', '[1,2]', '{"mapping":{}}']:
+        with pytest.raises(FetchError):
+            parse_share_json(bad)
+    assert parse_share_json('{"mapping":{},"current_node":null}')["mapping"] == {}
 
 
-def test_decoder_null_prototype_object_and_previously_resolved():
-    table = [{"_1": 2, "_3": 4}, "n", ["N", {"_5": 6}], "z", ["Z", 2], "k", "v"]
-    root = decode_stream(json.dumps(table))
-    assert root["n"] == {"k": "v"} and root["z"] == {"k": "v"}
-
-
-def test_decoder_rejects_garbage():
-    with pytest.raises(TurboStreamError):
-        decode_stream("not json")
-    with pytest.raises(TurboStreamError):
-        decode_stream('{"x":1}')
-    with pytest.raises(TurboStreamError):
-        decode_page("<html>no stream here</html>")
-
-
-def test_example_share_decodes_to_the_measured_conversation(raw: dict):
+def test_example_share_json_is_the_measured_conversation(raw: dict):
     assert raw["title"] == "Progressive Sampling Terms"
     assert raw["conversation_id"] == SHARE_ID
     assert len(raw["mapping"]) == 62
@@ -138,7 +117,96 @@ def test_unclosed_widget_is_reported_not_dropped():
     assert w.source.startswith("<card")
 
 
-# ── the example share (Mode A) ────────────────────────────────────────────────────────────
+# The shape found 2026-12-05 in the 276-node share of 2026-12-05 (two messages): the model opened a CodeBlock and closed it with a
+# Markdown fence. ChatGPT showed it as code to the end of the answer, so it is code, not a widget that never closes.
+CODEBLOCK_TEXT = (
+    "## Add this clause to the project v3 prompt\n\n"
+    '<CodeBlock language="markdown" editable>\n## Cryptography and Open Standards\n\nDo not require hashes.\n```\n\n'
+    "One technical clarification: **hashing is not encryption**.\n\n<card>\n<title>shown as code too</title>\n</card>\n"
+)
+
+
+def test_codeblock_closed_by_a_stray_fence_is_code_to_the_end_not_a_widget():
+    assert find_widgets(CODEBLOCK_TEXT) == []
+    (span,) = code_spans(CODEBLOCK_TEXT)
+    assert span == (CODEBLOCK_TEXT.index("<CodeBlock"), len(CODEBLOCK_TEXT))
+    assert strip_code(CODEBLOCK_TEXT) == "## Add this clause to the project v3 prompt\n\n"
+
+
+def test_codeblock_with_its_close_tag_ends_there_and_widgets_after_it_count():
+    text = '<CodeBlock language="js">\n<card>example</card>\n</CodeBlock>\n\n<card>\n<title>Real</title>\n</card>'
+    (w,) = find_widgets(text)
+    assert w.title == "Real" and not w.errors
+
+
+def test_check_counts_no_widget_markers_inside_a_codeblock(backend: dict):
+    b = copy.deepcopy(backend)
+    msg = next(n["message"] for n in b["mapping"].values() if n.get("message") and n["message"]["author"]["role"] == "assistant")
+    msg["content"] = {"content_type": "text", "parts": [CODEBLOCK_TEXT]}
+    a = normalise(b, {"mode": "backend"})
+    report = check_archive(a, markdown=render_markdown(a))
+    assert report.ok, [c for c in report.checks if not c.ok]
+
+
+# ── witness-render: the guard, the assets, the turns ─────────────────────────────────────
+
+
+def test_no_sandbox_is_refused_for_anything_but_a_share_url():
+    assert browser_args(f"https://chatgpt.com/share/{SHARE_ID}", True) == ["--no-sandbox"]
+    assert browser_args(f"https://chatgpt.com/share/{SHARE_ID}", False) == []
+    for url in ["https://example.com/", f"https://chatgpt.com/c/{SHARE_ID}", f"http://chatgpt.com/share/{SHARE_ID}",
+                f"https://chatgpt.com.evil.example/share/{SHARE_ID}", "file:///etc/passwd"]:
+        with pytest.raises(RenderError, match="no-sandbox"):
+            browser_args(url, True)
+        assert browser_args(url, False) == []
+
+
+def test_render_refuses_a_url_that_is_not_a_share(tmp_path: Path):
+    from chatgpt_archive.render import render_share
+
+    with pytest.raises(RenderError, match="share"):
+        render_share("https://example.com/", tmp_path, no_sandbox=True)
+
+
+def test_assets_are_saved_once_each_with_sha256_and_failures_listed(tmp_path: Path):
+    import base64
+    import hashlib
+
+    png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
+    svg_uri = "data:image/svg+xml;charset=utf-8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%2F%3E"
+    turns = [
+        {"message_id": "m1", "images": [{"tag": "img", "src": svg_uri, "width": 10, "height": 10},
+                                        {"tag": "img", "src": "blob:https://chatgpt.com/x", "data": base64.b64encode(png).decode(), "mime": "image/png"},
+                                        {"tag": "svg", "src": "inline-svg", "svg": '<svg xmlns="http://www.w3.org/2000/svg"><text>chart</text></svg>'}]},
+        {"message_id": "m2", "images": [{"tag": "img", "src": svg_uri},
+                                        {"tag": "img", "src": "https://chatgpt.com/backend-api/estuary/content?id=file_1", "error": "HTTP 403"}]},
+    ]
+    m = save_assets(turns, tmp_path)
+    assert m["counts"] == {"image": 1, "inline-svg": 1, "svg-data-uri": 1}
+    by_kind = {a["kind"]: a for a in m["assets"]}
+    assert by_kind["svg-data-uri"]["message_ids"] == ["m1", "m2"], "one file per distinct source, every turn that shows it named"
+    for a in m["assets"]:
+        data = (tmp_path / a["file"]).read_bytes()
+        assert hashlib.sha256(data).hexdigest() == a["sha256"] and len(data) == a["bytes"]
+    assert by_kind["image"]["file"].endswith(".png") and by_kind["inline-svg"]["file"].endswith(".svg")
+    assert m["failures"] == [{"src": "https://chatgpt.com/backend-api/estuary/content?id=file_1", "kind": "conversation-file", "message_id": "m2", "reason": "HTTP 403"}]
+    assert json.loads((tmp_path / "assets" / "manifest.json").read_text())["failures"], "the manifest lists what could not be saved"
+    (tmp_path / "assets" / "kept-by-someone-else.txt").write_text("x")
+    save_assets(turns[:1], tmp_path)
+    left = sorted(p.name for p in (tmp_path / "assets").iterdir())
+    assert len(left) == 5 and "kept-by-someone-else.txt" in left, "a re-render replaces only its own files"
+
+
+def test_rendered_turns_are_compared_with_the_archive(archive: dict):
+    prompts = [archive["nodes"][t["user_node_id"]]["message"]["id"] for t in archive["turns"] if t["user_node_id"]]
+    record = {"turns": [{"role": "user", "message_id": m} for m in prompts]}
+    assert turns_against_archive(record, archive) == []
+    short = {"turns": record["turns"][:-1] + [{"role": "assistant", "message_id": "not-in-archive"}]}
+    problems = turns_against_archive(short, archive)
+    assert any("was not rendered" in p for p in problems) and any("not a message in the archive" in p for p in problems)
+
+
+# ── the example share (Mode A)────────────────────────────────────────────────────────────
 
 
 def test_example_counts_match_the_page(archive: dict):
@@ -205,9 +273,9 @@ def test_hidden_continuation_is_kept_and_marked(archive: dict):
     assert merged and all(len(m["merged_from"]) >= 2 for m in merged), "merged answers name the fragments they came from"
 
 
-def test_completeness_check_passes_on_the_example(archive: dict, html: str):
+def test_completeness_check_passes_on_the_example(archive: dict, share_json: str):
     md = render_markdown(archive)
-    report = check_archive(archive, html=html, markdown=md)
+    report = check_archive(archive, share_json=share_json, markdown=md)
     failed = [c for c in report.checks if not c.ok]
     assert report.ok, failed
     assert len(report.checks) >= 25
@@ -225,15 +293,14 @@ def test_markdown_has_roles_times_in_pct_and_fenced_widgets(archive: dict):
 
 
 def test_second_share_is_complete_with_measured_numbers():
-    html2 = gzip.decompress((HERE / "fixtures" / "share-6b11c074.html.gz").read_bytes()).decode("utf-8")
-    a = normalise(find_conversation(decode_page(html2)), {"mode": "share"})
+    json2 = _share_json("6b11c074")
+    a = normalise(parse_share_json(json2), {"mode": "share"})
     s = a["stats"]
     assert (s["nodes"], s["messages"], s["turns"], s["widgets"], s["unique_urls"]) == (33, 32, 1, 18, 367)
     assert s["by_role"] == {"user": 2, "system": 9, "assistant": 14, "tool": 7}
     assert a["conversation"]["title"] == "Volatility Trading Research Survey"
-    report = check_archive(a, html=html2, markdown=render_markdown(a))
+    report = check_archive(a, share_json=json2, markdown=render_markdown(a))
     assert report.ok, [c for c in report.checks if not c.ok]
-    assert '"scrubbed":"client-bootstrap removed' in html2 and "cfConnectingIp" not in html2
 
 
 # ── the check fails loudly ────────────────────────────────────────────────────────────────
@@ -243,46 +310,47 @@ def _failures(report) -> set[str]:
     return {c.name for c in report.checks if not c.ok}
 
 
-def test_check_fails_when_a_widget_is_dropped(archive: dict, html: str):
+def test_check_fails_when_a_widget_is_dropped(archive: dict, share_json: str):
     bad = copy.deepcopy(archive)
     for n in bad["nodes"].values():
         if n["message"] and n["message"]["widgets"]:
             n["message"]["widgets"].pop()
             break
-    assert any("widget markers" in f for f in _failures(check_archive(bad, html=html)))
+    assert any("widget markers" in f for f in _failures(check_archive(bad, share_json=share_json)))
 
 
-def test_check_fails_when_a_citation_url_is_dropped(archive: dict, html: str):
+def test_check_fails_when_a_citation_url_is_dropped(archive: dict, share_json: str):
     bad = copy.deepcopy(archive)
     for n in bad["nodes"].values():
         if n["message"] and n["message"]["urls"]:
             n["message"]["urls"].pop(0)
             break
-    assert any("citation URL" in f for f in _failures(check_archive(bad, html=html)))
+    assert any("citation URL" in f for f in _failures(check_archive(bad, share_json=share_json)))
 
 
-def test_check_fails_when_the_last_message_is_dropped(archive: dict, html: str):
+def test_check_fails_when_the_last_message_is_dropped(archive: dict, share_json: str):
     bad = copy.deepcopy(archive)
     del bad["nodes"][LAST_NODE]
     bad["current_path"] = bad["current_path"][:-1]
-    failures = _failures(check_archive(bad, html=html))
+    failures = _failures(check_archive(bad, share_json=share_json))
     assert any("node count" in f for f in failures) and any("lossless" in f for f in failures)
 
 
-def test_check_fails_when_a_turn_or_a_message_is_dropped(archive: dict, html: str):
+def test_check_fails_when_a_turn_or_a_message_is_dropped(archive: dict, share_json: str):
     bad = copy.deepcopy(archive)
     bad["turns"].pop()
-    assert any("turn" in f for f in _failures(check_archive(bad, html=html)))
+    assert any("turn" in f for f in _failures(check_archive(bad, share_json=share_json)))
     bad2 = copy.deepcopy(archive)
     nid = next(i for i, n in bad2["nodes"].items() if n["message"] and n["message"]["role"] == "user")
     bad2["nodes"][nid]["message"] = None
-    assert any("user message count" in f for f in _failures(check_archive(bad2, html=html)))
+    assert any("user message count" in f for f in _failures(check_archive(bad2, share_json=share_json)))
 
 
-def test_check_fails_when_raw_html_and_archive_disagree(archive: dict, html: str):
-    tampered = html.replace("Progressive Sampling Terms", "Progressive Sampling Terms!")
-    assert tampered != html
-    assert any("re-decoding" in f for f in _failures(check_archive(archive, html=tampered)))
+def test_check_fails_when_the_saved_share_json_and_archive_disagree(archive: dict, share_json: str):
+    tampered = share_json.replace("Progressive Sampling Terms", "Progressive Sampling Terms!")
+    assert tampered != share_json
+    assert any("re-reading the saved share JSON" in f for f in _failures(check_archive(archive, share_json=tampered)))
+    assert any("still parses" in f for f in _failures(check_archive(archive, share_json="<html>shell</html>")))
 
 
 # ── Mode B: backend-shaped response, branches, assets ─────────────────────────────────────
@@ -338,7 +406,7 @@ def test_nodes_without_parent_field_get_parents_from_children(backend: dict):
     assert sha256_of(reconstruct_raw(a)) == sha256_of(b), "parent must stay absent when the source omitted it"
 
 
-# ── share URL, scrub and privacy of the fixture ──────────────────────────────────────────
+# ── share URL and privacy of the fixture ─────────────────────────────────────────────────
 
 
 def test_share_url_validation():
@@ -347,21 +415,15 @@ def test_share_url_validation():
     for bad in ["http://chatgpt.com/share/" + SHARE_ID, "https://evil.example/share/" + SHARE_ID, "https://chatgpt.com/c/" + SHARE_ID]:
         with pytest.raises(FetchError):
             share_url(bad)
+    for bad in [f"https://chatgpt.com/share/{SHARE_ID}/../../c/x", "https://" + "user" + "@" + f"chatgpt.com/share/{SHARE_ID}", f"https://chatgpt.com:8443/share/{SHARE_ID}"]:
+        assert not is_share_url(bad), bad
 
 
-def test_scrub_removes_client_bootstrap_and_records_digest():
-    page = '<p>x</p><script type="application/json" id="client-bootstrap" nonce="n">{"ip":"203.0.113.9","lat":"1.5"}</script><p>y</p>'
-    out, info = scrub_bootstrap(page)
-    assert "203.0.113.9" not in out and out.startswith("<p>x</p>") and out.endswith("<p>y</p>")
-    assert info["client_bootstrap"] == "scrubbed" and len(info["client_bootstrap_sha256"]) == 64
-
-
-def test_fixture_holds_nothing_about_the_fetching_client(html: str):
-    assert '"scrubbed":"client-bootstrap removed' in html
+def test_share_json_holds_nothing_about_the_fetching_client(share_json: str):
     for needle in ["cfConnectingIp", "cfIpLatitude", "cfIpCity", "userRegion", "WebAnonymousCookieID", "userAgent", "client-ip"]:
-        assert needle not in html, needle
-    assert not re.search(r'"ip":"\d', html)
-    assert not re.search(r"\bua-[0-9a-f]{8}-", html)
+        assert needle not in share_json, needle
+    assert not re.search(r'"ip":"\d', share_json)
+    assert not re.search(r"\bua-[0-9a-f]{8}-", share_json)
 
 
 def test_fixture_emails_are_only_public_paper_authors(raw: dict):
@@ -461,15 +523,18 @@ def test_collect_rejects_truncated_output_and_path_names(tmp_path: Path):
 # ── CLI ───────────────────────────────────────────────────────────────────────────────────
 
 
-def test_cli_share_from_html_and_check(tmp_path: Path, html: str):
-    page = tmp_path / "page.html"
-    page.write_text(html, encoding="utf-8")
+def test_cli_share_from_saved_json_and_check(tmp_path: Path, share_json: str):
+    page = tmp_path / "share.json"
+    page.write_text(share_json, encoding="utf-8")
     out = tmp_path / "out"
     run = lambda *a: subprocess.run([sys.executable, str(SCRIPTS / "chatgpt_extract.py"), *a], capture_output=True, text=True, timeout=120)  # noqa: E731
-    r = run("share", "--html", str(page), "--out", str(out))
+    r = run("share", SHARE_ID, "--json", str(page), "--out", str(out))
     assert r.returncode == 0, r.stdout + r.stderr
     assert "RESULT: COMPLETE" in r.stdout
-    assert {p.name for p in out.iterdir()} == {"conversation.json", "conversation.md", "raw.html", "check.json"}
+    assert {p.name for p in out.iterdir()} == {"conversation.json", "conversation.md", "share.json", "check.json"}
+    assert (out / "share.json").read_text(encoding="utf-8") == share_json, "the share JSON is stored exactly as fetched"
+    src = json.loads((out / "conversation.json").read_text())["source"]
+    assert src["endpoint"] == f"https://chatgpt.com/backend-api/share/{SHARE_ID}" and src["share_id"] == SHARE_ID
     assert run("check", str(out)).returncode == 0
     doc = json.loads((out / "conversation.json").read_text())
     doc["nodes"].pop(LAST_NODE)

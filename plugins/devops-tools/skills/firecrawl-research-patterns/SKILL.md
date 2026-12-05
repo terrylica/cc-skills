@@ -10,7 +10,7 @@ Programmatic patterns for using Firecrawl in research workflows — search, scra
 
 **Use the public Firecrawl API. There is no self-hosted instance.** `POST https://api.firecrawl.dev/v2/scrape` answers without an API key, which covers the low-volume, occasional conversions this repo actually does. Rate limits and queueing are acceptable — do not stand up a private deployment to avoid them.
 
-For archiving AI chat conversations (ChatGPT/Gemini shares), see `Skill(gh-tools:research-archival)`.
+For archiving AI chat conversations, see `Skill(gh-tools:research-archival)`. ChatGPT shares never come here: they go to `Skill(chatgpt-archive:chatgpt-conversation-extract)`.
 
 ---
 
@@ -20,9 +20,9 @@ For archiving AI chat conversations (ChatGPT/Gemini shares), see `Skill(gh-tools
 
 **MANDATORY**: Select and load the appropriate template before any research work.
 
-### Intent routing — AI chat share URLs (chatgpt / gemini / claude)
+### Intent routing — AI chat share URLs (gemini / claude)
 
-AI chat share URLs (`chatgpt.com/share/*`, `chat.openai.com/share/*`, `gemini.google.com/share/*`, `g.co/gemini/share/*`, `claude.ai/share/*`, `claude.ai/chat/*`) can be processed by **either** this skill or `Skill(gh-tools:research-archival)`. Pick by **intent**, not URL pattern:
+Gemini and Claude share URLs (`gemini.google.com/share/*`, `g.co/gemini/share/*`, `claude.ai/share/*`, `claude.ai/chat/*`) can be processed by **either** this skill or `Skill(gh-tools:research-archival)`. Pick by **intent**, not URL pattern:
 
 | Your intent                                                                        | Skill                                | Output                                                                                              |
 | ---------------------------------------------------------------------------------- | ------------------------------------ | --------------------------------------------------------------------------------------------------- |
@@ -32,11 +32,11 @@ AI chat share URLs (`chatgpt.com/share/*`, `chat.openai.com/share/*`, `gemini.go
 
 > **Both paths share the same Firecrawl backend.** `research-archival` calls Firecrawl too — it adds an archival layer on top. There is no scraping capability gap between the two; the difference is what happens to the bytes after they come back.
 
-**ChatGPT shares: use `Skill(chatgpt-archive:chatgpt-conversation-extract)` first, not Firecrawl.** A plain `curl -sL` with a browser User-Agent returns the whole conversation, with every widget's DSL source and state, in the page's own React Router stream; the extractor decodes it losslessly and fails loudly if anything is missing. Firecrawl's markdown of the same share (100,647 chars, measured 2026-12-03) keeps widget titles but loses state and values ("Current value unavailable", "## %", "# / 6") and has no "You said" or "ChatGPT said" markers. Firecrawl stays right for Gemini and Claude shares, and for a ChatGPT share only as a fallback if the page format changes and the decoder refuses it.
+**ChatGPT shares (`chatgpt.com/share/*`, `chat.openai.com/share/*`): `Skill(chatgpt-archive:chatgpt-conversation-extract)`, never Firecrawl or Jina** (owner's decision, 2026-12-05). `curl https://chatgpt.com/backend-api/share/<id>` returns ChatGPT's own share JSON with no login: every node, every widget's DSL source and state, every citation. The extractor normalises it losslessly and fails loudly if anything is missing; its witness is the page rendered by chrome-headless-shell (`witness-render`). Firecrawl's markdown of a share (measured 2026-12-03) kept widget titles but lost state and values ("Current value unavailable", "## %", "# / 6"), and since 2026-12-05 the share page itself returns a 2,938-byte shell to any non-browser client.
 
-**WebFetch limitation, regardless of intent**: Claude Code hard-blocks `WebFetch` against `chatgpt.com`. Use Firecrawl.
+**WebFetch limitation, regardless of intent**: Claude Code hard-blocks `WebFetch` against `chatgpt.com`. Use chatgpt-archive for ChatGPT shares, Firecrawl for the others.
 
-**Prefer Firecrawl over Jina Reader for chat shares — Jina silently truncates.** Measured 2026-08-13 on two `chatgpt.com/share/*` URLs, same moment, both returning HTTP 200 with no error:
+**Never Jina Reader for chat shares — Jina silently truncates.** Measured 2026-08-13 on two `chatgpt.com/share/*` URLs (ChatGPT shares now go to chatgpt-archive; the measurement is why Jina is out for every chat share), same moment, both returning HTTP 200 with no error:
 
 | Link | Firecrawl `v2/scrape`                       | Jina `r.jina.ai`                          | Jina coverage |
 | ---- | ------------------------------------------- | ----------------------------------------- | ------------- |

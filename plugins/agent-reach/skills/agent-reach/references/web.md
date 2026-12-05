@@ -14,7 +14,7 @@ curl -s "https://r.jina.ai/https://example.com/article"
 
 **适用场景**: 大多数网页可以直接用 Jina Reader 读取。
 
-> **Warning / 警告**: Jina truncates SPAs and AI chat shares (`chatgpt.com/share`, Gemini, `claude.ai` shares) silently — HTTP 200, no error, only part of the page (measured 2026-10-08: 3 of 13 user turns on a ChatGPT share). Use Firecrawl for those: `Skill(devops-tools:firecrawl-research-patterns)`.
+> **Warning / 警告**: Jina truncates SPAs and AI chat shares (`chatgpt.com/share`, Gemini, `claude.ai` shares) silently — HTTP 200, no error, only part of the page (measured 2026-10-08: 3 of 13 user turns on a ChatGPT share). Do not use Jina or this web channel for a chat share: a ChatGPT share goes to `Skill(chatgpt-archive:chatgpt-conversation-extract)` (ChatGPT's own share JSON, no login), a Gemini or Claude share to `Skill(devops-tools:firecrawl-research-patterns)`.
 
 ## Web Reader (MCP)
 
