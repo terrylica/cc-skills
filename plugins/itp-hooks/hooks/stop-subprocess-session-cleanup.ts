@@ -10,7 +10,7 @@
  * Solution: On session end, perform comprehensive cleanup:
  * - Kill all PUEUE jobs
  * - Kill all background processes
- * - Kill orphaned TTY holders inside this session's own subtree
+ * - Kill orphaned (reparented-to-init) processes of this session on its own terminal
  * (It no longer touches /dev/tty itself: see the 2026-11-21 note below.)
  *
  * Coverage: runs on every Stop event (each time Claude finishes a turn, via
@@ -21,6 +21,8 @@
  * Note: the former per-tool twin, posttooluse-subprocess-orphan-cleanup.ts, was deleted 2026-09-05 —
  * it was a proven no-op (same broken `ps -o cmd=` call, plus it filtered on its OWN pid as parent).
  */
+
+import { findSessionRoot, parsePs, selectOrphans } from "./stop-subprocess-orphan-select.ts";
 
 /**
  * Kill only PUEUE jobs owned by this session.
@@ -139,13 +141,24 @@ async function cleanupBackgroundJobs(): Promise<void> {
  * bystanders. Sibling precedent: cleanupPueueJobs() above was scoped to the
  * session long ago; this function was simply never given the same treatment.
  *
+ * ── 2026-12-05: the selector was still wrong, and killed live work. ────────
+ * The root was "the highest ancestor whose command line matches /claude/", which an IDE
+ * provider wrapper (`wrapper ... -- /path/to/claude ...`) also matches, so every process the
+ * wrapper launched, including other sessions' test runs, counted as ours; and the victim test
+ * was still the substring "stdin", which every pytest-xdist worker carries
+ * (`python -c 'exec(eval(sys.stdin.readline()))'`). Each turn end SIGKILLed all workers of any
+ * gate running under the wrapper. Now (see stop-subprocess-orphan-select.ts): the root is the
+ * nearest ancestor that IS the claude CLI by executable, and a victim is only a process that was
+ * reparented to init (ppid 1) in the root's session on the root's controlling terminal. A live,
+ * parented process is never killed and no command-line text is ever a reason to kill.
+ *
  * Set ITP_ORPHAN_CLEANUP_DRY_RUN=1 to report the kill set without killing.
  */
 async function cleanupOrphanedProcesses(): Promise<void> {
   try {
     console.warn("🧹 Cleaning up orphaned processes...");
 
-    const snapshot = Bun.spawnSync(["ps", "-eo", "pid=,ppid=,command="], {
+    const snapshot = Bun.spawnSync(["ps", "-eo", "pid=,ppid=,sid=,tty=,args="], {
       stdout: "pipe",
       stderr: "ignore",
     });
@@ -154,33 +167,8 @@ async function cleanupOrphanedProcesses(): Promise<void> {
       return;
     }
 
-    const parentOf = new Map<number, number>();
-    const childrenOf = new Map<number, number[]>();
-    const commandOf = new Map<number, string>();
-
-    for (const line of snapshot.stdout.toString().split("\n")) {
-      const m = line.match(/^\s*(\d+)\s+(\d+)\s+(.*)$/);
-      if (!m) continue;
-      const pid = Number(m[1]);
-      const ppid = Number(m[2]);
-      parentOf.set(pid, ppid);
-      commandOf.set(pid, m[3]);
-      const sibs = childrenOf.get(ppid) ?? [];
-      sibs.push(pid);
-      childrenOf.set(ppid, sibs);
-    }
-
-    // Walk our own ancestry and take the HIGHEST ancestor that is still a
-    // `claude` process — that is this session's root. Anything outside its
-    // subtree belongs to someone else.
-    let sessionRoot: number | null = null;
-    let cursor: number | undefined = process.pid;
-    const visited = new Set<number>();
-    while (cursor && cursor > 1 && !visited.has(cursor)) {
-      visited.add(cursor);
-      if (/(^|\/)claude(\s|$)/.test(commandOf.get(cursor) ?? "")) sessionRoot = cursor;
-      cursor = parentOf.get(cursor);
-    }
+    const table = parsePs(snapshot.stdout.toString());
+    const sessionRoot = findSessionRoot(table, process.pid);
 
     if (sessionRoot === null) {
       // We could not establish which tree is ours. The old code would have
@@ -189,20 +177,8 @@ async function cleanupOrphanedProcesses(): Promise<void> {
       return;
     }
 
-    // Collect descendants of our root, excluding ourselves and our own ancestors.
-    const ours = new Set<number>();
-    const queue = [...(childrenOf.get(sessionRoot) ?? [])];
-    while (queue.length > 0) {
-      const pid = queue.pop() as number;
-      if (ours.has(pid) || visited.has(pid)) continue;
-      ours.add(pid);
-      for (const child of childrenOf.get(pid) ?? []) queue.push(child);
-    }
-
-    const victims = [...ours].filter((pid) => {
-      const c = commandOf.get(pid) ?? "";
-      return c.includes("/dev/tty") || c.includes("stdin");
-    });
+    const victims = selectOrphans(table, sessionRoot, process.pid);
+    const commandOf = (pid: number): string => table.get(pid)?.args ?? "";
 
     if (victims.length === 0) {
       console.warn("   ✓ No orphaned TTY holders in this session's tree");
@@ -211,7 +187,7 @@ async function cleanupOrphanedProcesses(): Promise<void> {
 
     if (process.env.ITP_ORPHAN_CLEANUP_DRY_RUN === "1") {
       console.warn(`   ⚠️  DRY RUN — would kill ${victims.length} pid(s) under ${sessionRoot}:`);
-      for (const pid of victims) console.warn(`        ${pid}  ${(commandOf.get(pid) ?? "").slice(0, 120)}`);
+      for (const pid of victims) console.warn(`        ${pid}  ${commandOf(pid).slice(0, 120)}`);
       return;
     }
 
