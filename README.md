@@ -2,7 +2,7 @@
 
 Claude Code Skills Marketplace: Meta-skills, foundational tools and workflow hooks for Claude Code.
 
-[![Plugins](https://img.shields.io/badge/plugins-43-green.svg)](#plugins)
+[![Plugins](https://img.shields.io/badge/plugins-44-green.svg)](#plugins)
 [![Version](https://img.shields.io/github/package-json/v/terrylica/cc-skills.svg)](./CHANGELOG.md)
 [![License](https://img.shields.io/badge/license-MIT-yellow.svg)](./LICENSE)
 
@@ -43,6 +43,7 @@ Claude Code Skills Marketplace: Meta-skills, foundational tools and workflow hoo
 | [quality-tools](./plugins/quality-tools/)               | Code quality and validation: clone detection, dead-code, multi-agent E2E + performance profiling, ClickHouse architect, refactoring guide                                                                                                                                                               | quality       |
 | [quant-research](./plugins/quant-research/)             | Quantitative research: SOTA range bar metrics, Sharpe ratios, ML prediction quality, WFO epochs                                                                                                                                                                                                         | trading       |
 | [rust-tools](./plugins/rust-tools/)                     | Rust dependency audit + SOTA Rust arsenal reference                                                                                                                                                                                                                                                     | development   |
+| [sevs](./plugins/sevs/)                                 | SEVS Core v0.1.0 (a proposal, not an industry standard): a shared vocabulary of 56 evaluation criteria, measurement semantics, three notations, JSON Schemas and a validator, with the Braille Tally as one display | productivity  |
 | [ssh-tunnel-companion](./plugins/ssh-tunnel-companion/) | macOS launchd companion for SSH tunnels (Tailscale + CF Access) — see plugin's CLAUDE.md for the SSoT on tunnel architecture                                                                                                                                                                            | devops        |
 | [staff-onboarding](./plugins/staff-onboarding/)         | Organisation-agnostic Google Workspace staff onboarding through a chat conversation: one generic skill, a profile per organisation, a name-free lessons log that becomes pull requests                                                                                                                  | productivity  |
 | [statusline-tools](./plugins/statusline-tools/)         | Custom Claude Code status line with git status indicators + global ignore patterns + session-info reporter                                                                                                                                                                                              | utilities     |
@@ -65,8 +66,8 @@ Run these commands in your **terminal** (not inside Claude Code):
 # 1. Add the cc-skills marketplace
 claude plugin marketplace add terrylica/cc-skills
 
-# 2. Install all 43 plugins (one-liner, alphabetically ordered; the set matches marketplace.json, whose own order is not alphabetical)
-for p in agent-reach arxiv-source-first asciinema-tools braille-tally calcom-commander chatgpt-archive chrome-profiles cli-anything crucible devops-tools doc-tools dotfiles-tools floating-clock garch-volatility-toolkit gemini-deep-research gh-tools git-town-workflow gmail-commander html-showcase itp itp-hooks link-tools macos-font-defaults macos-permissions macro-keyboard media-tools mql5 notes-commander openwolf orca-tools plugin-dev productivity-tools pushover-commander quality-tools quant-research rust-tools ssh-tunnel-companion staff-onboarding statusline-tools tlg unlimited-ocr web-forge whatsapp-commander; do
+# 2. Install all 44 plugins (one-liner, alphabetically ordered; the set matches marketplace.json, whose own order is not alphabetical)
+for p in agent-reach arxiv-source-first asciinema-tools braille-tally calcom-commander chatgpt-archive chrome-profiles cli-anything crucible devops-tools doc-tools dotfiles-tools floating-clock garch-volatility-toolkit gemini-deep-research gh-tools git-town-workflow gmail-commander html-showcase itp itp-hooks link-tools macos-font-defaults macos-permissions macro-keyboard media-tools mql5 notes-commander openwolf orca-tools plugin-dev productivity-tools pushover-commander quality-tools quant-research rust-tools sevs ssh-tunnel-companion staff-onboarding statusline-tools tlg unlimited-ocr web-forge whatsapp-commander; do
   claude plugin install "$p@cc-skills"
 done
 
@@ -463,8 +464,8 @@ Marketplace plugin commands display with the `plugin:command` format:
 ```text
 cc-skills/
 ├── .claude-plugin/
-│   └── marketplace.json          # Plugin registry (43 plugins) — SSoT
-├── plugins/                      # 43 marketplace plugins (each with its own CLAUDE.md)
+│   └── marketplace.json          # Plugin registry (44 plugins) — SSoT
+├── plugins/                      # 44 marketplace plugins (each with its own CLAUDE.md)
 │   ├── itp/                      # ADR-driven 4-phase development workflow
 │   ├── itp-hooks/                # Workflow enforcement + code-correctness hooks
 │   ├── plugin-dev/               # Plugin / skill architecture meta-tools

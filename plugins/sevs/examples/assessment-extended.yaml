@@ -1,0 +1,29 @@
+sevs:
+  version: "0.1.0"
+  subject: { type: issue, ref: "#1023" }
+  context: { profile: infrastructure, objective: improve-system-reliability, perspective: prospective }
+  extensions:
+    infra.recovery_time: { code: "infra:RTO", name: Estimated Recovery Time, question: How long until service is restored?, unit: minutes }
+  assessments:
+    IMP:
+      value: 5
+      scale: ordinal-5
+      confidence: 4
+      basis: judgment
+      rationale: Failure would affect core system functionality.
+    EFF:
+      value: 8
+      type: ratio
+      unit: person-hours
+      confidence: 3
+      basis: estimate
+      rationale: Estimated from implementation scope and previous comparable changes.
+    RRD:
+      value: 4
+      confidence: 4
+      evidence: ["issues/1023", "docs/architecture/risk-register.md"]
+    DDL: { value: "2027-01-15", type: timestamp }
+    "infra:RTO": { value: 30, type: duration, unit: minutes, basis: estimate }
+    LIK: { status: unavailable, reason: no incident history exists }
+    SEC: { status: not-applicable, reason: no security requirement applies }
+  provenance: { assessor: maintenance-agent, assessed_at: "2026-12-04", review_required: false }
