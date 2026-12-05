@@ -1,7 +1,7 @@
 """Completeness check: fails loudly when anything the source held is missing from the archive.
 
 Every expectation is recomputed from the *source* conversation (rebuilt from the archive or, better,
-re-decoded from the saved raw HTML), by code paths separate from the derivations they audit.
+re-read from the saved share JSON), by code paths separate from the derivations they audit.
 """
 
 from __future__ import annotations
@@ -12,8 +12,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .normalise import CITE_MARKER_RE, flatten_content, reconstruct_raw, sha256_of
-from .turbo_stream import decode_page, extract_stream_text, find_conversation
-from .widgets import FENCE_RE
+from .share import parse_share_json
+from .widgets import strip_code
 from .witness import WitnessReport, check_witness
 
 CITE_KEYS = ("citations", "content_references", "genui_components", "search_result_groups", "model_dil_v2")
@@ -109,7 +109,7 @@ def _titles_and_publishers(raw: dict) -> set[str]:
 
 
 def _unfenced(text: str) -> str:
-    return FENCE_RE.sub("", text)
+    return strip_code(text)
 
 
 def source_path(raw: dict) -> list[str]:
@@ -132,11 +132,11 @@ def source_path(raw: dict) -> list[str]:
     return path[::-1]
 
 
-def check_archive(archive: dict, html: str | None = None, markdown: str | None = None, witness: str | None = None) -> Report:
+def check_archive(archive: dict, share_json: str | None = None, markdown: str | None = None, witness: str | None = None) -> Report:
     """Run every check; a check that cannot run is itself a failure, never a crash or a silent pass."""
     r = Report()
     try:
-        _check(r, archive, html, markdown)
+        _check(r, archive, share_json, markdown)
     except Exception as exc:  # noqa: BLE001 - surfaced as a FAIL line
         r.add("the check itself ran to the end", True, False, f"{type(exc).__name__}: {exc}")
     if witness is not None:
@@ -152,16 +152,16 @@ def _msg(archive: dict, nid: str) -> dict | None:
     return rec["message"] if rec else None
 
 
-def _check(r: Report, archive: dict, html: str | None, markdown: str | None) -> None:
+def _check(r: Report, archive: dict, share_json: str | None, markdown: str | None) -> None:
     rebuilt = reconstruct_raw(archive)
     r.add("lossless: archive rebuilds the source conversation", archive["source"]["raw_sha256"], sha256_of(rebuilt))
     raw = rebuilt
-    if html is not None:
+    if share_json is not None:
         try:
-            raw = find_conversation(decode_page(html))
-            r.add("lossless: re-decoding the saved raw HTML gives the same conversation", sha256_of(raw), archive["source"]["raw_sha256"])
+            raw = parse_share_json(share_json)
+            r.add("lossless: re-reading the saved share JSON gives the same conversation", sha256_of(raw), archive["source"]["raw_sha256"])
         except Exception as exc:  # noqa: BLE001 - reported, never swallowed
-            r.add("raw HTML still decodes", True, False, str(exc))
+            r.add("saved share JSON still parses", True, False, str(exc))
     mapping = raw["mapping"]
     nodes = archive["nodes"]
     r.add("node count", len(mapping), len(nodes))
@@ -236,10 +236,9 @@ def _check(r: Report, archive: dict, html: str | None, markdown: str | None) -> 
         flat = flatten_content(last_raw.get("content"))
         r.add("last message text equals the source", flat, (_msg(archive, last_id) or {"text": None})["text"])
         tail = CITE_MARKER_RE.sub("", flat).strip()[-60:]
-        if html is not None:
-            stream = extract_stream_text(html)
-            in_stream = tail in stream or json.dumps(tail, ensure_ascii=False)[1:-1] in stream or json.dumps(tail)[1:-1] in stream
-            r.add("last message tail is in the page's own stream", True, in_stream)
+        if share_json is not None:
+            in_source = json.dumps(tail, ensure_ascii=False)[1:-1] in share_json or json.dumps(tail)[1:-1] in share_json
+            r.add("last message tail is in the saved share JSON", True, in_source)
         if markdown is not None:
             r.add("last message (node id) is in the Markdown", True, last_id in markdown)
             r.add("last message tail is in the Markdown", True, tail in markdown)
@@ -259,8 +258,8 @@ def _check(r: Report, archive: dict, html: str | None, markdown: str | None) -> 
 
 def check_files(outdir: Path, witness: str | None = None) -> Report:
     archive = json.loads((outdir / "conversation.json").read_text(encoding="utf-8"))
-    html_path = outdir / "raw.html"
-    html = html_path.read_text(encoding="utf-8") if html_path.exists() else None
+    src_path = outdir / "share.json"
+    share_json = src_path.read_text(encoding="utf-8") if src_path.exists() else None
     md_path = outdir / "conversation.md"
     md = md_path.read_text(encoding="utf-8") if md_path.exists() else None
-    return check_archive(archive, html=html, markdown=md, witness=witness)
+    return check_archive(archive, share_json=share_json, markdown=md, witness=witness)

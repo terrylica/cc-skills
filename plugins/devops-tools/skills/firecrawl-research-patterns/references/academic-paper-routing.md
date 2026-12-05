@@ -253,7 +253,7 @@ const refs = await fetch(
 
 This table extends `Skill(gh-tools:research-archival)` URL routing, which covers:
 
-- ChatGPT share URLs → `chatgpt-archive` (curl + stream decode)
+- ChatGPT share URLs → `chatgpt-archive` (ChatGPT's share JSON via curl, headless-shell witness)
 - Gemini share URLs → Firecrawl
 - Claude artifacts → Firecrawl
 
