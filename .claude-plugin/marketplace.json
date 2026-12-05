@@ -1080,6 +1080,27 @@
         "sparkline"
       ],
       "strict": false
+    },
+    {
+      "name": "sevs",
+      "description": "SEVS Core v0.1.0 (a proposal, not an industry standard): a shared vocabulary of 56 evaluation criteria for software engineering artifacts, measurement semantics (magnitude not verdict; unknown, unavailable and not-applicable kept apart; ordinal-5 and ordinal-8), Compact/Structured/Extended notations, namespaced extensions, JSON Schemas for assessment, profile and decision record, and a validator CLI",
+      "version": "35.4.2",
+      "source": "./plugins/sevs",
+      "category": "productivity",
+      "author": {
+        "name": "terrylica",
+        "url": "https://github.com/terrylica"
+      },
+      "keywords": [
+        "sevs",
+        "evaluation-vocabulary",
+        "prioritization",
+        "mcda",
+        "json-schema",
+        "assessment",
+        "braille-tally"
+      ],
+      "strict": false
     }
   ]
 }

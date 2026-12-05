@@ -1,0 +1,248 @@
+# SEVS Core vocabulary, v0.1.0 (a proposal, not an outside industry standard).
+# Machine-readable registry; the normative text is spec/SPECIFICATION.md. Core codes are
+# never redefined: extend with namespaced codes instead (SPECIFICATION.md section 7).
+# Source: the proposal in the owner's ChatGPT conversation (see the plugin README); the
+# parameter names, codes and questions below are copied from its section 3.
+sevs_vocabulary:
+  version: "0.1.0"
+  status: proposal
+  domains:
+    A: "Value and significance"
+    B: "Time and urgency"
+    C: "Implementation and resource requirements"
+    D: "Risk and safety"
+    E: "Dependencies and execution readiness"
+    F: "Software engineering quality"
+    G: "Knowledge and epistemic quality"
+  criteria:
+  - code: IMP
+    name: "Importance"
+    domain: A
+    question: "How consequential is this to the relevant objectives?"
+  - code: VAL
+    name: "Value"
+    domain: A
+    question: "How much benefit would successful implementation create?"
+  - code: RCH
+    name: "Reach"
+    domain: A
+    question: "How many users, components or systems would benefit?"
+  - code: ALN
+    name: "Strategic Alignment"
+    domain: A
+    question: "How closely does this align with established objectives?"
+  - code: PNL
+    name: "Penalty"
+    domain: A
+    question: "What negative consequences arise if this remains unresolved?"
+  - code: OPP
+    name: "Opportunity Enablement"
+    domain: A
+    question: "What future opportunities would this unlock?"
+  - code: LRN
+    name: "Learning Value"
+    domain: A
+    question: "How much useful knowledge or uncertainty reduction would this provide?"
+  - code: URG
+    name: "Urgency"
+    domain: B
+    question: "How sensitive is the outcome to postponement?"
+  - code: COD
+    name: "Cost of Delay"
+    domain: B
+    question: "How much value is lost per unit of delay?"
+    typical_types: [monetary-rate]
+  - code: DUR
+    name: "Duration"
+    domain: B
+    question: "How much elapsed time is required?"
+    typical_types: [duration]
+  - code: AGE
+    name: "Age"
+    domain: B
+    question: "How long has this remained outstanding?"
+    typical_types: [duration]
+  - code: DDL
+    name: "Deadline"
+    domain: B
+    question: "By what date must this be completed?"
+    typical_types: [timestamp]
+  - code: EFF
+    name: "Effort"
+    domain: C
+    question: "How much work is required?"
+    typical_types: [ordinal, ratio]
+  - code: CPX
+    name: "Complexity"
+    domain: C
+    question: "How technically or cognitively difficult is this?"
+  - code: CST
+    name: "Cost"
+    domain: C
+    question: "How much financial or computational expenditure is required?"
+  - code: RES
+    name: "Resource Demand"
+    domain: C
+    question: "How many constrained resources are required?"
+  - code: FRI
+    name: "Implementation Friction"
+    domain: C
+    question: "How much procedural, organizational or environmental resistance exists?"
+  - code: AUT
+    name: "Automatability"
+    domain: C
+    question: "To what extent can this be completed autonomously?"
+    typical_types: [ordinal, percentage]
+  - code: HUM
+    name: "Human Dependency"
+    domain: C
+    question: "To what extent does this require human intervention?"
+  - code: RSK
+    name: "Implementation Risk"
+    domain: D
+    question: "What adverse consequences could implementation introduce?"
+  - code: SEV
+    name: "Severity"
+    domain: D
+    question: "How serious are the consequences of the relevant failure?"
+  - code: LIK
+    name: "Likelihood"
+    domain: D
+    question: "How probable is the specified adverse event?"
+    typical_types: [ordinal, probability]
+  - code: EXP
+    name: "Exposure"
+    domain: D
+    question: "To what extent is the system currently exposed to the risk?"
+  - code: RRD
+    name: "Risk Reduction"
+    domain: D
+    question: "How much existing risk would successful completion eliminate?"
+  - code: REV
+    name: "Reversibility"
+    domain: D
+    question: "How easily could the change be reversed?"
+  - code: BLR
+    name: "Blast Radius"
+    domain: D
+    question: "How extensively could a failure propagate?"
+  - code: SEC
+    name: "Security Posture"
+    domain: D
+    question: "How adequately are applicable security requirements satisfied?"
+  - code: CMP
+    name: "Compliance"
+    domain: D
+    question: "To what extent are applicable obligations satisfied?"
+  - code: DEP
+    name: "Dependency Impact"
+    domain: E
+    question: "How much other work would completion unblock?"
+  - code: RDY
+    name: "Readiness"
+    domain: E
+    question: "To what extent are prerequisites satisfied?"
+  - code: CPL
+    name: "Coupling"
+    domain: E
+    question: "How strongly is this connected to other components?"
+  - code: IND
+    name: "Independence"
+    domain: E
+    question: "To what extent can this be executed independently?"
+  - code: PAR
+    name: "Parallelizability"
+    domain: E
+    question: "To what extent can this be executed concurrently?"
+  - code: CRT
+    name: "Criticality"
+    domain: E
+    question: "How essential is this to continued system or project operation?"
+  - code: COR
+    name: "Correctness"
+    domain: F
+    question: "To what extent does this satisfy its specification?"
+  - code: REL
+    name: "Reliability"
+    domain: F
+    question: "How consistently does this behave as intended?"
+  - code: MNT
+    name: "Maintainability"
+    domain: F
+    question: "How easily can this be understood, modified and maintained?"
+  - code: TST
+    name: "Testability"
+    domain: F
+    question: "How effectively can its behaviour be verified?"
+  - code: PER
+    name: "Performance"
+    domain: F
+    question: "To what extent does this satisfy performance objectives?"
+  - code: SCL
+    name: "Scalability"
+    domain: F
+    question: "How effectively can this accommodate increased demand?"
+  - code: EXT
+    name: "Extensibility"
+    domain: F
+    question: "How easily can this accommodate future functionality?"
+  - code: DEB
+    name: "Technical Debt"
+    domain: F
+    question: "How much outstanding technical debt exists within the assessed scope?"
+  - code: ROB
+    name: "Robustness"
+    domain: F
+    question: "How well does this tolerate unexpected conditions?"
+  - code: OBS
+    name: "Observability"
+    domain: F
+    question: "How effectively can internal behaviour be understood externally?"
+  - code: PRT
+    name: "Portability"
+    domain: F
+    question: "How easily can this operate in different environments?"
+  - code: REU
+    name: "Reusability"
+    domain: F
+    question: "To what extent can this be reused elsewhere?"
+  - code: INT
+    name: "Interoperability"
+    domain: F
+    question: "How effectively does this integrate with other systems?"
+  - code: CNF
+    name: "Confidence"
+    domain: G
+    question: "How confident is the evaluator in the assessment?"
+  - code: EVD
+    name: "Evidence Strength"
+    domain: G
+    question: "How strongly does available evidence support the assessment?"
+  - code: UNC
+    name: "Uncertainty"
+    domain: G
+    question: "How much material uncertainty remains?"
+  - code: CLR
+    name: "Clarity"
+    domain: G
+    question: "How unambiguous is the relevant information?"
+  - code: COV
+    name: "Coverage"
+    domain: G
+    question: "To what extent is the relevant scope addressed?"
+  - code: ACC
+    name: "Accuracy"
+    domain: G
+    question: "How closely does the information correspond to verified facts?"
+  - code: FRS
+    name: "Freshness"
+    domain: G
+    question: "How current is the information?"
+  - code: TRC
+    name: "Traceability"
+    domain: G
+    question: "How effectively can conclusions be traced to their sources?"
+  - code: RPD
+    name: "Reproducibility"
+    domain: G
+    question: "How reliably can the results be independently reproduced?"

@@ -1,0 +1,11 @@
+sevs:
+  version: "0.1.0"
+  scale: ordinal-8
+  perspective: prospective
+  subject: { type: issue, ref: "#1023" }
+  criteria:
+    IMP: 8
+    URG: 6
+    EFF: 2
+    CPX: 3
+    CNF: { status: unknown, reason: "not yet reviewed" }
