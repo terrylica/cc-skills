@@ -35,7 +35,7 @@ import { Logger, LogLevel } from "./vendor/telegram.js";
 import { StringSession } from "./vendor/telegram.js";
 import { OP_SA_TOKEN_UNCONFIGURED_HINT, resolveOpSaToken } from "./op-sa-token.ts";
 import { PROFILES_RELATIVE_PATH, unknownProfileMessage } from "./profile-hint.ts";
-import { applyFooter, FooterError, loadBotRegistry, resolveBot } from "./session-footer.ts";
+import { applyFooter, FooterError, isBotSession, loadBotRegistry, resolveBot } from "./session-footer.ts";
 import {
   badLinks,
   bareLinks,
@@ -342,9 +342,11 @@ function withFooter(message: string, flags: Flags, mode: string | undefined): st
     // The footer is ONE italic line (`<i>` in --html, `__…__` in the default markdown mode). A bot session (ORCA_BOT_NAME /
     // ORCA_BOT_ID or --bot-name / --bot-id) has its name in that line, taken from its id when a bot registry is given
     // (--bot-registry or TLG_BOT_REGISTRY), as the relay takes it.
+    const botFlags = { botName: flags.get("--bot-name"), botId: flags.get("--bot-id") };
+    // Read the registry only for a bot's send, so a person's send never depends on it.
     const registryPath = flags.get("--bot-registry") ?? process.env.TLG_BOT_REGISTRY;
-    const registry = registryPath ? loadBotRegistry(registryPath) : null;
-    const bot = resolveBot(process.env, { botName: flags.get("--bot-name"), botId: flags.get("--bot-id") }, registry);
+    const registry = registryPath && isBotSession(process.env, botFlags) ? loadBotRegistry(registryPath) : null;
+    const bot = resolveBot(process.env, botFlags, registry);
     return applyFooter(message, {
       noFooter: flags.has("--no-footer"),
       context: flags.get("--context"),
