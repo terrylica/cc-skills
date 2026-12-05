@@ -1,3 +1,20 @@
+# [35.5.0](https://github.com/terrylica/cc-skills/compare/v35.4.2...v35.5.0) (2026-12-05)
+
+
+### Bug Fixes
+
+* **sevs:** validate Compact output, reject NaN, no Compact title default ([a2fb20e](https://github.com/terrylica/cc-skills/commit/a2fb20e17978128b74c998dd2d030460c9726de2))
+
+compact format now validates the assessment and refuses levels outside the declared scale or not whole. NaN and Infinity fail every numeric type and the bundled schema validator. Spec, skill and README say a profile chooses where Compact appears, that it is not a default for titles, and that repositories using the Braille Tally keep titles as the glyph alone. Also: the first three claims are the living sources, the ISPOR title as the source has it, a table of differences from the v0.1.0 text, duplicate extension codes rejected, a missing file exits 2.
+
+
+
+### Features
+
+* **sevs:** SEVS Core v0.1.0 evaluation vocabulary, schemas, validator ([fd0c955](https://github.com/terrylica/cc-skills/commit/fd0c95504de83185ff6a3fad4f3b0fd51b7f0b63))
+
+Adds the sevs plugin beside braille-tally: the normative specification (vocabulary of 56 criteria in domains A to G, measurement semantics, Compact, Structured and Extended notations, namespaced extensions), vocabulary.yaml, JSON Schemas for an assessment, a profile and a decision record, a validator CLI and tests. SEVS is stated as a proposal from a conversation, not an outside industry standard. A tally cell is specified as a display of one criterion on ordinal-8, flipped to 9 minus the value where the preference is minimize; braille-tally itself is unchanged.
+
 ## [35.4.2](https://github.com/terrylica/cc-skills/compare/v35.4.1...v35.4.2) (2026-12-04)
 
 
