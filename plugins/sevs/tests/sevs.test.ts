@@ -163,6 +163,40 @@ describe("compact notation", () => {
   });
 });
 
+describe("review fixes", () => {
+  const A = (body: string) => `sevs:\n  version: "0.1.0"\n${body}`;
+  test("compact format refuses out-of-range, zero, negative and fractional levels instead of emitting them", () => {
+    for (const v of ["9", "0", "-2", "3.5"]) expect(() => formatCompact(yaml(A(`  criteria:\n    IMP: ${v}`)))).toThrow(/cannot be written|cannot carry/);
+    expect(() => formatCompact(yaml(A("  criteria:\n    IMP: { value: 6 }")))).toThrow(/1 to 5 on ordinal-5/);
+    expect(formatCompact(yaml(A("  scale: ordinal-8\n  criteria:\n    IMP: 8")))).toBe("[SEVS/8 IMP8]");
+  });
+  test("the CLI validates before it formats, so invalid input exits non-zero with the reason", async () => {
+    const f = `${(await Bun.$`mktemp -d`.text()).trim()}/a.yaml`;
+    await Bun.write(f, A("  criteria:\n    IMP: 9\n    URG: 0\n    EFF: -2\n"));
+    const r = await cli("compact", "format", f);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain("assessment is invalid");
+    expect(r.out).not.toContain("[SEVS");
+  });
+  test("NaN and Infinity are rejected for every numeric type, in YAML and by the schema validator", async () => {
+    for (const [type, extra] of [["ratio", ", unit: h"], ["percentage", ""], ["probability", ""], ["duration", ", unit: h"], ["monetary-rate", ", unit: CAD/day"]])
+      for (const n of [".nan", ".inf", "-.inf"]) {
+        const e = await bad(A(`  criteria:\n    EFF: { value: ${n}, type: ${type}${extra} }`));
+        expect(e).not.toBe("");
+      }
+    expect(await bad(A("  criteria:\n    EFF: { value: { min: .nan, max: 4 }, type: interval, unit: h }"))).not.toBe("");
+    expect(await bad(A("  criteria:\n    EFF: { value: { min: 1, max: .inf }, type: interval, unit: h }"))).not.toBe("");
+    expect(validate({ type: "number" }, Number.NaN)).toHaveLength(1);
+    expect(validate({ type: "number" }, Number.POSITIVE_INFINITY)).toHaveLength(1);
+    expect(await bad(A("  criteria:\n    EFF: { value: 12, type: ratio, unit: h }"))).toBe("");
+  });
+  test("two extensions may not declare the same code", async () => {
+    const e = "  extensions:\n    a: { code: 'q:FCT', name: A, question: Q }\n    b: { code: 'q:FCT', name: B, question: Q }\n";
+    expect(await bad(A(e + "  criteria:\n    'q:FCT': 3"))).toContain("same code");
+  });
+  test("a missing file is a usage error (exit 2)", async () => expect((await cli("validate", "/nonexistent/x.yaml")).code).toBe(2));
+});
+
 describe("Braille Tally display", () => {
   test("a cell is the ordinal-8 value, flipped to 9 minus it where the profile minimizes", () => {
     expect(tallyLevel(8, "ordinal-8", "maximize")).toBe(8);

@@ -26,7 +26,8 @@ export function unsupportedKeywords(schema: unknown, found = new Set<string>()):
 
 const typeOf = (v: unknown): string =>
   v === null ? "null" : Array.isArray(v) ? "array" : Number.isInteger(v) ? "integer" : typeof v === "number" ? "number" : typeof v;
-const isType = (v: unknown, t: string) => (t === "number" ? typeof v === "number" : typeOf(v) === t);
+// NaN and Infinity are not JSON numbers; a YAML .nan or .inf must not pass as one.
+const isType = (v: unknown, t: string) => (t === "number" ? typeof v === "number" && Number.isFinite(v) : typeOf(v) === t);
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
 function resolve(root: Schema, ref: string): Schema {

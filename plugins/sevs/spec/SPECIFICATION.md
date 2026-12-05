@@ -110,13 +110,13 @@ One assessment has three representations; they carry the same vocabulary and dif
 
 | Notation | Purpose | Example |
 | --- | --- | --- |
-| Compact | Titles and human scanning | `[SEVS IMP5 URG4 EFF2]` |
+| Compact | Human scanning, where a profile puts it | `[SEVS IMP5 URG4 EFF2]` |
 | Structured | Machine consumption | YAML or JSON |
 | Extended | Evidence and decision traceability | a Structured document with `assessments` |
 
 ### 5.1 Compact
 
-A prefix at the start of a title, followed by a space: `[SEVS IMP5 URG5 EFF1] Fix authentication bypass`. The grammar:
+A prefix at the start of a line of text, followed by a space: `[SEVS IMP5 URG5 EFF1] Fix authentication bypass`. This is the display notation of the v0.1.0 proposal, and it is not a default for titles: **a profile chooses where Compact appears, if anywhere.** Where a Braille Tally title rule applies (a repository whose issue titles start with a tally, glyph alone), the title carries the tally and the SEVS codes go in the body or a structured field; Compact is for places with no such rule. The grammar:
 
 ```
 ^\[SEVS(?:/(5|8))?((?: (?:[a-z][a-z0-9-]*:)?[A-Z]{3}(?:[1-8]|[?!-]))+)\]\s+
@@ -126,6 +126,7 @@ A prefix at the start of a title, followed by a space: `[SEVS IMP5 URG5 EFF1] Fi
 - Each token is a code and one level digit, or a status mark: `?` unknown, `!` unavailable, `-` not applicable.
 - A parser MUST verify that Core codes are registered and MUST reject a duplicated criterion.
 - Compact carries ordinal values and statuses only. A criterion with a unit, a type other than ordinal or a second scale needs Structured, and a writer MUST refuse it rather than drop it.
+- A writer MUST validate the levels against the declared scale before writing: a level outside it, or not a whole number, is refused, not emitted.
 - Compact is a display format. It is not a query language of any host that shows it.
 
 ### 5.2 Structured
@@ -165,6 +166,20 @@ SEVS-CNF: 4
 ```
 
 A trailer is `SEVS-` and the code, with a value that is a level on the declared scale or a status word. A namespaced code is written `SEVS-<namespace>-<CODE>`. `git log -1 --format=%B | git interpret-trailers --parse` reads them.
+
+### 5.5 Differences from the v0.1.0 text
+
+The proposal's text is the base. These are additions or changes made when writing this specification, listed so that a reader can tell them from the original:
+
+| Item | Proposal | This specification |
+| --- | --- | --- |
+| Compact header and grammar | `[SEVS …]` with levels 1 to 5 only | also `[SEVS/8 …]` with levels 1 to 8, status marks `?` `!` `-`, and namespaced tokens; the proposal's examples still parse |
+| Where Compact appears | "Titles and human scanning" | a profile chooses; not a default for titles (section 5.1) |
+| Trailers | `SEVS-Version`, `SEVS-<CODE>`, `SEVS-Assessment` | adds `SEVS-Scale` and the form `SEVS-<namespace>-<CODE>` |
+| `ordinal-8` | named as a scale of the Braille Tally users | defined in section 4.1 with its level wording |
+| Extension declaration | `code`, `name`, optionally `question` and `unit` | `question` is required; extension codes are `namespace:` and three capitals |
+| Tally display | not in the proposal | section 9, including the informative ordinal-5 map (1, 3, 4, 6, 8) |
+| Criteria per artifact, example profiles | tables of suggestions | not adopted |
 
 ## 6. Extension mechanism
 
@@ -217,7 +232,7 @@ The [Braille Tally](../../braille-tally/skills/braille-tally/SKILL.md) is a disp
 
 ```bash
 sevs levels examples/assessment.yaml examples/profile.yaml --axes IMP,URG,EFF   # 8 6 7
-braille-tally tally 8 6 7                                                        # ⣿⣶⣾
+bun "$(cc-plugin-root braille-tally)/scripts/braille-tally.ts" tally 8 6 7        # ⣿⣶⣾
 ```
 
 ## 10. Conformance and versioning
@@ -229,9 +244,9 @@ braille-tally tally 8 6 7                                                       
 
 ## 11. References for claims about outside standards
 
-Each is quoted verbatim and was fetched on 2026-12-05. The first four sources are living documents that the publisher can edit, so the quote is the claim that was checked; the Conventional Commits source is pinned to a commit.
+Each is quoted verbatim and was fetched on 2026-12-05. The first three claims rest on living documents that the publisher can edit, so the quote is what was checked; the git source is pinned to the tag `v2.47.0` and the Conventional Commits source to a commit.
 
-1. **MCDA is a set of techniques for decisions with several criteria.** Thokala et al., "Multiple Criteria Decision Analysis for Health Care Decision Making: An Introduction", ISPOR MCDA Emerging Good Practices Task Force Report 1, *Value in Health* 19(1), [doi:10.1016/j.jval.2015.12.003](https://doi.org/10.1016/j.jval.2015.12.003), abstract at [Europe PMC](https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=EXT_ID:26797229&format=json&resultType=core): "a set of techniques, known under the collective heading multiple criteria decision analysis (MCDA), are useful for this purpose". This is why a profile selects a method and SEVS does not fix one. The report is about health care; SEVS borrows the general idea only.
+1. **MCDA is a set of techniques for decisions with several criteria.** Thokala et al., "Multiple Criteria Decision Analysis for Health Care Decision Making--An Introduction: Report 1 of the ISPOR MCDA Emerging Good Practices Task Force", *Value in Health* 19(1), [doi:10.1016/j.jval.2015.12.003](https://doi.org/10.1016/j.jval.2015.12.003), abstract at [Europe PMC](https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=EXT_ID:26797229&format=json&resultType=core): "a set of techniques, known under the collective heading multiple criteria decision analysis (MCDA), are useful for this purpose". This is why a profile selects a method and SEVS does not fix one. The report is about health care; SEVS borrows the general idea only.
 2. **ISPOR's report surveys the methods and steps, not one algorithm.** Same source: "provides an overview of the principal methods of MCDA; and describes the key steps involved".
 3. **JSON Schema describes the structure of JSON data.** "JSON Schema: A Media Type for Describing JSON Documents", the 2020-12 core specification, [json-schema.org/draft/2020-12/json-schema-core](https://json-schema.org/draft/2020-12/json-schema-core): "JSON Schema defines the media type "application/schema+json", a JSON-based format for describing the structure of JSON data."
 4. **Git trailers are key and value lines at the end of a commit message.** `git-interpret-trailers` documentation, [git v2.47.0](https://raw.githubusercontent.com/git/git/v2.47.0/Documentation/git-interpret-trailers.txt): "Add or parse 'trailer' lines that look similar to RFC 822 e-mail headers, at the end of the otherwise free-form part of a commit message."
