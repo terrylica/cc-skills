@@ -149,7 +149,7 @@ async function cleanupBackgroundJobs(): Promise<void> {
  * (`python -c 'exec(eval(sys.stdin.readline()))'`). Each turn end SIGKILLed all workers of any
  * gate running under the wrapper. Now (see stop-subprocess-orphan-select.ts): the root is the
  * nearest ancestor that IS the claude CLI by executable, and a victim is only a process that was
- * reparented to init (ppid 1) in the root's session on the root's controlling terminal. A live,
+ * reparented to init (ppid 1) on the root's controlling terminal. A live,
  * parented process is never killed and no command-line text is ever a reason to kill.
  *
  * Set ITP_ORPHAN_CLEANUP_DRY_RUN=1 to report the kill set without killing.
@@ -158,7 +158,7 @@ async function cleanupOrphanedProcesses(): Promise<void> {
   try {
     console.warn("🧹 Cleaning up orphaned processes...");
 
-    const snapshot = Bun.spawnSync(["ps", "-eo", "pid=,ppid=,sid=,tty=,args="], {
+    const snapshot = Bun.spawnSync(["ps", "-eo", "pid=,ppid=,tty=,args="], {
       stdout: "pipe",
       stderr: "ignore",
     });
