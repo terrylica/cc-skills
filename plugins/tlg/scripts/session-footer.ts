@@ -161,6 +161,16 @@ export function registeredName(reg: BotRegistry, id: string, given?: string): { 
   return { name };
 }
 
+/** Does this session carry any bot signal (ORCA_BOT_NAME / ORCA_BOT_ID, or a --bot-name / --bot-id flag)? */
+export function isBotSession(
+  env: Record<string, string | undefined>,
+  flags: { botName?: string | undefined; botId?: string | undefined } = {},
+): boolean {
+  return (
+    flags.botName !== undefined || flags.botId !== undefined || Boolean(env.ORCA_BOT_NAME?.trim()) || Boolean(env.ORCA_BOT_ID?.trim())
+  );
+}
+
 /**
  * Is this session a bot's? None of the signals set: null (a person's session). Any one set: the id and the session must be
  * present and valid. With a `registry` the name is the one registered under the id (a given name that differs, or an id not
@@ -171,11 +181,11 @@ export function resolveBot(
   flags: { botName?: string | undefined; botId?: string | undefined } = {},
   registry: BotRegistry | null = null,
 ): BotIdentity | null {
-  const given = (flags.botName ?? env.ORCA_BOT_NAME ?? "").trim();
-  const id = (flags.botId ?? env.ORCA_BOT_ID ?? "").trim();
-  if (!given && !id && flags.botName === undefined && flags.botId === undefined) {
+  if (!isBotSession(env, flags)) {
     return null;
   }
+  const given = (flags.botName ?? env.ORCA_BOT_NAME ?? "").trim();
+  const id = (flags.botId ?? env.ORCA_BOT_ID ?? "").trim();
   const session = (env.CLAUDE_CODE_SESSION_ID ?? "").trim();
   const missing: string[] = [];
   const idOk = short8(id) !== null;

@@ -8,6 +8,7 @@ import {
   FOOTER_RE,
   FooterError,
   footerLine,
+  isBotSession,
   loadBotRegistry,
   localTimestamp,
   ownTextProblem,
@@ -191,6 +192,12 @@ describe("resolveBot without a registry: the given name", () => {
   const full = { ORCA_BOT_NAME: "Example Bot", ORCA_BOT_ID: "a1b2c3d4", CLAUDE_CODE_SESSION_ID: SID };
   test("none of the signals: a person's session", () => {
     expect(resolveBot({ CLAUDE_CODE_SESSION_ID: SID })).toBeNull();
+  });
+  test("isBotSession: any one signal, blank values are none (a person's send never reads the registry)", () => {
+    expect(isBotSession({ CLAUDE_CODE_SESSION_ID: SID })).toBe(false);
+    expect(isBotSession({ ORCA_BOT_NAME: " ", ORCA_BOT_ID: "" })).toBe(false);
+    expect(isBotSession({ ORCA_BOT_ID: "a1b2c3d4" })).toBe(true);
+    expect(isBotSession({}, { botName: "" })).toBe(true);
   });
   test("environment or flags make a bot; name, id and session are then required", () => {
     expect(resolveBot(full)).toEqual({ name: "Example Bot", id: "a1b2c3d4", session: SID });
