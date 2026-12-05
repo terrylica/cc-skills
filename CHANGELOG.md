@@ -1,3 +1,19 @@
+## [35.6.1](https://github.com/terrylica/cc-skills/compare/v35.6.0...v35.6.1) (2026-12-05)
+
+
+### Bug Fixes
+
+* **gmail-commander:** no consent page without a client or a TTY ([ea48e31](https://github.com/terrylica/cc-skills/commit/ea48e31a39badae41127f81da360b8147cc04b1d))
+
+On 2026-12-05 an agent ran the gmail CLI in a loop over every token base. Two bases had a 2-byte `{}` app-credentials cache, written months earlier when their 1Password item had no client_id or client_secret: `saveAppCredentials` stringified undefined values, `loadAppCredentials` returned the truthy `{}`, and with no token `getAuthClient` built a consent URL without a client_id and ran `open` on it. Two "Error 400: invalid_request, Missing required parameter: client_id" tabs opened in the owner's Chrome from a non-interactive run, each waiting 120 s.
+
+- loadAppCredentials treats a cache without non-empty string client_id and client_secret as a miss, with one stderr line naming the file.
+- The 1Password path validates the item (clientFromOpItem): a missing or empty field throws an error naming the item UUID and the missing labels, never a value, and nothing is cached. saveAppCredentials refuses an incomplete pair.
+- getAuthClient refuses browser consent when stdin is not a TTY unless GMAIL_ALLOW_BROWSER_CONSENT=1, before any 1Password read or browser launch, and prints the account base and the `gmail auth` command to run in Orca's floating terminal (orca-float run).
+- assertConsentableClient: no consent URL is ever generated for an empty client_id or client_secret.
+- New `gmail auth` command: completes consent (or proves the token works) and prints the mailbox address.
+- Tests: auth.test.ts drives getAuthClient in a subprocess with a temp HOME and fake `op` and `open`; credential-source.test.ts covers the pure helpers.
+
 # [35.6.0](https://github.com/terrylica/cc-skills/compare/v35.5.0...v35.6.0) (2026-12-05)
 
 
