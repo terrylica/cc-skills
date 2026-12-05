@@ -1,0 +1,13 @@
+sevs_decision:
+  version: "0.1.0"
+  id: example-2026-12-04
+  profile: example-tally
+  assessments: ["issues/1023", "issues/1024"]
+  method: { name: pareto, rationale: "No weights: the axes are never merged." }
+  constraints_applied: [respect_dependencies]
+  ranking:
+    - { ref: "#1023", rank: 1, front: 1 }
+    - { ref: "#1024", rank: 2, front: 2, notes: "beaten on every axis by #1023" }
+  tradeoffs: ["#1023 takes more effort than #1024 but is more important and more urgent"]
+  decision: { outcome: "Do #1023 first", reassess_when: "#1023 is merged" }
+  provenance: { decided_by: maintenance-agent, decided_at: "2026-12-04" }

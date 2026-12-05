@@ -1,0 +1,75 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/terrylica/cc-skills/main/plugins/sevs/schemas/profile.schema.json",
+  "title": "SEVS Profile",
+  "description": "How one project or agent uses the vocabulary: which criteria apply, each one's preference direction and optional weight, the decision model, constraints and governance (SPECIFICATION.md section 7). The vocabulary says what a parameter means; the profile says how it is used. Weights belong to weighted methods only: a profile may declare none.",
+  "type": "object",
+  "required": ["sevs_profile"],
+  "additionalProperties": false,
+  "properties": {
+    "sevs_profile": {
+      "type": "object",
+      "required": ["version", "name", "criteria"],
+      "additionalProperties": false,
+      "properties": {
+        "version": { "type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$" },
+        "name": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$" },
+        "scale": { "enum": ["ordinal-5", "ordinal-8"] },
+        "objective": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": { "maximize": { "type": "string", "minLength": 1 }, "minimize": { "type": "string", "minLength": 1 } }
+        },
+        "extensions": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "required": ["code", "name", "question"],
+            "additionalProperties": false,
+            "properties": {
+              "code": { "type": "string", "pattern": "^[a-z][a-z0-9-]*:[A-Z]{3}$" },
+              "name": { "type": "string", "minLength": 1 },
+              "question": { "type": "string", "minLength": 1 },
+              "unit": { "type": "string", "minLength": 1 }
+            }
+          }
+        },
+        "criteria": {
+          "type": "object",
+          "propertyNames": { "type": "string", "pattern": "^([A-Z]{3}|[a-z][a-z0-9-]*:[A-Z]{3})$" },
+          "additionalProperties": {
+            "type": "object",
+            "required": ["preference"],
+            "additionalProperties": false,
+            "properties": {
+              "preference": { "enum": ["maximize", "minimize"] },
+              "weight": { "type": "number", "minimum": 0 },
+              "scale": { "enum": ["ordinal-5", "ordinal-8"] }
+            }
+          }
+        },
+        "decision_model": {
+          "type": "object",
+          "required": ["method"],
+          "additionalProperties": false,
+          "properties": {
+            "method": { "type": "string", "minLength": 1 },
+            "normalize": { "type": "boolean" },
+            "parameters": { "type": "object" }
+          }
+        },
+        "constraints": { "type": "object", "additionalProperties": { "type": ["boolean", "string", "number"] } },
+        "governance": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "agent_may_select_criteria": { "type": "boolean" },
+            "agent_may_propose_extensions": { "type": "boolean" },
+            "agent_may_select_method": { "type": "boolean" },
+            "document_method_changes": { "type": "boolean" }
+          }
+        }
+      }
+    }
+  }
+}
