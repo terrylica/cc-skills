@@ -71,21 +71,22 @@ Each continuation chunk gets a `<i>(Part N/M)</i>` header prepended so recipient
 
 ## Session-reference footer (automatic — project policy)
 
-Every `send` (and every `send-file` caption and `draft`) automatically ends with ONE short footer line, so the Telegram history doubles as a provenance trail. You do not add it by hand. It applies to all recipients, and rides the last chunk of a split message. It is the smallest Telegram allows natively (no font size exists): a single italic line, one newline after the text, no `------` rule and no blank line before it.
+Every `send` (and every `send-file` caption and `draft`) automatically ends with ONE short footer line, so the Telegram history doubles as a provenance trail. You do not add it by hand. It applies to all recipients; each chunk of a split message is a message of its own and carries its own footer. It is the smallest Telegram allows natively (no font size exists): a single italic line, one newline after the text, no `------` rule and no blank line before it.
 
 ```
-<i>via Claude Code · cc:<8 hex></i>
+<i>via Claude Code · cc:<8 hex> · #<message id></i>
 ```
 
 - `cc:` is the first 8 hex of `CLAUDE_CODE_SESSION_ID` (left out if unset). The line is `<i>…</i>` in an `--html` send and `__…__` in the default markdown mode. There is no context label and no time: Telegram shows when a message was sent. `--context` is still accepted and ignored.
 - **An Orca bot's send names the responsible bot, always** (never a separate `— <name> · bot:<id>` line):
 
   ```
-  <i>via <bot name> · bot:<8 hex> · cc:<8 hex></i>
+  <i>via <bot name> · bot:<8 hex> · cc:<8 hex> · #<message id></i>
   ```
 
   A bot session is told apart by `ORCA_BOT_NAME` / `ORCA_BOT_ID` in its environment, or `--bot-name` / `--bot-id`. Any one of them makes the send a bot's; then the name, the id (hex, at least 8 characters; only the first 8 show) and `CLAUDE_CODE_SESSION_ID` are all required, or the send exits 2 and nothing is sent. `--no-footer` is refused for a bot. A text carrying a hand-written `— <name> · bot:` line, a footer line of its own or the old two-line form (`------` / `via Claude Code | …`) is refused for a bot; a hand-written bot line is refused for a person too.
-- **`--no-footer`** opts out — use it for an external or sensitive chat, or a message whose provenance must not travel (e.g. relaying a one-time code).
+- **The message's own ID ends the footer** (owner decision 2026-12-06), so a reader sees on the message itself which number to quote: `via Example Bot · bot:a1b2c3d4 · cc:00000000 · #12`. Telegram assigns the ID only once the message exists, so the sender sends, takes the ID from the read-back and edits the message once, appending ` · #<id>` with the text, parse mode and every entity kept byte-identical (the footer's italic grows over the suffix). It reads the message back again and exits 1, naming the message, when the stored footer does not end with its ID or anything else changed; a message whose edit failed was still sent, and its id stays in the output. Each chunk of a split message gets its own ID. **Every stamped post shows Telegram's "edited" mark.** The ID is Telegram's number for the message in that chat: per chat in supergroups and channels, per account in private chats and basic groups (so in a DM or a basic group the two sides may see different numbers; the footer shows the sender's). **`--no-msg-id`** keeps the footer and skips the ID (no edit, no "edited" mark). A text that already carries a footer with a `· #<id>` is refused: only the sender can know the ID.
+- **`--no-footer`** opts out (no footer, so no ID either) — use it for an external or sensitive chat, or a message whose provenance must not travel (e.g. relaying a one-time code).
 - A person's content already ending with a Claude Code footer (e.g. piped straight from `draft-park get`, whose marker reads `Parked by Claude Code …`) is **not** re-stamped, so its own marker survives.
 - **Do not write a footer, or a bot line, by hand.** A bot's name and id are only ever added by the sender, in the one line.
 - **Captions:** Telegram allows 1,024 characters in a media caption (4,096 with Premium), footer included. `send-file` refuses a longer caption before uploading; send the text as its own message, replying to the file (`send <to> "…" --reply-to <file_id>`).
