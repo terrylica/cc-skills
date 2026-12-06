@@ -1,3 +1,19 @@
+# [35.7.0](https://github.com/terrylica/cc-skills/compare/v35.6.1...v35.7.0) (2026-12-06)
+
+
+### Features
+
+* **tlg:** every sent footer ends with its own Telegram message ID ([82e9ce9](https://github.com/terrylica/cc-skills/commit/82e9ce97e53ee8c8101b0363aa536e1a8ff17763))
+
+The owner decided on 2026-12-06 that every footered tlg send shows its own Telegram message ID in the footer, so a reader can see the number on the message itself: `via Example Bot · bot:a1b2c3d4 · cc:00000000 · #12`. Telegram assigns the ID only after the send, so tg-cli sends as before, reads each message back, and edits it once to append ` · #<id>`, keeping the text and every entity byte-identical apart from the suffix (the footer's italic grows over it). A second read-back exits 1, naming the message, if the footer does not end with the ID or anything else changed; a failed edit leaves the sent message in the output.
+
+- scripts/msg-id.ts: stampMessageIds, stampedContent, stampProblem
+- scripts/split-message.ts: the splitter moved out of tg-cli.ts; each chunk of a split message now gets its own footer and room for the ID
+- session-footer.ts: the footer patterns accept the suffix; a caller's footer that already names an ID is refused
+- --no-msg-id skips the ID; --no-footer sends carry none
+- tests: scripted client for send, edit, read-back, split, both flags and edit failure
+- docs: plugin CLAUDE.md, send-message, send-media, draft-message; release notes 35.7.0
+
 ## [35.6.1](https://github.com/terrylica/cc-skills/compare/v35.6.0...v35.6.1) (2026-12-05)
 
 
