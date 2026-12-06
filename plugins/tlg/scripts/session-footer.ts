@@ -18,6 +18,10 @@
 // "— <name> · bot:<id>" line, a second footer, the old two-line form (------ / via Claude Code | …) and --no-footer on a
 // bot's message are refused.
 //
+// The message's own ID (2026-12-06): once sent, the footer line ends with ` · #<id>`, Telegram's number for the message in
+// that chat (per chat in supergroups and channels, per account in DMs and basic groups). The text a caller hands in never
+// carries it: tg-cli sends, takes the ID from the read-back, and edits the message once (msg-id.ts); `--no-msg-id` skips it.
+//
 // Idempotent: content that already ends with this footer line — or, for a person, with a Claude Code footer of the old form
 // such as the "Parked by Claude Code …" marker of a draft tool — is NOT re-stamped, so its own marker survives.
 
@@ -27,10 +31,20 @@ export const FOOTER_RULE = "------";
 
 // The OLD two-line footer under any marker wording (a person's draft-park marker still uses it). Anchored to the rule line
 // so prose that merely mentions it does not match. A bot's text may not carry it.
-export const FOOTER_RE = /\n------\n(?:Parked by|Sent via|via) Claude Code(?: \| |\n|$)/;
+export const FOOTER_RE = /\n------\n(?:Parked by|Sent via|via) Claude Code(?: \| | · #\d+$|\n|$)/;
 
-// What follows `via ` in the one-line footer: a person's `Claude Code [· cc:<8 hex>]` or a bot's `<name> · bot:<8 hex> [· cc:<8 hex>]`.
-const LINE_BODY = "(?:Claude Code(?: · cc:[0-9a-f]{8})?|[^\\n<>_*~`\\[\\]]{1,120}? · bot:[0-9a-f]{8}(?: · cc:[0-9a-f]{8})?)";
+// The message's own Telegram ID, appended to the footer line after the send (2026-12-06): ` · #<id>`. Telegram assigns the
+// ID only once the message exists, so the sender sends, reads the ID back and edits the message once (msg-id.ts).
+export const MSG_ID_SUFFIX_RE = / · #(\d+)$/;
+/** The suffix that ends a sent message's footer line: ` · #<id>`. */
+export function msgIdSuffix(id: number): string {
+  return ` · #${id}`;
+}
+
+// What follows `via ` in the one-line footer: a person's `Claude Code [· cc:<8 hex>]` or a bot's `<name> · bot:<8 hex> [· cc:<8 hex>]`,
+// either one optionally ending with the message's own ID ` · #<id>` once it has been sent.
+const LINE_BODY =
+  "(?:Claude Code(?: · cc:[0-9a-f]{8})?|[^\\n<>_*~`\\[\\]]{1,120}? · bot:[0-9a-f]{8}(?: · cc:[0-9a-f]{8})?)(?: · #[0-9]+)?";
 // The one-line footer as the text's last line, in any of its three wrappings.
 const TRAILING_LINE = new RegExp(`(^|\\n)(?:<i>via ${LINE_BODY}</i>|__via ${LINE_BODY}__|via ${LINE_BODY})[ \\t]*$`);
 // Any one-line footer anywhere in the text (to refuse a second one).
@@ -143,8 +157,30 @@ const HAND_BOT_LINE = /(^|\n)(?:[^\n]*·[^\n]*|[ \t]*[—–-][^\n]*)\bbot:[0-9a
 // An old-form footer block of any wording at the end of the message.
 const TRAILING_OLD_BLOCK = /(^|\n)------\n(?:Parked by|Sent via|via) Claude Code[^\n]*\s*$/;
 
-/** What the caller's own text may not carry: a hand-written bot line (ignoring a real trailing footer), or a second footer. */
+/**
+ * The message ID a stored (plain, already parsed) text's footer ends with, or null when its last line is no footer or carries
+ * no ID. Reads both the one-line footer and the old two-line marker.
+ */
+export function footerMsgId(raw: string): number | null {
+  const tail = TRAILING_LINE.exec(raw)?.[0] ?? TRAILING_OLD_BLOCK.exec(raw)?.[0];
+  const m = tail === undefined ? null : MSG_ID_SUFFIX_RE.exec(tail.replace(/[ \t]+$/, ""));
+  return m ? Number(m[1]) : null;
+}
+
+/** Does a stored (plain, already parsed) text end with a footer, one-line or the old two-line marker? */
+export function endsWithFooter(raw: string): boolean {
+  return TRAILING_LINE.test(raw) || TRAILING_OLD_BLOCK.test(raw);
+}
+
+/**
+ * What the caller's own text may not carry: a hand-written bot line (ignoring a real trailing footer), a second footer, or a
+ * footer that already names a message ID (only the sender can know it, after the send).
+ */
 export function ownTextProblem(text: string): string | null {
+  const tail = (TRAILING_LINE.exec(text)?.[0] ?? TRAILING_OLD_BLOCK.exec(text)?.[0] ?? "").replace(/(?:<\/i>|__)?[ \t]*$/, "");
+  if (MSG_ID_SUFFIX_RE.test(tail)) {
+    return "the footer carries a message ID ' · #<id>', which the sender adds after the send (it is this message's own number, unknown before); leave the footer out";
+  }
   const body = text.replace(TRAILING_LINE, "").replace(TRAILING_OLD_BLOCK, "");
   if (/(^|\n)------[ \t]*\n(?:Parked by|Sent via|via) Claude Code/.test(body) || ANY_LINE.test(body)) {
     return "the message carries two footers; the sender adds the one footer line";
