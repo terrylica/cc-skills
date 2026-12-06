@@ -48,6 +48,8 @@ import {
 } from "./safe-links.ts";
 import { climb, formatLine, type LineOptions, recordOf, viewOf } from "./message-format.ts";
 import { editableEntities, inputUserFromPeer, relinkedEntities, withExactLinkEntities } from "./link-entities.ts";
+import { describeStampFailures, stampMessageIds } from "./msg-id.ts";
+import { effectiveLen, footeredChunks, MSG_ID_ROOM } from "./split-message.ts";
 
 // ── Enums ─────────────────────────────────────────────────
 
@@ -114,9 +116,6 @@ const DEFAULT_PROFILE = LOADED_PROFILES.defaultProfile;
 const SESSION_DIR = join(homedir(), ".local/share/gramjs");
 const DEFAULT_OP_VAULT = "Claude Automation";
 
-// Telegram's hard limit is 4096 post-parse chars; 3900 leaves margin for a
-// "(Part i/n)" header prepended to continuation chunks.
-const TELEGRAM_MAX_PLAIN_CHARS = 3900;
 // A media caption's limit without Premium, and with it (Telegram's caption_length_limit_default / _premium).
 const TELEGRAM_MAX_CAPTION_CHARS = 1024;
 const TELEGRAM_MAX_CAPTION_CHARS_PREMIUM = 4096;
@@ -127,12 +126,6 @@ function captionTooLong(length: number, max: number): string {
     "own message (send --reply-to the file's id) or shorten the caption."
   );
 }
-const SPLIT_SEPARATORS = [
-  "\n\n━━━━━━━━━━━━━━\n\n",
-  "\n━━━━━━━━━━━━━━\n",
-  "\n\n",
-  "\n",
-] as const;
 
 // ── Errors ────────────────────────────────────────────────
 
@@ -261,81 +254,6 @@ function parseEntity(value: string): string | number {
   return /^-?\d+$/.test(value) ? Number(value) : value;
 }
 
-/** Approximate Telegram's post-parse char count for an HTML message. */
-function plainLen(html: string): number {
-  return html
-    .replace(/<[^>]+>/g, "")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&amp;/g, "&").length;
-}
-
-function effectiveLen(text: string, parseMode: string | undefined): number {
-  return parseMode === "html" ? plainLen(text) : text.length;
-}
-
-function trySplitAt(
-  message: string,
-  separator: string,
-  parseMode: string | undefined,
-  maxChars: number,
-): string[] | null {
-  const sections = message.split(separator);
-  const chunks: string[] = [];
-  let current: string[] = [];
-  const size = (parts: string[]): number => effectiveLen(parts.join(separator), parseMode);
-  for (const section of sections) {
-    if (effectiveLen(section, parseMode) > maxChars) {
-      return null;
-    }
-    if (current.length === 0) {
-      current = [section];
-    } else if (size([...current, section]) <= maxChars) {
-      current.push(section);
-    } else {
-      chunks.push(current.join(separator));
-      current = [section];
-    }
-  }
-  if (current.length > 0) {
-    chunks.push(current.join(separator));
-  }
-  return chunks;
-}
-
-/** Split a long message into Telegram-sendable chunks, preserving formatting. */
-function splitLongMessage(message: string, parseMode: string | undefined): string[] {
-  if (effectiveLen(message, parseMode) <= TELEGRAM_MAX_PLAIN_CHARS) {
-    return [message];
-  }
-  for (const sep of SPLIT_SEPARATORS) {
-    if (!message.includes(sep)) {
-      continue;
-    }
-    const chunks = trySplitAt(message, sep, parseMode, TELEGRAM_MAX_PLAIN_CHARS);
-    if (chunks !== null) {
-      return chunks;
-    }
-  }
-  process.stderr.write(
-    `Warning: no clean split boundary found; hard-chunking at ${TELEGRAM_MAX_PLAIN_CHARS} chars.\n`,
-  );
-  const out: string[] = [];
-  for (let i = 0; i < message.length; i += TELEGRAM_MAX_PLAIN_CHARS) {
-    out.push(message.slice(i, i + TELEGRAM_MAX_PLAIN_CHARS));
-  }
-  return out;
-}
-
-function annotatePart(chunk: string, index: number, total: number, parseMode: string | undefined): string {
-  if (total === 1) {
-    return chunk;
-  }
-  return parseMode === "html" ? `<i>(Part ${index}/${total})</i>\n\n${chunk}` : `(Part ${index}/${total})\n\n${chunk}`;
-}
-
 /** Append the session-reference footer (policy in session-footer.ts) unless opted out. */
 function withFooter(message: string, flags: Flags, mode: string | undefined): string {
   try {
@@ -436,6 +354,35 @@ async function checkedResult(
   return { ...result, exitCode: ExitCode.Failure };
 }
 
+/** Does this send stamp each message's own ID into its footer? Every footered send, unless --no-msg-id. */
+function stampsMsgId(flags: Flags): boolean {
+  return !flags.has("--no-footer") && !flags.has("--no-msg-id");
+}
+
+/**
+ * After a composed send: edit each footered message once so its footer ends with ` · #<id>` (msg-id.ts), then check its
+ * links. A message sent but not stamped stays in the result and is named on stderr, and the run exits 1.
+ */
+async function finishSend(
+  client: TelegramClient,
+  peer: unknown,
+  ids: readonly number[],
+  flags: Flags,
+  result: RunResult,
+  alsoCheck: readonly number[] = [],
+): Promise<RunResult> {
+  let failed = false;
+  if (stampsMsgId(flags)) {
+    const failures = describeStampFailures(await stampMessageIds(client as any, peer, ids), peer);
+    if (failures !== undefined) {
+      process.stderr.write(`Error: a sent message's footer does not carry its own message ID; the message itself was sent.\n${failures}\n`);
+      failed = true;
+    }
+  }
+  const checked = await checkedResult(client, peer, [...alsoCheck, ...ids], result);
+  return failed ? { ...checked, exitCode: ExitCode.Failure } : checked;
+}
+
 function entityLabel(entity: any, fallback: string): string {
   return (
     entity?.title ||
@@ -520,6 +467,7 @@ const BOOLEAN_FLAGS = new Set([
   "--admins",
   "--no-media",
   "--no-footer",
+  "--no-msg-id",
   "--json",
   "--utc",
   "--replies",
@@ -618,15 +566,14 @@ async function handleSend({ profile, pos, flags }: Ctx): Promise<RunResult> {
   const recipient = parseEntity(requirePos(pos, 0, "recipient"));
   const text = requirePos(pos, 1, "message");
   const mode = htmlParseMode(flags);
-  const message = withFooter(text, flags, mode);
+  // Each chunk of a split message is a message of its own, with its own footer (and so its own ID).
+  const chunks = footeredChunks(text, mode, (c) => withFooter(c, flags, mode));
   const replyTo = optNum(flags, "--reply-to");
   const client = await connectAuthed(profile);
   try {
     checkLinkedText(client, text, mode, flags);
-    const chunks = splitLongMessage(message, mode);
     const ids: number[] = [];
-    for (let i = 0; i < chunks.length; i += 1) {
-      const body = annotatePart(chunks[i] ?? "", i + 1, chunks.length, mode);
+    for (const body of chunks) {
       const sent: any = await client.sendMessage(recipient as any, {
         ...(exactOutgoing(client, body, mode) as any),
         ...(replyTo !== undefined ? { replyTo } : {}),
@@ -634,7 +581,7 @@ async function handleSend({ profile, pos, flags }: Ctx): Promise<RunResult> {
       ids.push(Number(sent.id));
     }
     const replyNote = replyTo ? ` reply_to=${replyTo}` : "";
-    return await checkedResult(client, recipient, ids, {
+    return await finishSend(client, recipient, ids, flags, {
       text:
         chunks.length === 1
           ? `[${profile}] Sent to ${recipient}${replyNote}: id=${ids[0]}`
@@ -649,6 +596,7 @@ async function handleDraft({ profile, pos, flags }: Ctx): Promise<RunResult> {
   const recipient = parseEntity(requirePos(pos, 0, "recipient"));
   const message = requirePos(pos, 1, "message");
   const mode = htmlParseMode(flags);
+  const chunks = footeredChunks(message, mode, (c) => withFooter(c, flags, mode));
   const client = await connectAuthed(profile);
   try {
     checkLinkedText(client, message, mode, flags);
@@ -662,18 +610,16 @@ async function handleDraft({ profile, pos, flags }: Ctx): Promise<RunResult> {
     const header: any = await client.sendMessage(me.id, {
       ...(exactOutgoing(client, `<b>Draft → ${label}</b>`, "html") as any),
     });
-    const ids: number[] = [Number(header.id)];
-    const chunks = splitLongMessage(withFooter(message, flags, mode), mode);
-    for (let i = 0; i < chunks.length; i += 1) {
-      const sent: any = await client.sendMessage(me.id, {
-        ...(exactOutgoing(client, annotatePart(chunks[i] ?? "", i + 1, chunks.length, mode), mode) as any),
-      });
+    const ids: number[] = [];
+    for (const body of chunks) {
+      const sent: any = await client.sendMessage(me.id, { ...(exactOutgoing(client, body, mode) as any) });
       ids.push(Number(sent.id));
     }
     const partsNote = chunks.length > 1 ? ` in ${chunks.length} parts` : "";
-    return await checkedResult(client, me.id, ids, {
+    // The header ("Draft → …") carries no footer: its links are checked, but only the draft's own messages are stamped.
+    return await finishSend(client, me.id, ids, flags, {
       text: `[${profile}] Draft for '${label}' saved to Saved Messages${partsNote} (${message.length} chars). Open Saved Messages → copy → paste into the target chat.`,
-    });
+    }, [Number(header.id)]);
   } finally {
     await client.disconnect();
   }
@@ -692,7 +638,7 @@ async function handleSendFile({ profile, pos, flags }: Ctx): Promise<RunResult> 
     : withFooter(flags.get("--caption") ?? "", flags, htmlParseMode(flags)).replace(/^\n+/, "");
   // Telegram cuts nothing silently here: it refuses a caption over its limit (MEDIA_CAPTION_TOO_LONG) after the
   // upload. Check first, with the footer counted (an --html caption by its visible length).
-  const captionLen = caption ? effectiveLen(caption, htmlParseMode(flags)) : 0;
+  const captionLen = caption ? effectiveLen(caption, htmlParseMode(flags)) + (stampsMsgId(flags) ? MSG_ID_ROOM : 0) : 0;
   if (captionLen > TELEGRAM_MAX_CAPTION_CHARS_PREMIUM) {
     throw new UsageError(captionTooLong(captionLen, TELEGRAM_MAX_CAPTION_CHARS_PREMIUM));
   }
@@ -719,8 +665,9 @@ async function handleSendFile({ profile, pos, flags }: Ctx): Promise<RunResult> 
       videoNote: flags.has("--video-note"),
       forceDocument: flags.has("--document"),
     });
-    return await checkedResult(client, recipient, [Number(sent.id)], {
-      text: `[${profile}] Sent file to ${recipient}: ${basename(file)}`,
+    // Only a --no-footer file can lack a caption, and it is not stamped.
+    return await finishSend(client, recipient, [Number(sent.id)], flags, {
+      text: `[${profile}] Sent file to ${recipient}: ${basename(file)} id=${Number(sent.id)}`,
     });
   } finally {
     await client.disconnect();
