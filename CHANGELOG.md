@@ -1,3 +1,17 @@
+## [35.7.2](https://github.com/terrylica/cc-skills/compare/v35.7.1...v35.7.2) (2026-12-07)
+
+
+### Bug Fixes
+
+* neutralize names in skill docs and hook defaults ([24dc521](https://github.com/terrylica/cc-skills/commit/24dc52175b528f8458984ffc05e27415890f6658))
+
+The owner decided on 2026-12-07 that this public repository's current files carry no names, paths or host labels tied to a party outside the project. Docs, tests and comments now use neutral placeholders (a ~/work folder, "gpu-host", "fleet-repo", "Acme Labs"). Hooks that needed a fixed workspace folder now read it from a private setting instead of shipping it in the code, so behaviour on the owner's own machines stays the same once that setting is in place. Git history is unchanged.
+
+- itp-hooks, dotfiles-tools, bin: the TypeScript drift guard, the chezmoi-sync exclusion, the review-round clone search and the glossary sync read workspace roots from CC_WORKSPACE_ROOTS (colon-separated, ~ expanded); the drift guard always adds ~/gh, and a root nested inside another is dropped
+- scripts/iter157-commit-msg-hook.sh: with no override or git config, the hook finds the cc-skills checkout from its own location instead of a fixed home path
+- unlimited-ocr: the batch parser calls the sibling unlimited_ocr.py in its own scripts folder, wherever the plugin lives
+- docs, skills, tests, CHANGELOG and past release notes: placeholders replace the old folder, host and organisation names; two touched paragraphs are now one line each
+
 ## [35.7.1](https://github.com/terrylica/cc-skills/compare/v35.7.0...v35.7.1) (2026-12-07)
 
 
