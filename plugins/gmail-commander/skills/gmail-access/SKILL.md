@@ -14,17 +14,14 @@ Read and search Gmail programmatically via Claude Code.
 
 **CRITICAL**: You MUST complete this preflight checklist before running any Gmail commands. Do NOT skip steps.
 
-### Step 1: Check CLI Binary Exists
+### Step 1: Resolve the CLI entry point
 
 ```bash
-ls -la "$HOME/.claude/plugins/marketplaces/cc-skills/plugins/gmail-commander/scripts/gmail-cli/gmail" 2>/dev/null || echo "BINARY_NOT_FOUND"
+GMAIL_CLI="$(cc-plugin-root gmail-commander)/scripts/gmail-cli/gmail"
+[ -x "$GMAIL_CLI" ] || echo "LAUNCHER_NOT_FOUND"
 ```
 
-**If BINARY_NOT_FOUND**: Build it first:
-
-```bash
-cd ~/.claude/plugins/marketplaces/cc-skills/plugins/gmail-commander/scripts/gmail-cli && bun run build
-```
+`scripts/gmail-cli/gmail` is a tracked launcher, so it exists in every install, including a fresh one after a plugin update. It runs the compiled `gmail-bin` when that is built and newer than the sources, and `bun cli.ts` otherwise; the output and exit codes are the same. No build is needed. Building (`cd "$(dirname "$GMAIL_CLI")" && bun run build`) only trims about 4 MB of memory per run. **If LAUNCHER_NOT_FOUND**, the install is incomplete: reinstall the plugin rather than building by hand.
 
 ### Step 2: Check GMAIL_OP_UUID Environment Variable
 
@@ -191,7 +188,7 @@ echo "GMAIL_OP_UUID: ${GMAIL_OP_UUID:-NOT_SET}"
 ### Setup Step 6: Test Connection
 
 ```bash
-GMAIL_OP_UUID="${GMAIL_OP_UUID}" $HOME/.claude/plugins/marketplaces/cc-skills/plugins/gmail-commander/scripts/gmail-cli/gmail list -n 1
+GMAIL_OP_UUID="${GMAIL_OP_UUID}" "$(cc-plugin-root gmail-commander)/scripts/gmail-cli/gmail" list -n 1
 ```
 
 **If the CLI says the account needs browser consent**: run the `gmail auth` command it prints in Orca's floating terminal; an agent's own shell is not interactive, so the CLI never opens a consent page from it.
@@ -201,7 +198,7 @@ GMAIL_OP_UUID="${GMAIL_OP_UUID}" $HOME/.claude/plugins/marketplaces/cc-skills/pl
 ## Gmail Commands (Only After Preflight Passes)
 
 ```bash
-GMAIL_CLI="$HOME/.claude/plugins/marketplaces/cc-skills/plugins/gmail-commander/scripts/gmail-cli/gmail"
+GMAIL_CLI="$(cc-plugin-root gmail-commander)/scripts/gmail-cli/gmail"
 
 # List recent emails
 $GMAIL_CLI list -n 10
@@ -781,6 +778,7 @@ Network-layer errors (`ECONNREFUSED`, `ENOTFOUND`, etc.) are surfaced with their
    ```
 
    A cached `<uuid>.app-credentials.json` without a non-empty `client_id` and `client_secret` (such as `{}`) is ignored with a stderr line naming it, and a 1Password item missing either field is an error naming the item and the missing labels: nothing is cached and no consent URL is built (2026-12-05, after an empty cache opened two `Error 400: invalid_request` consent pages from an agent loop).
+
 3. **All subsequent runs**: Reads cached files only — **no 1Password call, no browser**
 4. **Hourly refresher** (launchd): Keeps access_token alive by calling Google's token endpoint with the cached refresh_token
 

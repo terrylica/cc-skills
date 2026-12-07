@@ -10,7 +10,7 @@
   },
   "scripts": {
     "start": "bun run cli.ts",
-    "build": "bun build cli.ts --compile --outfile gmail",
+    "build": "bun build cli.ts --compile --outfile gmail-bin",
     "typecheck": "tsc --noEmit"
   },
   "devDependencies": {

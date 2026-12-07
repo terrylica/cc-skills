@@ -41,7 +41,7 @@ The Telegram bot and the scheduled digest do not read anything from this machine
 
 ```bash
 echo "${GMAIL_OP_UUID:-NOT_SET}"
-GMAIL_CLI="$HOME/.claude/plugins/marketplaces/cc-skills/plugins/gmail-commander/scripts/gmail-cli/gmail"
+GMAIL_CLI="$(cc-plugin-root gmail-commander)/scripts/gmail-cli/gmail"
 "$GMAIL_CLI" list -n 1      # lists one email (prompts OAuth on first run)
 ```
 

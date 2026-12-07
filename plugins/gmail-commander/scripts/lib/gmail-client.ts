@@ -10,7 +10,8 @@ import { auditLog } from "./audit.js";
 import { join } from "path";
 
 /**
- * Resolve the gmail CLI binary.
+ * Resolve the gmail CLI: scripts/gmail-cli/gmail, the tracked launcher that runs the compiled gmail-bin
+ * when it is built and current and `bun cli.ts` otherwise.
  *
  * GMAIL_CLI_BIN overrides the location. The default below assumes a marketplace-installed plugin on
  * the operator's own Mac, which is true for interactive use and FALSE anywhere the plugin is merely

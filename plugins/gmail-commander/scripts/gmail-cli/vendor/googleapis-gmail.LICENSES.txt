@@ -1,4 +1,4 @@
-# vendor-plugin-deps inputs-sha256: 991f4fdc00872cd00dc2826c12ed7fc4ede267efc338541da4ab6383cf122376
+# vendor-plugin-deps inputs-sha256: a27b0d27a84baf72d45ad2728d81c7362a2920925f4904dc9ccd1b4082c2a4a8
 # Licenses of the packages bundled into vendor/googleapis-gmail.js.
 
 === @googleapis/gmail@16.1.2 (Apache-2.0)
