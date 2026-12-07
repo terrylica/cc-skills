@@ -1,3 +1,19 @@
+## [35.7.3](https://github.com/terrylica/cc-skills/compare/v35.7.2...v35.7.3) (2026-12-07)
+
+
+### Bug Fixes
+
+* **gmail-commander:** track a gmail launcher for fresh installs ([421fe2f](https://github.com/terrylica/cc-skills/commit/421fe2f94c14a01149dbe51fc5ea6ca370ec56c9))
+
+The compiled CLI binary was gitignored and built by `bun run build`, so every plugin update installed a new cache version without it, and every caller of "$(cc-plugin-root gmail-commander)/scripts/gmail-cli/gmail" failed (after 35.6.1 and again after 35.7.2). The fallback, `bun <cache>/scripts/gmail-cli/cli.ts`, was denied by gmail-send-guard, whose sanctioned-script pattern only knew the marketplace layout, not plugins/cache/&lt;mp>/gmail-commander/&lt;version>/.
+
+- scripts/gmail-cli/gmail is now a tracked bash launcher: it execs the compiled gmail-bin when it exists and is newer than every source file, otherwise `bun cli.ts` (the dependency is vendored, so no install). It never builds anything itself.
+- `bun run build` now writes the gitignored gmail-bin. Measured with footprint on a live process: 13-14 MB for the binary against 16-18 MB for `bun cli.ts`; the launcher adds nothing standing because it execs.
+- gmail-send-guard sanctions the plugin's scripts under the versioned install too (SANCTIONED_SCRIPT_RE, exported and tested; another plugin's cache and lookalike paths stay denied).
+- launcher.test.ts copies only the git-tracked files into a fresh-cache layout and proves --help, a full no-token run (no op, no browser), symlinks, the missing-bun error, binary preference, stale-binary skip and exit-code pass-through.
+- Skills and CLAUDE.md name "$(cc-plugin-root gmail-commander)/scripts/gmail-cli/gmail" as the entry point; building is documented as optional.
+- vendor/googleapis-gmail.* regenerated only because package.json (an input of its freshness hash) changed; no code change.
+
 ## [35.7.2](https://github.com/terrylica/cc-skills/compare/v35.7.1...v35.7.2) (2026-12-07)
 
 
