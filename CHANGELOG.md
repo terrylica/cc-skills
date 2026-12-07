@@ -3850,15 +3850,15 @@ Closes #41.
 
 fix(hooks): a quoted env assignment blinded four guards
 
-`GH_ORGS="Example Org" gh pr comment …` matched no command position and the citation guard silently ALLOWED it — the check was skipped entirely, before a body was even collected. Flagged when it defeated the review-round gate in #125; this fixes it at the source and at every other site of the same defect.
+`GH_ORGS="Acme Labs" gh pr comment …` matched no command position and the citation guard silently ALLOWED it — the check was skipped entirely, before a body was even collected. Flagged when it defeated the review-round gate in #125; this fixes it at the source and at every other site of the same defect.
 
-REPRODUCED, not inferred. The identical PR-review body is DENIED as `gh pr comment 12 --body '…'` and ALLOWED as `GH_ORGS="Example Org" gh pr comment 12 --body '…'`. `FOO=bar` works either way, which is exactly why every existing test case missed it.
+REPRODUCED, not inferred. The identical PR-review body is DENIED as `gh pr comment 12 --body '…'` and ALLOWED as `GH_ORGS="Acme Labs" gh pr comment 12 --body '…'`. `FOO=bar` works either way, which is exactly why every existing test case missed it.
 
 FOUR SITES, and the count came from widening the grep, not the first search. Searching for `\S*` found two. The defect is spelled three different ways:
 
 pretooluse-pr-citation-evidence-guard.ts:86 =\S*DENY BYPASS git-worktree-guard-patterns.ts:83 token-based DENY BYPASS lib/sigpipe-under-pipefail-detector:321 =[^ \t]* missed advisory devops-tools/…/1password-pattern-reminder.sh =\S* (ERE) missed advisory
 
-THE WORKTREE GUARD ONE IS THE WORST, and it was not on the original list. Its tokenizer splits on bare whitespace, so `GH_ORGS="Example Org" git checkout -b x` became ['GH_ORGS="Example', 'Org"', 'git', …]: the first token was consumed as an assignment, the second did not look like one, and the scan stopped with `Labs"` in the command position. The guard never saw `git` at all, so worktree-per-branch — a CRITICAL policy — went unenforced for any quoted assignment with a space. Confirmed by running its real tokenizer, not by reading it.
+THE WORKTREE GUARD ONE IS THE WORST, and it was not on the original list. Its tokenizer splits on bare whitespace, so `GH_ORGS="Acme Labs" git checkout -b x` became ['GH_ORGS="Acme', 'Labs"', 'git', …]: the first token was consumed as an assignment, the second did not look like one, and the scan stopped with `Labs"` in the command position. The guard never saw `git` at all, so worktree-per-branch — a CRITICAL policy — went unenforced for any quoted assignment with a space. Confirmed by running its real tokenizer, not by reading it.
 
 Two sites already had the correct idiom (headless-claude-p-patterns.ts, review-round-artifact.ts). Five hand-rolled command-position peelers now agree.
 

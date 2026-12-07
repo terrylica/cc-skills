@@ -59,7 +59,7 @@ Manage global ignore patterns for `lint-relative-paths`. Use this when a reposit
 /statusline-tools:ignore remove my-repo  # Remove pattern
 ```
 
-**Pattern matching**: Substring match - pattern `research-repo` matches paths like `/Users/user/work/research-repo.worktree-feature`.
+**Pattern matching**: Substring match - pattern `research-repo` matches paths like `~/work/research-repo.worktree-feature`.
 
 **Ignore file location**: `~/.claude/lint-relative-paths-ignore`
 

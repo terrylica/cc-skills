@@ -155,10 +155,7 @@ A day after the hardening above, an email to the client was staged with three ev
 welded into one run-on paragraph and an em dash in the subject delivered as `â€”`. Both bugs were
 already fixed. Both fixes were already installed. Neither ran.
 
-**The nine hardening commits existed in exactly one place** — the installed marketplace clone at
-`~/.claude/plugins/marketplaces/cc-skills`. They were never pushed to origin and never present in the
-`~/work/cc-skills` checkout. The draft was staged by invoking the builder at the `~/work` path, nine
-commits behind, and it re-introduced both defects verbatim.
+**The nine hardening commits existed in exactly one place** — the installed marketplace clone at `~/.claude/plugins/marketplaces/cc-skills`. They were never pushed to origin and never present in the `~/work/cc-skills` checkout. The draft was staged by invoking the builder at the `~/work` path, nine commits behind, and it re-introduced both defects verbatim.
 
 Three separate things had to be true for that to reach a client, and each is now closed:
 

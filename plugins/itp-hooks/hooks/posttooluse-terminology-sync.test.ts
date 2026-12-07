@@ -17,7 +17,7 @@ describe("terminology-sync activation gate", () => {
   });
 
   it("fires on a nested project CLAUDE.md", () => {
-    expect(isTerminologySyncEligibleTarget("Edit", "/Users/me/work/proj/sub/CLAUDE.md")).toBe(true);
+    expect(isTerminologySyncEligibleTarget("Edit", "/srv/work/proj/sub/CLAUDE.md")).toBe(true);
   });
 
   it("skips a throwaway CLAUDE.md in /tmp (iter-124)", () => {

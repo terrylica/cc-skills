@@ -217,7 +217,4 @@ uv run --no-project $S parse --input <image> --format json --quiet   # timings +
 uv run --no-project $S segment --input <figure> --output ./panels    # segmentation
 ```
 
-The image used for the single-image numbers is a formula crop from the QuantML corpus:
-`~/work/quantml/data/articles/研报复现 _ 基于筹码分布的选股策略__2247485327/images/0b18dd5d5836.jpg`
-(795 × 211, dark background). The nine-panel figure is `3bcde391d475.jpg` (1080 × 1504) in the same
-directory.
+The image used for the single-image numbers is a formula crop from the research corpus: `~/work/<project>/data/articles/<article>/images/0b18dd5d5836.jpg` (795 × 211, dark background). The nine-panel figure is `3bcde391d475.jpg` (1080 × 1504) in the same directory.

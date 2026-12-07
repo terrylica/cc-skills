@@ -71,8 +71,8 @@ describe("classify — commands that must be GATED", () => {
     // and the gate silently ALLOWED them — a total bypass available to anyone who quotes an env
     // var. It also made the gate's own override resolve to `allow` instead of `ask`. The unquoted
     // case above passes either way, which is exactly why this needs its own row.
-    ['GH_ORGS="Example Org" gh pr ready 613', "pr-ready"],
-    ["GH_ORGS='Example Org' gh pr create --title t --body-file b.md", "pr-create"],
+    ['GH_ORGS="Acme Labs" gh pr ready 613', "pr-ready"],
+    ["GH_ORGS='Acme Labs' gh pr create --title t --body-file b.md", "pr-create"],
     ["env GH_ORGS=x sudo gh pr ready 613", "pr-ready"],
     // A WRAPPER'S OWN FLAGS. `env` was an accepted wrapper but `env -u NAME` was not, so `gh` fell
     // outside every command position and this gate silently ALLOWED it. The spelling was this
@@ -138,7 +138,7 @@ describe("leaving the review queue is observed, not ignored", () => {
   // "removes work from the queue". The comment described an intent the code did not implement.
   const undoCases = [
     "gh pr ready 613 --undo",
-    "GH_ORGS='Example Org' gh pr ready 613 --undo",
+    "GH_ORGS='Acme Labs' gh pr ready 613 --undo",
     "/opt/homebrew/bin/gh pr ready 613 --undo",
   ];
   for (const command of undoCases) {

@@ -18,7 +18,7 @@
 #
 #   1. COMMITS_HOOK_CC_SKILLS_PATH env var (highest)
 #   2. `git config --get cc-skills.repo-path` (repo-local config, persisted)
-#   3. `$HOME/work/cc-skills` (canonical default location)
+#   3. the cc-skills checkout this hook body lives in (its own parent folder)
 #
 # When the iter-153 advisor cannot be located the hook exits 0 (fail-OPEN)
 # with a one-line warning rather than blocking the operator's commit — the
@@ -55,7 +55,8 @@ iter157_locate_cc_skills_repo_path_via_env_override_or_git_config_or_canonical_d
         printf '%s\n' "$git_config_repo_path"
         return 0
     fi
-    printf '%s\n' "$HOME/work/cc-skills"
+    # The checkout this hook body lives in: scripts/ sits directly under the repo root.
+    (cd "${BASH_SOURCE[0]%/*}/.." && pwd)
 }
 
 ITER157_CC_SKILLS_REPO_PATH=$(iter157_locate_cc_skills_repo_path_via_env_override_or_git_config_or_canonical_default_location)

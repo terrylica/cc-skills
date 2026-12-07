@@ -2,7 +2,7 @@
 /**
  * TypeScript Version Drift Guard
  *
- * Discovers every package.json across the estate (~/work, ~/gh) declaring
+ * Discovers every package.json across the estate ($CC_WORKSPACE_ROOTS plus ~/gh) declaring
  * a `typescript` dependency, and compares the declared specifier against the
  * actually-installed compiler version (from node_modules/.bin/tsc --version).
  *
@@ -107,7 +107,7 @@ FLAGS
   --json              Output JSON instead of human-readable format
   --version           Show version and exit
   --skip-if-offline   Skip checks if the system is offline (for release preflight)
-  --roots PATHS       Search paths (repeatable or comma-separated); default: ~/work,~/gh
+  --roots PATHS       Search paths (repeatable or comma-separated); default: $CC_WORKSPACE_ROOTS (colon-separated) plus ~/gh
   --include-worktrees Include *-ts7 migration worktrees (default: excluded as duplicates)
 
 OUTPUT FORMATS
@@ -169,7 +169,7 @@ const HELP_JSON = {
     },
     {
       name: "--roots",
-      description: "Search paths (repeatable); default: ~/work,~/gh",
+      description: "Search paths (repeatable); default: $CC_WORKSPACE_ROOTS (colon-separated) plus ~/gh",
       type: "string",
       repeatable: true,
     },
@@ -537,6 +537,20 @@ function writeJsonlLog(analysis: PackageAnalysis[]): void {
 // Main
 // ============================================================================
 
+/**
+ * Default search roots: each root of $CC_WORKSPACE_ROOTS (colon-separated, ~ expanded) plus ~/gh, minus any root
+ * that sits inside another (find already walks into it).
+ */
+function workspaceRoots(): string[] {
+  const env = (process.env.CC_WORKSPACE_ROOTS ?? "")
+    .split(":")
+    .map((p) => p.trim())
+    .filter(Boolean)
+    .map((p) => (p === "~" || p.startsWith("~/") ? resolve(homedir(), p.slice(2)) : resolve(p)));
+  const all = [...new Set([...env, resolve(homedir(), "gh")])];
+  return all.filter((r) => !all.some((o) => o !== r && r.startsWith(`${o}/`)));
+}
+
 async function main() {
   const args = process.argv.slice(2);
   const opts = parseCliArgs(args);
@@ -565,7 +579,7 @@ async function main() {
   const roots =
     opts.roots.length > 0
       ? opts.roots.flatMap((r) => r.split(",").map((p) => p.trim()))
-      : [resolve(homedir(), "work"), resolve(homedir(), "gh")];
+      : workspaceRoots();
 
   // Find all package.json files
   const packageJsonPaths: string[] = [];

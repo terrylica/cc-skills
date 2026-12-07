@@ -228,15 +228,15 @@ describe("gh pr create --head measures the named branch's worktree, not cwd", ()
 });
 
 /**
- * The operator's layout in a fake HOME: `~/work/other` is a clone whose remote (named `github`, not
+ * The workspace layout in a fake HOME (CC_WORKSPACE_ROOTS="~/work"): `~/work/other` is a clone whose remote (named `github`, not
  * `origin`) is acme/other, with branch `feature` reviewed in its own worktree; `~/work/session` is an
  * unrelated repository on `main` where the "session" stands.
  */
 function otherRepoUnderFakeHome(prefix: string): { home: string; session: string; env: Record<string, string> } {
   const home = mkdtempSync(join(tmpdir(), `rrg-${prefix}-home-`));
   created.push(home);
-  const other = join(home, "eon", "other");
-  const session = join(home, "eon", "session");
+  const other = join(home, "work", "other");
+  const session = join(home, "work", "session");
   for (const dir of [other, session]) {
     mkdirSync(dir, { recursive: true });
     sh(["init", "-q", "-b", "main"], dir);
@@ -246,7 +246,7 @@ function otherRepoUnderFakeHome(prefix: string): { home: string; session: string
     sh(["add", "-A"], dir);
     sh(["commit", "-qm", "base"], dir);
   }
-  const worktree = join(home, "eon", "other-feature");
+  const worktree = join(home, "work", "other-feature");
   sh(["worktree", "add", "-q", worktree, "-b", "feature"], other);
   writeFileSync(join(worktree, "a.txt"), "feature\n");
   sh(["add", "-A"], worktree);
@@ -260,7 +260,7 @@ function otherRepoUnderFakeHome(prefix: string): { home: string; session: string
   // remote as public and scan every commit (slow enough to time a test out); the lookup under test
   // reads the remote only when the gate runs.
   sh(["remote", "add", "github", "git@github.com:acme/other.git"], other);
-  return { home, session, env: { HOME: home, ITP_HOOKS_REVIEW_ROUND_STATE_ROOT: STATE_ROOT } };
+  return { home, session, env: { HOME: home, CC_WORKSPACE_ROOTS: "~/work", ITP_HOOKS_REVIEW_ROUND_STATE_ROOT: STATE_ROOT } };
 }
 
 describe("gh pr create -R <other repo> --head measures that repo's worktree", () => {
@@ -290,7 +290,7 @@ describe("gh pr create -R <other repo> --head measures that repo's worktree", ()
 
   test("control: a branch changed after its review is still denied through -R", async () => {
     const { home, session, env } = otherRepoUnderFakeHome("repo-changed");
-    writeFileSync(join(home, "eon", "other-feature", "a.txt"), "changed after review\n");
+    writeFileSync(join(home, "work", "other-feature", "a.txt"), "changed after review\n");
     const decision = await runHook("gh pr create -R acme/other --head feature --title t --body-file /tmp/b.md", session, env);
     expect(decision.hookSpecificOutput.permissionDecision).toBe("deny");
   });

@@ -82,7 +82,7 @@ function stripLeadingEnvAssignments(tokens: string[]): string[] {
   let i = 0;
   while (i < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[i])) {
     // A QUOTED VALUE SPANS TOKENS, because tokenize() splits on bare whitespace. Without this,
-    // `GH_ORGS="Example Org" git checkout -b x` tokenised to ['GH_ORGS="Example', 'Org"', 'git', …]:
+    // `GH_ORGS="Acme Labs" git checkout -b x` tokenised to ['GH_ORGS="Acme', 'Labs"', 'git', …]:
     // the first token was consumed as an assignment, the second did not look like one, and the
     // scan stopped with `Labs"` in the command position — so the guard never saw `git` at all and
     // the worktree-per-branch policy was silently unenforced. Measured, not theorised.

@@ -162,16 +162,16 @@ describe("hook — exceptions & escape hatches", () => {
 });
 
 describe("a quoted environment assignment must not blind the guard", () => {
-  // tokenize() splits on bare whitespace, so `GH_ORGS="Example Org" git checkout -b x` produced
-  // ['GH_ORGS="Example', 'Org"', 'git', …]. The first token was consumed as an assignment, the second
+  // tokenize() splits on bare whitespace, so `GH_ORGS="Acme Labs" git checkout -b x` produced
+  // ['GH_ORGS="Acme', 'Labs"', 'git', …]. The first token was consumed as an assignment, the second
   // did not look like one, and the scan stopped with `Labs"` in the command position — the guard
   // never saw `git` and the worktree-per-branch policy went unenforced. Measured, not theorised:
   // the unquoted `FOO=1` form works either way, which is why no existing case caught it.
   const bypasses = [
-    'GH_ORGS="Example Org" git checkout -b feature',
-    "GH_ORGS='Example Org' git checkout -b feature",
-    'A=1 GH_ORGS="Example Org" git switch -c feature',
-    'GH_ORGS="Example Org" git branch feature',
+    'GH_ORGS="Acme Labs" git checkout -b feature',
+    "GH_ORGS='Acme Labs' git checkout -b feature",
+    'A=1 GH_ORGS="Acme Labs" git switch -c feature',
+    'GH_ORGS="Acme Labs" git branch feature',
   ];
   for (const command of bypasses) {
     it(`still blocks: ${command.slice(0, 52)}`, () => {
@@ -185,7 +185,7 @@ describe("a quoted environment assignment must not blind the guard", () => {
 
   it("does NOT block a non-branch-creating command behind a quoted assignment", () => {
     // The consumption loop must not run off the end and swallow the real command.
-    expect(classifyBranchCreation('GH_ORGS="Example Org" git status').blocked).toBe(false);
+    expect(classifyBranchCreation('GH_ORGS="Acme Labs" git status').blocked).toBe(false);
   });
 
   it("an unterminated quote does not hang or swallow everything", () => {

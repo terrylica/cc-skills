@@ -115,11 +115,17 @@ fi
 # is confirmed installed and the rest of the hook proceeds.
 
 # =============================================================================
-# EXCLUSION: Skip files in ~/work (company repositories)
+# EXCLUSION: Skip files under the workspace roots (company repositories), the
+# colon-separated CC_WORKSPACE_ROOTS (~ expanded); unset, nothing is skipped.
 # =============================================================================
-if [[ "$ABSOLUTE_PATH" == "$HOME/work"* ]]; then
-    exit 0
-fi
+IFS=':' read -r -a WORKSPACE_ROOTS <<< "${CC_WORKSPACE_ROOTS:-}"
+for root in "${WORKSPACE_ROOTS[@]}"; do
+    [[ -n "$root" ]] || continue
+    root="${root/#\~/$HOME}"
+    if [[ "$ABSOLUTE_PATH" == "${root%/}/"* ]]; then
+        exit 0
+    fi
+done
 
 # Get chezmoi managed files (cache for performance)
 CACHE_FILE="${TMPDIR:-/tmp}/chezmoi-managed-files.cache"

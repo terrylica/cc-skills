@@ -54,7 +54,7 @@ The session registry follows Claude Code's native path encoding:
 
 Where `encoded-path` replaces `/` with `-`:
 
-- `/Users/username/work/cc-skills` → `-Users-username-work-cc-skills`
+- `<home>/work/cc-skills` → `-<home path, slashes as dashes>-work-cc-skills`
 
 ## References
 

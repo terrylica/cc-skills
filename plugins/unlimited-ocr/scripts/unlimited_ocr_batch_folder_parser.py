@@ -181,9 +181,8 @@ def run_unlimited_ocr_on_file(
     Exit code 0 = success, 1 = repetition suspected, 2 = error.
     The backend_used might differ from the input (e.g., "auto" -> "mlx" or "cuda").
     """
-    unlimited_ocr_script = (
-        Path.home() / "work" / "cc-skills" / "plugins" / "unlimited-ocr" / "scripts" / "unlimited_ocr.py"
-    )
+    # The sibling CLI in this plugin's own scripts/ folder, wherever the checkout or install lives.
+    unlimited_ocr_script = Path(__file__).resolve().parent / "unlimited_ocr.py"
     if not unlimited_ocr_script.exists():
         raise FileNotFoundError(f"Script not found: {unlimited_ocr_script}")
 

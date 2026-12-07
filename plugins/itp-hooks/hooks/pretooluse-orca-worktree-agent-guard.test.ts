@@ -25,7 +25,7 @@ async function runHook(command: string, toolName = "Bash"): Promise<{ decision: 
 describe("orca worktree agent guard", () => {
   it("denies the 2026-11-01 command: a worktree created without an agent", async () => {
     const r = await runHook(
-      'cd ~/work/quant/fleet-repo && orca worktree create --repo path:/home/tca/work/quant/fleet-repo --name s503 --base-branch main --setup run --comment "Section 503" --json',
+      'cd ~/work/quant/fleet-repo && orca worktree create --repo path:/srv/work/quant/fleet-repo --name s503 --base-branch main --setup run --comment "Section 503" --json',
     );
     expect(r.decision).toBe("deny");
     expect(r.reason).toContain(".claude/worktrees");

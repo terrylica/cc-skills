@@ -57,7 +57,7 @@ import {
  * ready"` is not a match -- the string sits in an argument, not at the head of a command.
  */
 // AN ASSIGNMENT VALUE MAY BE QUOTED AND MAY CONTAIN SPACES. The inherited pattern used `\S*` for
-// the value, which stops at the first space -- so `GH_ORGS="Example Org" gh pr create …` did not match
+// the value, which stops at the first space -- so `GH_ORGS="Acme Labs" gh pr create …` did not match
 // a command position at all and the guard silently ALLOWED it. Any quoted assignment with a space
 // was a total bypass, including the guard's own override prefix, which made the override resolve to
 // `allow` instead of `ask`. Found by the end-to-end test, not by reading; `FOO=bar` (unquoted) works
