@@ -17,9 +17,10 @@
  *     prompt and used only in memory — NEVER stored or written to argv/transcript.
  *     Only the derived `secret` + `device_id` are persisted, via the SCS `vault`
  *     automation tier (agent-readable, so headless `pull` needs no Touch ID).
- *   - `pull` (on demand): GET /1/messages.json, append every message to
- *     po-inbox.jsonl (UUID-keyed, same dir as po-audit.jsonl), then ack them with
- *     /1/devices/{id}/update_highest.json so they aren't re-downloaded.
+ *   - `pull` (on demand): GET /1/messages.json, append each message not already in
+ *     po-inbox.jsonl (UUID-keyed, same dir as po-audit.jsonl), then ack the batch with
+ *     /1/devices/{id}/update_highest_message.json so they aren't re-downloaded. Message ids
+ *     exceed 2^53: they are kept as exact strings, never JS numbers.
  *   - `list`: read back the local inbox JSONL (no network).
  *   - `doctor`: check creds + device registration + API reachability.
  *
@@ -31,7 +32,7 @@
  * IMPORTANT CAVEATS
  *   - A freshly-registered Open-Client device only receives messages sent AFTER
  *     registration — it does NOT back-fill history already in the native app.
- *   - IMAP-style: messages.json returns the queue; you MUST update_highest to clear
+ *   - IMAP-style: messages.json returns the queue; you MUST update_highest_message to clear
  *     it, or the same messages return every pull.
  *   - Registering a client device may require a Pushover Desktop/Open-Client license
  *     on the account; if so, /1/devices.json returns an error — surfaced verbatim.
@@ -172,27 +173,63 @@ async function apiRegisterDevice(secret: string, name: string): Promise<string> 
   throw new Error(`device registration failed (HTTP ${r.status}): ${JSON.stringify(j.errors ?? j)}`);
 }
 
+// Two bugs kept the device queue from ever clearing (v35.7.0, found 2026-12-07):
+//  1. The ack went to /devices/{id}/update_highest.json, a route that does not
+//     exist ("resource not found"). Pushover's documented endpoint is
+//     /devices/{id}/update_highest_message.json (https://pushover.net/api/client).
+//  2. Message ids (and umids) are above 2^53, so `r.json()` rounded them to the
+//     nearest double (stored ids ended in 00, e.g. 1210485779482763500). An ack
+//     with a rounded-down id would leave the newest messages queued.
+// Ids are therefore kept as the exact digit strings from the response and
+// compared only as BigInt.
 type IncomingMsg = {
-  id: number; message: string; title?: string; app?: string; aid?: number;
+  id: string; message: string; title?: string; app?: string; aid?: number;
   priority?: number; sound?: string; url?: string; url_title?: string;
-  date?: number; icon?: string; acked?: number; umid?: number; receipt?: string; html?: number;
+  date?: number; icon?: string; acked?: number; umid?: string; receipt?: string; html?: number;
 };
 
-async function apiFetchMessages(secret: string, deviceId: string): Promise<IncomingMsg[]> {
+const EXACT_ID_KEYS = new Set(["id", "umid"]);
+
+/**
+ * JSON.parse that keeps every numeric `id` / `umid` as its exact source digits
+ * (the JSON.parse source-text reviver, `context.source`). Throws rather than
+ * silently rounding when the runtime does not provide the source text.
+ */
+export function parseExactIds(text: string): any {
+  return JSON.parse(text, function (key, value, context?: { source?: string }) {
+    if (typeof value === "number" && EXACT_ID_KEYS.has(key)) {
+      const src = context?.source;
+      if (typeof src !== "string" || !/^\d+$/.test(src)) {
+        throw new Error(`cannot read exact ${key} (no JSON source text in this runtime; got ${src})`);
+      }
+      return src;
+    }
+    return value;
+  });
+}
+
+/** The highest id of a batch, compared as BigInt, returned as its exact string. */
+export function highestId(ids: string[]): string {
+  if (!ids.length) throw new Error("highestId: empty batch");
+  return ids.reduce((hi, id) => (BigInt(id) > BigInt(hi) ? id : hi));
+}
+
+export async function apiFetchMessages(secret: string, deviceId: string): Promise<IncomingMsg[]> {
   const url = `${API}/messages.json?secret=${encodeURIComponent(secret)}&device_id=${encodeURIComponent(deviceId)}`;
   const r = await fetchRetry(url);
-  const j: any = await r.json();
+  const j: any = parseExactIds(await r.text());
   if (j.status !== 1) throw new Error(`messages.json failed: ${JSON.stringify(j.errors ?? j)}`);
   return (j.messages ?? []) as IncomingMsg[];
 }
 
-async function apiUpdateHighest(secret: string, deviceId: string, highest: number): Promise<void> {
+export async function apiUpdateHighest(secret: string, deviceId: string, highest: string): Promise<void> {
+  if (!/^\d+$/.test(highest)) throw new Error(`update_highest_message: id must be exact digits, got ${highest}`);
   const fd = new FormData();
   fd.set("secret", secret);
-  fd.set("message", String(highest));
-  const r = await fetchRetry(`${API}/devices/${encodeURIComponent(deviceId)}/update_highest.json`, { method: "POST", body: fd });
+  fd.set("message", highest);
+  const r = await fetchRetry(`${API}/devices/${encodeURIComponent(deviceId)}/update_highest_message.json`, { method: "POST", body: fd });
   const j: any = await r.json();
-  if (j.status !== 1) throw new Error(`update_highest failed: ${JSON.stringify(j.errors ?? j)}`);
+  if (j.status !== 1) throw new Error(`update_highest_message failed: ${JSON.stringify(j.errors ?? j)}`);
 }
 
 // ---------- local inbox JSONL ----------
@@ -247,34 +284,72 @@ async function cmdRegister(a: Args): Promise<void> {
   console.log(JSON.stringify({ registered: true, device_name: name }));
 }
 
+/**
+ * Keys under which a message counts as already in the inbox.
+ * - Rows written since the fix carry the exact id as a string: key `id:<digits>`.
+ * - Rows written by v35.7.0 and earlier carry a rounded JS number (the true id is
+ *   lost), so they are matched on the rounded value AND the same send date and
+ *   message text: `legacy:<rounded>:<date>:<message>`. Two distinct messages share
+ *   a rounded id only if their ids are within a few hundred of each other, and the
+ *   date + text check keeps those apart. Legacy rows are never rewritten.
+ */
+export function inboxKeys(row: Record<string, any>): string[] {
+  if (typeof row.id === "string" && /^\d+$/.test(row.id)) return [`id:${row.id}`];
+  if (typeof row.id === "number") return [`legacy:${row.id}:${row.date ?? ""}:${row.message ?? ""}`];
+  return [];
+}
+export function messageKeys(m: { id: string; date?: number | null; message?: string }): string[] {
+  return [`id:${m.id}`, `legacy:${Number(m.id)}:${m.date ?? ""}:${m.message ?? ""}`];
+}
+
+/** Messages from a fetched batch that the inbox does not hold yet (also deduped within the batch). */
+export function newMessages<T extends { id: string; date?: number | null; message?: string }>(
+  msgs: T[], inbox: Record<string, any>[],
+): T[] {
+  const seen = new Set(inbox.flatMap(inboxKeys));
+  const out: T[] = [];
+  for (const m of msgs) {
+    const keys = messageKeys(m);
+    if (keys.some((k) => seen.has(k))) continue;
+    keys.forEach((k) => seen.add(k));
+    out.push(m);
+  }
+  return out;
+}
+
 async function cmdPull(a: Args): Promise<void> {
   const secret = vaultGet("client.secret");
   const deviceId = vaultGet("client.device_id");
   if (!secret || !deviceId) throw new Error("not registered — run `pushover_inbox.ts register` first.");
   const msgs = await apiFetchMessages(secret, deviceId);
-  const records = msgs.map((m) => ({
+  const fresh = newMessages(msgs, readInbox());
+  const records = fresh.map((m) => ({
     id: m.id, app: m.app ?? null, aid: m.aid ?? null, title: m.title ?? null,
     message: m.message ?? "", priority: m.priority ?? 0, sound: m.sound ?? null,
     url: m.url ?? null, url_title: m.url_title ?? null, receipt: m.receipt ?? null,
     html: m.html ?? 0, date: m.date ?? null, date_iso: isoFromUnix(m.date),
+    ...(m.umid !== undefined ? { umid: m.umid } : {}),
   }));
   inboxAppend(records);
-  if (records.length) {
-    const highest = Math.max(...msgs.map((m) => m.id));
-    await apiUpdateHighest(secret, deviceId, highest); // ack so they aren't re-pulled
-  }
+  // Ack the whole fetched batch (duplicates included), with the exact id string.
+  const highest = msgs.length ? highestId(msgs.map((m) => m.id)) : null;
+  if (highest) await apiUpdateHighest(secret, deviceId, highest);
   const limit = a.flags.limit ? Number(a.flags.limit) : records.length;
   const shown = records.slice(-Math.max(0, limit));
+  const skipped = msgs.length - records.length;
   if (a.bools.has("json")) {
-    console.log(JSON.stringify({ pulled: records.length, messages: shown }, null, 2));
+    console.log(JSON.stringify({ pulled: records.length, fetched: msgs.length, skipped_duplicates: skipped, acked_up_to: highest, messages: shown }, null, 2));
   } else {
-    console.error(`po-inbox: pulled ${records.length} new message(s)${records.length ? ` (acked up to id ${Math.max(...msgs.map((m) => m.id))})` : ""}.`);
+    console.error(`po-inbox: pulled ${records.length} new message(s)${skipped ? `, skipped ${skipped} already in the inbox` : ""}${highest ? ` (acked up to id ${highest})` : ""}.`);
     for (const m of shown) console.log(fmtRow(m));
   }
 }
 
 function readInbox(): Record<string, any>[] {
   if (!existsSync(INBOX_PATH)) return [];
+  // Plain JSON.parse on purpose: rows written since the fix hold the id as a
+  // string, and a legacy row's numeric id is already rounded on disk, so the
+  // exact-source parse would only hand back the same rounded digits.
   return readFileSync(INBOX_PATH, "utf8").split("\n").filter(Boolean).map((l) => {
     try { return JSON.parse(l); } catch { return null; }
   }).filter(Boolean) as Record<string, any>[];
