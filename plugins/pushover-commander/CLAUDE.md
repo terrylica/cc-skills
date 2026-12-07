@@ -70,6 +70,8 @@ A second `Google Chrome.app` instance shares the bundle id `com.google.Chrome` w
 
 ### Importable modules
 
+The Open Client ack endpoint is `/devices/<id>/update_highest_message.json` (v35.7.0 posted to a nonexistent `update_highest.json`, so the receive queue never cleared). Message ids exceed 2^53: `pushover_inbox.ts` keeps them as exact strings (`parseExactIds`, `highestId` by BigInt) and dedups the inbox JSONL; never read an id through `r.json()`, `Number()` or `Math.max`. `pushover_inbox.test.ts` holds the regression test.
+
 Every CLI in `skills/_lib/` (`pushover_headless_web_control.ts`, `batch_create_pushover_apps.ts`, `pushover_core.ts`, `pushover_inbox.ts`) runs only under `if (import.meta.main)`. An unguarded `main()` would run as a side effect of importing the module (parse the importer's argv, log in, possibly `process.exit()`); keep new modules guarded: `pushover_headless_web_control.test.ts` imports each one in a child process and fails if anything runs.
 
 ## Conventions
