@@ -1,3 +1,22 @@
+## [35.7.1](https://github.com/terrylica/cc-skills/compare/v35.7.0...v35.7.1) (2026-12-07)
+
+
+### Bug Fixes
+
+* **pushover-commander:** inbox ack endpoint, exact ids ([02a7405](https://github.com/terrylica/cc-skills/commit/02a740547dbd67fa6185b0452c021b8b97bf966b))
+
+The Pushover inbox reader never cleared the receive device's queue: every pull returned the same first 50 messages. Two causes, both fixed.
+
+The ack posted to /devices/&lt;id>/update_highest.json, a route Pushover does not have, so each ack failed with "resource not found". The documented endpoint (https://pushover.net/api/client) is update_highest_message.json.
+
+Message ids are above 2^53, and r.json() rounded them to the nearest double (stored ids ended in 00). The messages response is now parsed with the JSON source-text reviver (parseExactIds), which keeps id and umid as exact digit strings and throws instead of rounding when a runtime lacks the source text. highestId picks the batch maximum by BigInt and that exact string is sent.
+
+pull now appends only messages the inbox JSONL does not hold. New rows store string ids and match exactly; rows written by v35.7.0 hold a rounded number and match on the rounded id plus the same date and message text, and are left unchanged on disk. pull --json adds fetched, skipped_duplicates and acked_up_to.
+
+pushover_inbox.test.ts adds eight tests with ids above 2^53; the end-to-end case mocks fetch and asserts the posted URL and exact id. Against v35.7.0's code it posts 1210485779482763500 and fails.
+
+A live pull on 2026-12-07 acked 1210485779482763538 with status 1 and skipped all 50 queued messages as duplicates of the legacy rows.
+
 # [35.7.0](https://github.com/terrylica/cc-skills/compare/v35.6.1...v35.7.0) (2026-12-06)
 
 
