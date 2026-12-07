@@ -14,7 +14,7 @@ Nothing in this plugin runs as a background job on a workstation any more. The l
 
 | Component           | Where it runs                                                                  | Entry point in this plugin                      |
 | ------------------- | ------------------------------------------------------------------------------ | ----------------------------------------------- |
-| Gmail CLI (`gmail`) | Interactively, wherever an agent or the operator calls it                      | `scripts/gmail-cli/` (compiled to `gmail`)      |
+| Gmail CLI (`gmail`) | Interactively, wherever an agent or the operator calls it                      | `scripts/gmail-cli/gmail` (tracked launcher)    |
 | Draft builder       | Interactively                                                                  | `scripts/gmail-draft.ts`                        |
 | Interactive bot     | A private Restate tenant on an always-on Mac mini (`GmailBot`, `GmailBotChat`) | `scripts/bot.ts` → `buildBot()`, `scripts/lib/` |
 | Scheduled digest    | The same tenant (`GmailDigest`), with its own implementation                   | none — see below                                |
@@ -24,12 +24,12 @@ The tenant is deployed from a **private repository**, and every operational task
 
 ### The contract the deployment depends on
 
-The deployment bundles this plugin's code at deploy time and ships the CLI binary, so the following are load-bearing. Changing them changes what runs in production, silently, on the next deploy:
+The deployment bundles this plugin's code at deploy time and ships the CLI, so the following are load-bearing. Changing them changes what runs in production, silently, on the next deploy:
 
 - `scripts/bot.ts` exports `buildBot()`, which returns `{ bot, state, config }` with every command, callback and the compose/reply session flow registered, and starts no transport. The tenant owns its own durable `getUpdates` chain and feeds each update in through `bot.handleUpdate()`.
 - Importing `scripts/bot.ts` must never take the PID lock or start polling. `main()` is guarded by `import.meta.main` for exactly that reason: Telegram permits one `getUpdates` consumer per token, and a second poller makes both unreliable (the tenant pages on the resulting `409 Conflict`).
 - `scripts/lib/*` is imported through `bot.ts` (bot factory, commands, callbacks, state, audit, Gmail client, formatting, chunking, agent router, circuit breaker, triage). Keep every export behaviour-identical.
-- `scripts/lib/gmail-client.ts` shells out to the `gmail` binary. `GMAIL_CLI_BIN` points it at the shipped copy; without it the default is the marketplace path, which exists only on a workstation.
+- `scripts/lib/gmail-client.ts` shells out to the `gmail` CLI. `GMAIL_CLI_BIN` points it at the shipped copy; without it the default is the marketplace path, which exists only on a workstation. Since 2026-12-07 `scripts/gmail-cli/gmail` is a tracked bash launcher and the compiled binary is `gmail-bin` beside it (`bun run build`); the launcher runs the binary when present and current, else `bun cli.ts`. `GMAIL_CLI_BIN` may name either file, but a deploy that copied the built `gmail` file alone now copies the launcher and must ship the whole `scripts/gmail-cli/` directory (or point at `gmail-bin`).
 - `scripts/gmail-cli/` is shipped as a directory. Its one runtime package, `@googleapis/gmail`, is vendored in `vendor/googleapis-gmail.js` (built from the committed `bun.lock` by `scripts/vendor-plugin-deps.ts`, #91), so `bun cli.ts` and `bun run build` need no install.
 
 The scheduled digest does **not** use this plugin's code.
@@ -101,10 +101,11 @@ When the refresh token expires, the CLI reports `invalid_grant`. Fix for the CLI
 | `GMAIL_OAUTH_CLIENT_SECRET`   | CLI                              | No       | OAuth client secret; set together with `GMAIL_OAUTH_CLIENT_ID`                |
 | `GMAIL_OAUTH_CLIENT_FILE`     | CLI                              | No       | Client JSON from Google Cloud Console; replaces 1Password                     |
 | `GMAIL_ALLOW_BROWSER_CONSENT` | CLI                              | No       | `1` lets a non-interactive process open the consent page                      |
+| `GMAIL_LAUNCHER_TRACE`        | `scripts/gmail-cli/gmail`        | No       | `1` prints which route the launcher took (binary or source) to stderr         |
 | `TELEGRAM_BOT_TOKEN`          | `lib/bot-factory.ts`, formatting | Bot      | Telegram bot token                                                            |
 | `TELEGRAM_CHAT_ID`            | `lib/bot-factory.ts`, formatting | Bot      | The one authorized chat ID                                                    |
 | `HAIKU_MODEL`                 | `lib/agent-router.ts`, commands  | Bot      | Claude model for triage and free-text routing                                 |
-| `GMAIL_CLI_BIN`               | `lib/gmail-client.ts`            | No       | Path to the `gmail` binary (default: the marketplace path)                    |
+| `GMAIL_CLI_BIN`               | `lib/gmail-client.ts`            | No       | Path to the `gmail` launcher or `gmail-bin` (default: the marketplace path)   |
 | `CLAUDE_BIN`                  | agent router, commands           | No       | Explicit `claude` executable for the Agent SDK                                |
 | `AGENT_TIMEOUT_MS`            | `lib/agent-router.ts`            | No       | Per-query timeout for free-text routing                                       |
 | `AUDIT_DIR`                   | `bot.ts`, `lib/audit.ts`         | No       | NDJSON audit log directory                                                    |
@@ -171,8 +172,8 @@ Gotcha the builder also absorbs: Gmail's `drafts.update` rejects with `400 Messa
 
 - **Hooks**: Use `$HOME`-based paths, never `$CLAUDE_PLUGIN_ROOT`
 - **Skills**: Follow Suite Pattern (Template F) with mandatory preflight
-- **CLI paths**: `$HOME/.claude/plugins/marketplaces/cc-skills/plugins/gmail-commander/scripts/gmail-cli/gmail`
-- **CLI build**: `bun run build` in `scripts/gmail-cli/` (no install: the dependency is vendored); the compiled binary itself is gitignored
+- **CLI entry point**: `"$(cc-plugin-root gmail-commander)/scripts/gmail-cli/gmail"`, a tracked launcher, so it exists in every install. Never document the compiled binary as the entry point: it is gitignored, so each plugin update installs a version directory without it (incidents after 35.6.1 and 35.7.2, 2026-12-07). Proved by `scripts/gmail-cli/launcher.test.ts`, which runs the launcher from a copy of only the tracked files laid out like a fresh cache
+- **CLI build (optional)**: `bun run build` in `scripts/gmail-cli/` writes the gitignored `gmail-bin` (no install: the dependency is vendored). It saves about 4 MB per run: 13 to 14 MB footprint against 16 to 18 MB for `bun cli.ts`, measured with `footprint` on 2026-12-07. The launcher skips a binary older than any source file, and never builds one itself
 - **Sender alignment**: Auto-detect for replies, AskUserQuestion for new emails
 
 ## Skills

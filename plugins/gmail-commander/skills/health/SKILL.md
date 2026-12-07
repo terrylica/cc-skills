@@ -16,8 +16,10 @@ Run diagnostics for everything this plugin owns on this machine. The Telegram bo
 ```bash
 PLUGIN="$HOME/.claude/plugins/marketplaces/cc-skills/plugins/gmail-commander"
 
-echo "=== 1. Gmail CLI Binary + Lockfile ==="
-ls -la "$PLUGIN/scripts/gmail-cli/gmail" 2>/dev/null && echo "OK binary" || echo "MISSING — run: cd scripts/gmail-cli && bun run build"
+echo "=== 1. Gmail CLI launcher, optional binary, lockfile ==="
+GMAIL_CLI="$(cc-plugin-root gmail-commander)/scripts/gmail-cli/gmail"
+[ -x "$GMAIL_CLI" ] && echo "OK launcher $GMAIL_CLI" || echo "MISSING launcher — the plugin install is incomplete; reinstall the plugin"
+GMAIL_LAUNCHER_TRACE=1 "$GMAIL_CLI" --help 2>&1 >/dev/null | grep -F 'gmail launcher:' # "binary …" or "source …"; both work, the binary uses ~4 MB less
 ls "$PLUGIN/scripts/gmail-cli/bun.lock" >/dev/null 2>&1 && echo "OK lockfile" || echo "MISSING lockfile — the build is not reproducible"
 
 echo ""

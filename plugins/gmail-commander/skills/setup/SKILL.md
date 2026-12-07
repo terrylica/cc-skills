@@ -49,20 +49,18 @@ Use AskUserQuestion with discovered items or guide new credential creation.
 
 Use the item **UUID**, not its title — the token cache is keyed by UUID. Pass it per command (`GMAIL_OP_UUID=<selected-uuid> gmail list -n 1`) or `export GMAIL_OP_UUID=<selected-uuid>` in the current shell. Per-command is safest when different projects use different mailboxes. See [env-setup.md](../gmail-access/references/env-setup.md).
 
-## Phase 2: Build the Gmail CLI
+## Phase 2 (optional): Build the compiled binary
 
-The binary is built from the committed lockfile so every machine resolves the same dependency tree:
+Nothing needs building. The entry point `scripts/gmail-cli/gmail` is a tracked launcher that runs `bun cli.ts` when no compiled binary is present, so the CLI works straight after every install and update. Building `gmail-bin` beside it only lowers memory: 13 to 14 MB footprint against 16 to 18 MB for `bun cli.ts` (measured with `footprint`, 2026-12-07). Each plugin update installs a new version directory without it, and the launcher ignores a binary older than the sources, so it never runs stale code:
 
 ```bash
-cd "$HOME/.claude/plugins/marketplaces/cc-skills/plugins/gmail-commander/scripts/gmail-cli" && bun run build
+cd "$(cc-plugin-root gmail-commander)/scripts/gmail-cli" && bun run build   # writes gmail-bin
 ```
-
-If `--frozen-lockfile` fails, package.json and `bun.lock` disagree. Do not delete the lockfile to get past it; report the mismatch.
 
 ## Phase 3: Verification
 
 ```bash
-GMAIL_CLI="$HOME/.claude/plugins/marketplaces/cc-skills/plugins/gmail-commander/scripts/gmail-cli/gmail"
+GMAIL_CLI="$(cc-plugin-root gmail-commander)/scripts/gmail-cli/gmail"
 "$GMAIL_CLI" list -n 1 2>&1 | head -5
 ```
 
@@ -77,7 +75,7 @@ Sign in with the account that the chosen 1Password item belongs to, then confirm
 ## Success Criteria
 
 1. `GMAIL_OP_UUID` resolves to a 1Password item UUID (in the shell or on the command line), or, without 1Password, names the account while `GMAIL_OAUTH_CLIENT_*` supplies the client
-2. `scripts/gmail-cli/gmail` exists (built with `bun run build`, which needs no install: `@googleapis/gmail` is vendored in `vendor/`)
+2. `scripts/gmail-cli/gmail` runs: it is the tracked launcher, present in every install. It runs the compiled `gmail-bin` when that is built and current, otherwise `bun cli.ts` (`@googleapis/gmail` is vendored in `vendor/`, so neither needs an install). Building is optional and saves about 4 MB per run
 3. `gmail list -n 1` returns a message from the intended mailbox
 4. No `gmail-commander` background job exists locally: on macOS `launchctl list | grep -F gmail-commander` prints nothing; on Linux `systemctl --user list-units --all | grep -F gmail-commander` prints nothing
 
