@@ -388,6 +388,16 @@ export const MARKETPLACE_WIDE_ESCAPE_HATCH_PRODUCER_MARKER_CANONICAL_REGISTRY: R
         "Suppress the long-job guard (pretooluse-long-job-pueue-guard.ts), active only on a host that opts in (ITP_HOOKS_REQUIRE_PUEUE=1 or an itp-hooks/require-pueue config file), which DENIES a training or backfill script, a whole-suite pytest, `cargo build --release` or a long download started outside pueue. Write `# LONG-JOB-OK: <reason of 10+ characters>` anywhere in the command; the use is logged. Prefer `pueue add -- memjob <command>`.",
     },
     {
+      markerNameTokenIncludingSuffix: "UV-PYTHON-OK",
+      consumerHookSourceFileRelativePath:
+        "plugins/itp-hooks/hooks/pretooluse-uv-python-pin-guard.ts",
+      caseSensitivityModeDeclaredAtConsumerCallSite: "CASE_SENSITIVE",
+      windowSemanticsModeDeclaredAtConsumerCallSite: "FILE_WIDE",
+      minimumReasonCharacterCountRequiredAfterColonOrZeroForOptional: 10,
+      humanReadableEscapeHatchDescriptionForOperatorDocumentation:
+        "Suppress the uv Python pin guard (pretooluse-uv-python-pin-guard.ts), which DENIES a Bash command that sets UV_PYTHON (export, prefix or env) or runs `uv run|sync --python` / `-p` inside a repository that pins its own Python (.python-version, uv.lock, .venv or requires-python). Write `# UV-PYTHON-OK: <reason of 10+ characters>` anywhere in the command; the use is logged. Prefer plain `uv run`; see the python-toolchain skill.",
+    },
+    {
       markerNameTokenIncludingSuffix: "HAIKU-MONITOR-SKIP",
       consumerHookSourceFileRelativePath:
         "plugins/itp-hooks/hooks/pretooluse-long-runtime-haiku-monitor-reminder.ts",

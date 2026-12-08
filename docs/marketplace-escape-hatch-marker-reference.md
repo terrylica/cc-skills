@@ -11,9 +11,9 @@
 
 ## Quick navigation
 
-Jump directly to any of the 58 registered markers below. Markers are listed alphabetically within each lifecycle layer.
+Jump directly to any of the 59 registered markers below. Markers are listed alphabetically within each lifecycle layer.
 
-**Runtime-hook markers** (51; consumed by Pre/PostToolUse hooks via iter-107 helper on every Write/Edit/Bash invocation):
+**Runtime-hook markers** (52; consumed by Pre/PostToolUse hooks via iter-107 helper on every Write/Edit/Bash invocation):
 
 - [`ALLOW-LEGACY-TS`](#allow-legacy-ts)
 - [`ASK-OPTION-NEWLINE-OK`](#ask-option-newline-ok)
@@ -66,6 +66,7 @@ Jump directly to any of the 58 registered markers below. Markers are listed alph
 - [`STALE-CHECKOUT-OK`](#stale-checkout-ok)
 - [`TCC-ORDERING-OK`](#tcc-ordering-ok)
 - [`UV-OK`](#uv-ok)
+- [`UV-PYTHON-OK`](#uv-python-ok)
 
 **Audit-task markers** (7; consumed by `tasks/` audit scripts once per release-preflight):
 
@@ -94,7 +95,7 @@ The marketplace honors two FAMILIES of escape-hatch markers — RUNTIME-HOOK mar
 - **iter-111 informational** (release preflight Check 4t): every producer-side marker token written in any marketplace file must appear in the canonical registry. Unregistered tokens are flagged as POTENTIAL TYPOS.
 - **iter-113 informational** (release preflight Check 4u): the on-disk `docs/marketplace-escape-hatch-marker-reference.md` (this file) must be in sync with the canonical registry source. Drift is reported via the iter-113 doc-drift detector.
 
-## Runtime-hook marker catalog (51 registered markers consumed by iter-107 shared helper)
+## Runtime-hook marker catalog (52 registered markers consumed by iter-107 shared helper)
 
 These markers are honored by PreToolUse/PostToolUse hooks at runtime — they suppress a specific hook's enforcement for a specific file or command. Detection runs on EVERY matching tool invocation.
 
@@ -963,6 +964,23 @@ These markers are honored by PreToolUse/PostToolUse hooks at runtime — they su
 
 ```
 # UV-OK
+```
+
+## `UV-PYTHON-OK`
+
+| Field | Value |
+| ----- | ----- |
+| **Consumer hook** | `plugins/itp-hooks/hooks/pretooluse-uv-python-pin-guard.ts` |
+| **Case-sensitivity mode** | `CASE_SENSITIVE` |
+| **Window-semantics mode** | `FILE_WIDE` |
+| **Reason policy** | Reason required after colon — minimum 10 characters |
+
+**What it does**: Suppress the uv Python pin guard (pretooluse-uv-python-pin-guard.ts), which DENIES a Bash command that sets UV_PYTHON (export, prefix or env) or runs `uv run|sync --python` / `-p` inside a repository that pins its own Python (.python-version, uv.lock, .venv or requires-python). Write `# UV-PYTHON-OK: <reason of 10+ characters>` anywhere in the command; the use is logged. Prefer plain `uv run`; see the python-toolchain skill.
+
+**Example usage**:
+
+```
+# UV-PYTHON-OK: explain the deliberate exception here in at least 10 characters
 ```
 
 ## Audit-task marker catalog (7 registered markers consumed by tasks/ release-preflight audit scripts)
