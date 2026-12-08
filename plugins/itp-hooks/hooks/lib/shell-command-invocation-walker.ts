@@ -121,6 +121,10 @@ export interface ShellInvocation {
   readonly programWord: Word;
   readonly args: Word[];
   readonly context: InvocationContext;
+  /** Every word of the simple command, assignments and wrappers (`sudo`, `timeout`, …) included. */
+  readonly commandWords: Word[];
+  /** True when the command's list or pipeline is closed by a single `&`. */
+  readonly backgrounded: boolean;
 }
 
 /**
@@ -146,16 +150,23 @@ function walk(
     return;
   }
 
-  const { commands, heredocs, incomplete } = lexShellCommands(src);
+  const { commands, heredocs, incomplete, backgrounded } = lexShellCommands(src);
   if (incomplete) onIncomplete?.(src, context);
 
-  for (const words of commands) {
+  for (const [commandIndex, words] of commands.entries()) {
     const k = skipAssignmentsAndWrappers(words);
     if (k === -1) continue;
     const prog = basename(words[k].value);
     const args = words.slice(k + 1);
 
-    visit({ program: prog, programWord: words[k], args, context });
+    visit({
+      program: prog,
+      programWord: words[k],
+      args,
+      context,
+      commandWords: words,
+      backgrounded: backgrounded.has(commandIndex),
+    });
 
     if (SHELL_INTERPRETERS.has(prog)) {
       for (let a = 0; a < args.length; a++) {

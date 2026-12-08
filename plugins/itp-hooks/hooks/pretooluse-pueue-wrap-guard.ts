@@ -218,7 +218,7 @@ function passThrough(toolName: string, command: string, opTokenInjected: boolean
 }
 
 /** Daemon up and default group not paused; fail-open (no wrap) otherwise. */
-function pueueReadyForDefaultGroup(): boolean {
+export function pueueReadyForDefaultGroup(): boolean {
   const daemonCheck = Bun.spawnSync(["pueue", "status", "--json"], { stdout: "pipe", stderr: "ignore" });
   if (daemonCheck.exitCode !== 0) return false;
   try {

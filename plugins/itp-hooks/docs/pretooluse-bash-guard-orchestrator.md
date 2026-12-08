@@ -25,7 +25,7 @@ The orchestrator folds the guards' responses the way Claude Code folds parallel 
 | only allows                | Allow, with every guard's `additionalContext` joined by blank lines.              |
 | a guard throws or overruns | That guard is skipped (fail-open), as a crashed or timed-out standalone hook was. |
 
-Reasons are the deciding guard's own text, verbatim. `pretooluse-bash-guard-orchestrator.test.ts` checks this differentially. For every command in its corpus, it runs all 24 guards standalone as Claude Code did, folds them with the rules above, and requires the orchestrator's response to be identical.
+Reasons are the deciding guard's own text, verbatim. `pretooluse-bash-guard-orchestrator.test.ts` checks this differentially. For every command in its corpus, it runs every guard standalone as Claude Code did, folds them with the rules above, and requires the orchestrator's response to be identical.
 
 ## What stays outside it
 
