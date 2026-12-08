@@ -368,6 +368,26 @@ export const MARKETPLACE_WIDE_ESCAPE_HATCH_PRODUCER_MARKER_CANONICAL_REGISTRY: R
         "Suppress the broad process-signal guard (pretooluse-broad-process-signal-guard.ts, kill guard v2), which DENIES a kill/pkill/killall that is broad by construction: `kill -1` or `kill 0` as a target, a shared runtime or host program by name (`pkill node`, `killall bun`, `kill $(pgrep claude)`), a user-wide `-u` with no process name, or a pkill pattern with under five literal characters. It checks Bash commands and the text of shell scripts written with Write/Edit. Measured 2026-09-27: one pattern-aimed pkill SIGTERMed eight Claude Code sessions and every Electron app's crash reporter on the operator's Mac. A JUSTIFICATION IS MANDATORY: write `BROAD-PROCESS-SIGNAL-OK: <reason>` with at least 10 characters. You should almost never need it: signal the PID you started (`cmd & pid=$!; kill \"$pid\"`), or list with `pgrep -fl '<specific command line>'` and kill by PID. `kill -1 <pid>` (SIGHUP), `kill -0 <pid>` probes, `pgrep` alone and mere mentions are never flagged, so if you are reaching for this marker to unblock one of those, the guard has a bug and the right fix is a test. Spoke: plugins/itp-hooks/docs/broad-process-signal-guard.md.",
     },
     {
+      markerNameTokenIncludingSuffix: "PLAIN-TIMEOUT-OK",
+      consumerHookSourceFileRelativePath:
+        "plugins/itp-hooks/hooks/pretooluse-plain-timeout-guard.ts",
+      caseSensitivityModeDeclaredAtConsumerCallSite: "CASE_SENSITIVE",
+      windowSemanticsModeDeclaredAtConsumerCallSite: "FILE_WIDE",
+      minimumReasonCharacterCountRequiredAfterColonOrZeroForOptional: 10,
+      humanReadableEscapeHatchDescriptionForOperatorDocumentation:
+        "Suppress the plain-timeout guard (pretooluse-plain-timeout-guard.ts), which DENIES a Bash command that runs `timeout` or `gtimeout` without `--foreground`: a plain timeout puts its child in a new process group, so an interrupt no longer reaches the child. Write `# PLAIN-TIMEOUT-OK: <reason of 10+ characters>` anywhere in the command; the use is logged. Prefer `timeout --foreground <duration> <command>`, or background the command and kill it by PID.",
+    },
+    {
+      markerNameTokenIncludingSuffix: "LONG-JOB-OK",
+      consumerHookSourceFileRelativePath:
+        "plugins/itp-hooks/hooks/pretooluse-long-job-pueue-guard.ts",
+      caseSensitivityModeDeclaredAtConsumerCallSite: "CASE_SENSITIVE",
+      windowSemanticsModeDeclaredAtConsumerCallSite: "FILE_WIDE",
+      minimumReasonCharacterCountRequiredAfterColonOrZeroForOptional: 10,
+      humanReadableEscapeHatchDescriptionForOperatorDocumentation:
+        "Suppress the long-job guard (pretooluse-long-job-pueue-guard.ts), active only on a host that opts in (ITP_HOOKS_REQUIRE_PUEUE=1 or an itp-hooks/require-pueue config file), which DENIES a training or backfill script, a whole-suite pytest, `cargo build --release` or a long download started outside pueue. Write `# LONG-JOB-OK: <reason of 10+ characters>` anywhere in the command; the use is logged. Prefer `pueue add -- memjob <command>`.",
+    },
+    {
       markerNameTokenIncludingSuffix: "HAIKU-MONITOR-SKIP",
       consumerHookSourceFileRelativePath:
         "plugins/itp-hooks/hooks/pretooluse-long-runtime-haiku-monitor-reminder.ts",
