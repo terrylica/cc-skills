@@ -34,8 +34,14 @@ Anything already under `pueue add`, `memjob` or `systemd-run`, because the wrapp
 
 ## Relation to pueue-wrap-guard
 
-`pretooluse-pueue-wrap-guard.ts` quietly rewrites a short allowlist of long commands into `pueue add`. This guard is the stricter, opt-in sibling for the shared GPU workstation: it denies and says how to queue, so the memory cap (`memjob` or `systemd-run`) is chosen deliberately. See [pueue-job-orchestration](../../devops-tools/skills/pueue-job-orchestration/SKILL.md) and [distributed-job-safety](../../devops-tools/skills/distributed-job-safety/SKILL.md).
+`pretooluse-pueue-wrap-guard.ts` is active on every host where the pueue daemon answers; it is the last PreToolUse entry and rewrites a short allowlist of long commands (`LONG_RUNNING_PATTERNS`: populate/bulk/cache scripts, `--phase N`, loops over python or `uv run`) into `pueue add` through `updatedInput`. This guard runs earlier, inside the Bash orchestrator. Claude Code keeps one `updatedInput` and resolves parallel decisions deny > ask > allow, so a deny here would beat the wrap guard's rewrite. The two therefore share one definition of "long":
+
+- **Handled by the wrap guard, so allowed here:** whatever `shouldWrap()` accepts (imported, not copied) while the daemon is up and the default group is not paused, and a backgrounded cargo command (`cargoCommandNeedsPueueIsolation()`), which that guard queues too. The rewrite is never blocked.
+- **Everything else on this guard's list** (whole-suite pytest, training/backfill scripts outside the wrap allowlist, foreground `cargo build --release`, long downloads) is denied, because the wrap guard leaves it alone. With the daemon down or the group paused the wrap guard passes commands through, so this guard denies those too.
+- `# PUEUE-WRAP` forces wrapping, so it is allowed here; `# PUEUE-SKIP` turns wrapping off, so the guard judges the command itself. A backgrounded (`&`, `nohup`) job is never wrapped and is denied here.
+
+The wrap allowlist is not widened: adding pytest or release builds to it would start auto-queuing them on every host, not only an opted-in one.
 
 ## Tests
 
-`hooks/pretooluse-long-job-pueue-guard.test.ts` spawns the real hook: deny cases, the already-safe list (pueue, memjob, systemd-run, moon repo:check), ordinary short commands, mentions, the opt-in (default off, env on, env 0, config file), the escape and the tool gate.
+`hooks/pretooluse-long-job-pueue-guard.test.ts` spawns the real hook: deny cases, the already-safe list (pueue, memjob, systemd-run, moon repo:check), ordinary short commands, mentions, the opt-in (default off, env on, env 0, config file), the escape and the tool gate, and the interaction with the wrap guard (a fake `pueue` on PATH sets daemon up or down; for each command the wrap guard's real hook is spawned to see whether it rewrites, and this guard must allow exactly those).

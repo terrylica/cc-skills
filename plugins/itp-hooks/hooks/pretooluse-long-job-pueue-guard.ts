@@ -12,6 +12,9 @@
  *   ${XDG_CONFIG_HOME:-~/.config}/itp-hooks/require-pueue   (an empty file is enough)
  * the same env-then-config-file pattern as ITP_REMOTE_HOSTS in pueue-local-guard.
  *
+ * Interaction with pretooluse-pueue-wrap-guard (see wrapGuardHandles): a command that guard auto-wraps is
+ * allowed here, so its rewrite is never blocked.
+ *
  * Escape: `# LONG-JOB-OK: <reason of 10+ characters>` anywhere in the command; its use is logged.
  * Spoke: docs/long-job-pueue-guard.md. Fails open on its own errors.
  */
@@ -24,6 +27,8 @@ import {
   hasFileWideEscapeHatchMarkerInContent,
 } from "./lib/escape-hatch-marker-detection-iter107.ts";
 import { findLongJobsOutsidePueue, type LongJobFinding } from "./lib/long-job-outside-pueue-detector.ts";
+import { cargoCommandNeedsPueueIsolation } from "./pretooluse-cargo-tty-guard.ts";
+import { pueueReadyForDefaultGroup, shouldWrap } from "./pretooluse-pueue-wrap-guard.ts";
 import { allow, createHookLogger, deny, parseStdinOrAllow, trackHookError } from "./pretooluse-helpers.ts";
 
 const LONG_JOB_ESCAPE_HATCH: Pick<
@@ -67,6 +72,20 @@ export function explainLongJobs(findings: readonly LongJobFinding[]): string {
   ].join("\n\n");
 }
 
+/**
+ * Does pretooluse-pueue-wrap-guard already put this command in pueue? That guard runs LAST and
+ * rewrites through `updatedInput`, but a deny from this guard (an orchestrator subhook) beats any
+ * rewrite (deny > ask > allow), so a command the wrap guard would queue must not be denied here.
+ * The wrap guard's own allowlist (`shouldWrap`: populate/bulk/cache scripts, `--phase N`, loops over
+ * python) and its backgrounded-cargo isolation are the definition of "handled"; this guard's list
+ * covers what that allowlist leaves out. When the pueue daemon is down or the default group is
+ * paused the wrap guard passes the command through unwrapped, so nothing is handled then.
+ */
+export function wrapGuardHandles(command: string): boolean {
+  if (cargoCommandNeedsPueueIsolation(command)) return true;
+  return shouldWrap(command) && pueueReadyForDefaultGroup();
+}
+
 export async function main(): Promise<void> {
   const input = await parseStdinOrAllow("LONG-JOB-PUEUE-GUARD");
   if (!input) return;
@@ -76,6 +95,7 @@ export async function main(): Promise<void> {
   if (!command || !requirePueueEnabled()) return allow();
   const findings = findLongJobsOutsidePueue(command);
   if (findings.length === 0) return allow();
+  if (wrapGuardHandles(command)) return allow();
   if (hasFileWideEscapeHatchMarkerInContent(command, LONG_JOB_ESCAPE_HATCH)) {
     logger.info("LONG-JOB-OK escape used", { invocations: findings.map((f) => f.asWritten) });
     return allow();

@@ -5,7 +5,7 @@
  */
 
 import { afterAll, describe, expect, it } from "bun:test";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -157,5 +157,91 @@ describe("escape hatch and tool gate", () => {
   });
   it("ignores non-Bash tools", async () => {
     expect((await runHook("python3 train_model.py", ON, "Write")).decision).toBe("allow");
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// Interaction with pretooluse-pueue-wrap-guard. A fake `pueue` on PATH makes "daemon up" and
+// "daemon down" deterministic. A deny here beats the wrap guard's rewrite (deny > ask > allow), so
+// every command the wrap guard queues must be allowed here, and only those.
+// ---------------------------------------------------------------------------------------------
+
+const WRAP_HOOK_PATH = new URL("./pretooluse-pueue-wrap-guard.ts", import.meta.url).pathname;
+
+function fakePueueBin(exitCode: number): string {
+  const dir = mkdtempSync(join(tmpdir(), "long-job-guard-pueue-"));
+  const script = join(dir, "pueue");
+  writeFileSync(script, `#!/bin/sh\necho '{"groups":{"default":{"status":"Running"}}}'\nexit ${exitCode}\n`);
+  chmodSync(script, 0o755);
+  return dir;
+}
+const pueueUp = fakePueueBin(0);
+const pueueDown = fakePueueBin(1);
+afterAll(() => {
+  rmSync(pueueUp, { recursive: true, force: true });
+  rmSync(pueueDown, { recursive: true, force: true });
+});
+const withPueue = (dir: string): Env => ({ ...ON, PATH: `${dir}:${process.env.PATH}` });
+
+/** Does the wrap guard rewrite this command (emit updatedInput) with the given fake pueue? */
+async function wrapGuardRewrites(command: string, dir: string): Promise<boolean> {
+  const proc = Bun.spawn(["bun", WRAP_HOOK_PATH], {
+    stdin: "pipe",
+    stdout: "pipe",
+    stderr: "pipe",
+    env: { ...process.env, PATH: `${dir}:${process.env.PATH}` },
+  });
+  proc.stdin.write(JSON.stringify({ tool_name: "Bash", tool_input: { command }, cwd: tmpdir() }));
+  await proc.stdin.end();
+  const [stdout] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
+  const rewritten = JSON.parse(stdout)?.hookSpecificOutput?.updatedInput?.command;
+  return typeof rewritten === "string" && rewritten !== command;
+}
+
+describe("interaction with pueue-wrap-guard", () => {
+  // Long by this guard's list AND queued by the wrap guard's allowlist.
+  const handledByWrap = [
+    "python3 populate_cache.py",
+    "python3 train_model.py --phase 1",
+    "for s in a b; do python3 train_model.py $s; done",
+    "python3 train_model.py # PUEUE-WRAP",
+  ];
+  for (const command of handledByWrap) {
+    it(`wrap guard rewrites it, so this guard allows it: ${command}`, async () => {
+      expect(await wrapGuardRewrites(command, pueueUp)).toBe(true);
+      expect((await runHook(command, withPueue(pueueUp))).decision).toBe("allow");
+    });
+  }
+
+  it("both agree on every handled command across the same command list", async () => {
+    for (const command of handledByWrap) {
+      const rewrites = await wrapGuardRewrites(command, pueueUp);
+      const denied = (await runHook(command, withPueue(pueueUp))).decision === "deny";
+      expect(rewrites && denied).toBe(false);
+    }
+  });
+
+  // Long by this guard's list, NOT in the wrap guard's allowlist: wrap passes through, this denies.
+  const notHandledByWrap = ["pytest", "python3 train_model.py", "python3 train_model.py # PUEUE-SKIP", "nohup python3 sweep_x.py &"];
+  for (const command of notHandledByWrap) {
+    it(`wrap guard leaves it alone, so this guard denies it: ${command}`, async () => {
+      expect(await wrapGuardRewrites(command, pueueUp)).toBe(false);
+      expect((await runHook(command, withPueue(pueueUp))).decision).toBe("deny");
+    });
+  }
+
+  it("denies a wrap-handled command when the pueue daemon is down (wrap passes it through)", async () => {
+    const command = "python3 populate_cache.py";
+    expect(await wrapGuardRewrites(command, pueueDown)).toBe(false);
+    expect((await runHook(command, withPueue(pueueDown))).decision).toBe("deny");
+  });
+
+  it("allows a backgrounded cargo release build: cargo isolation queues it in pueue", async () => {
+    expect((await runHook("cargo build --release &", withPueue(pueueDown))).decision).toBe("allow");
+  });
+
+  it("a foreground cargo release build is still denied: wrap never queues cargo build", async () => {
+    expect(await wrapGuardRewrites("cargo build --release", pueueUp)).toBe(false);
+    expect((await runHook("cargo build --release", withPueue(pueueUp))).decision).toBe("deny");
   });
 });
