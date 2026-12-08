@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Phase 3 of 4: Sync released version to local Claude Code environment. Updates marketplace repo, syncs hooks to settings.json, syncs commands to ~/.claude/commands/, auto-enables new plugins, and adds the new version to the plugin cache without removing older versions (live sessions need them). Run release:clean separately to prune.
+# Phase 3 of 4: Sync released version to local Claude Code environment. Updates marketplace repo, syncs hooks to settings.json, removes leftover skill copies from ~/.claude/commands/, auto-enables new plugins, and adds the new version to the plugin cache without removing older versions (live sessions need them). Run release:clean separately to prune.
 set -euo pipefail
 
 echo "═══════════════════════════════════════════════════════════"
-echo "  Phase 3: SYNC (hooks + commands + cache)"
+echo "  Phase 3: SYNC (hooks + command-copy cleanup + cache)"
 echo "═══════════════════════════════════════════════════════════"
 
 MARKETPLACE_DIR="$HOME/.claude/plugins/marketplaces/cc-skills"
@@ -56,12 +56,12 @@ else
     echo "  ⚠ Hook sync script not found"
 fi
 
-# Step 2b: Sync commands to ~/.claude/commands/
-echo "→ Syncing commands to ~/.claude/commands/..."
-if [[ -x "./scripts/sync-commands-to-settings.sh" ]]; then
-    ./scripts/sync-commands-to-settings.sh
+# Step 2b: Remove skill copies that older releases wrote to ~/.claude/commands/ (nothing is copied now)
+echo "→ Removing leftover skill copies from ~/.claude/commands/..."
+if [[ -x "./scripts/cleanup-copied-commands.sh" ]]; then
+    ./scripts/cleanup-copied-commands.sh
 else
-    echo "  ⚠ Command sync script not found"
+    echo "  ⚠ Command cleanup script not found"
 fi
 
 # Step 2c: Auto-enable new plugins in settings.json
