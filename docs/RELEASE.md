@@ -90,7 +90,7 @@ The Sync and Verify phases:
 1. **Update the marketplace clone** at `~/.claude/plugins/marketplaces/cc-skills` to the new tag.
 2. **Refresh the plugin cache** so the next session loads the new version.
 3. **Run `scripts/sync-hooks-to-settings.sh`**, which removes cc-skills hook entries that installs older than v20.2.3 copied into `~/.claude/settings.json`. It never adds any: plugin hooks load from each plugin's `hooks/hooks.json`. On a clean machine it touches nothing.
-4. **Run `scripts/sync-commands-to-settings.sh`** and keep the newest `CC_SKILLS_BACKUP_RETENTION` (default 5) snapshots of `~/.claude/commands/`.
+4. **Run `scripts/cleanup-copied-commands.sh`**, which deletes the skill copies that releases up to v35.7.3 wrote to `~/.claude/commands/`. It removes only files whose line 2 or 3 is the `# cc-skills-marketplace: <plugin>/<skill>` marker, snapshots them first in `~/.claude/backups/commands.<timestamp>/` (newest `CC_SKILLS_BACKUP_RETENTION`, default 5, kept), and touches nothing on a clean machine. Nothing is copied any more: the plugin cache supplies each skill as `<plugin>:<skill>`.
 5. **Run `scripts/sync-enabled-plugins.sh`**, which adds an `enabledPlugins` key set to `true` for each marketplace plugin that has no key yet. A key that exists is never changed, so a plugin you set to `false` stays off across releases; the file is rewritten only when a key is added.
 6. **Verify** the tag, the GitHub release, the cache and the hook files. A plugin set to `false` counts as present.
 
@@ -267,8 +267,8 @@ echo "  ✓ Result: ${VAR:-0}"
 | `tasks/release/*`                      | Release phase scripts, wrapped by the `repo:release-*` moon tasks     |
 | `scripts/release-preflight.sh`         | Preflight run by semantic-release's `verifyConditions`                |
 | `scripts/sync-hooks-to-settings.sh`    | Removes pre-v20.2.3 cc-skills hook copies from `settings.json`        |
-| `scripts/sync-commands-to-settings.sh` | Syncs plugin skills to `~/.claude/commands/`                          |
-| `scripts/lib/backup-retention.sh`      | `CC_SKILLS_BACKUP_RETENTION` for both sync scripts                    |
+| `scripts/cleanup-copied-commands.sh`   | Removes marked skill copies left in `~/.claude/commands/`             |
+| `scripts/lib/backup-retention.sh`      | `CC_SKILLS_BACKUP_RETENTION` for both scripts                    |
 | `scripts/sync-versions.mjs`            | Version alignment across files                                        |
 
 ## Related Documentation

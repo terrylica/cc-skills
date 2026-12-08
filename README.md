@@ -480,7 +480,7 @@ cc-skills/
 │   ├── …                         # 20 more — see Plugins table for the full set
 ├── scripts/
 │   ├── sync-hooks-to-settings.sh    # Prunes pre-v20.2.3 hook copies from settings.json (called by release:sync)
-│   ├── sync-commands-to-settings.sh # Command synchronization
+│   ├── cleanup-copied-commands.sh # Removes old ~/.claude/commands copies
 │   ├── validate-plugins.mjs         # Plugin validation
 │   └── marketplace.schema.json      # JSON Schema for marketplace.json
 ├── tasks/release/             # Release automation (seven phases, five standalone tasks — see below)

@@ -123,12 +123,9 @@ plugins/<plugin>/
 
 ### How Skills Become Slash Commands
 
-Two install paths, both supported:
+One install path. Plugins expose each skill as `<plugin>:<name>` straight from the plugin cache; nothing is copied into `~/.claude/commands/` (the old post-release copy went stale and shadowed the live skill, so it was removed and `scripts/cleanup-copied-commands.sh` deletes its leftovers.
 
-| Path                    | Mechanism                                                                                                                             | Notes                                                                                                                                                                                          |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Automated (primary)** | `moon run repo:release-full` -> `sync-commands-to-settings.sh` reads `skills/*/SKILL.md` -> writes `~/.claude/commands/<plugin>:<name>.md` | Fully automated post-release. Bypasses Anthropic cache bugs [#17361](https://github.com/anthropics/claude-code/issues/17361), [#14061](https://github.com/anthropics/claude-code/issues/14061) |
-| **Official CLI**        | `claude plugin install itp@cc-skills` -> reads from `skills/` in plugin cache                                                         | Cache may not refresh on update -- use `claude plugin update` after new releases                                                                                                               |
+Update with `claude plugin update`. Open Claude Code issues [#17361](https://github.com/anthropics/claude-code/issues/17361) and [#14061](https://github.com/anthropics/claude-code/issues/14061) describe a plugin cache that may not refresh after an update; copying skills into `~/.claude/commands/` did not fix the cache, it only shadowed it with a second copy that could be older than the plugin.
 
 ### Hooks
 

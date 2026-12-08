@@ -91,7 +91,7 @@ cc-skills/
 | `scripts/cc-plugin-root`                   | Resolve a plugin's live install path (see below)                       |
 | `scripts/commit-message-exposure-guard.ts` | Commit-msg exposure guard (blocks credentials, reminds on identifiers) |
 | `scripts/sync-hooks-to-settings.sh`        | Prunes legacy cc-skills hook entries from `settings.json`              |
-| `scripts/sync-commands-to-settings.sh`     | Command synchronization                                                |
+| `scripts/cleanup-copied-commands.sh`       | Removes marked skill copies left in `~/.claude/commands/`              |
 
 ## Skills resolve plugin paths with `cc-plugin-root`, never `$CLAUDE_PLUGIN_ROOT`
 

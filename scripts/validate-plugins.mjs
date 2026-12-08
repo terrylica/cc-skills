@@ -1483,7 +1483,7 @@ function validateSkillExistence(details) {
  *
  * Rule: Every skills/{skill}/SKILL.md must have 'name' and 'description'
  * in its YAML frontmatter. This is the canonical source for both context
- * and user-invocable slash commands (via sync-commands-to-settings.sh).
+ * and user-invocable slash commands (plugins expose each skill as <plugin>:<skill>).
  *
  * Returns { errors: [...], warnings: [...] }
  */
