@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  attnRefusal,
   bareNameAddresses,
   describeBareNames,
   isMentioned,
@@ -112,5 +113,24 @@ describe("storedMentionIds", () => {
     const e = new Api.MessageEntityMentionName({ offset: 0, length: 4, userId: 1000001 as any });
     expect(storedMentionIds({ entities: [e, new Api.MessageEntityBold({ offset: 0, length: 1 })] })).toEqual(["1000001"]);
     expect(storedMentionIds({ entities: null })).toEqual([]);
+  });
+});
+
+describe("attnRefusal", () => {
+  test("send and draft take --attn", () => {
+    expect(attnRefusal("send")).toBeUndefined();
+    expect(attnRefusal("draft")).toBeUndefined();
+  });
+  test("edit and send-file refuse it and name the inline anchor", () => {
+    expect(attnRefusal("edit")).toContain("an edit keeps its wording");
+    expect(attnRefusal("edit")).toContain('<a href="tg://user?id=ID">Name</a>');
+    expect(attnRefusal("send-file")).toContain("send-file takes no --attn");
+  });
+  test("why: --attn puts the mention in front, an inline anchor keeps the wording", () => {
+    const wording = "Welcome Alex and Sam";
+    const prefixed = withAttn(wording, ['<a href="tg://user?id=1000001">Alex</a>']);
+    expect(prefixed.replace(/<[^>]*>/g, "")).toBe("Alex Welcome Alex and Sam");
+    const inline = 'Welcome <a href="tg://user?id=1000001">Alex</a> and Sam';
+    expect(inline.replace(/<[^>]*>/g, "")).toBe(wording);
   });
 });

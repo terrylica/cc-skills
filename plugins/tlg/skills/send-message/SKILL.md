@@ -137,7 +137,8 @@ Whenever a message wants a person's attention, it **mentions them natively**, so
 
 - **They have a username:** write `@username`.
 - **They have none:** mention their user id: `<a href="tg://user?id=ID">Name</a>`, with `--html`. The default mode has no link syntax (GramJS's markdown parses only `**`, `__`, `~~` and backticks), so `[Name](tg://user?id=ID)` would arrive as literal text; tg-cli refuses it.
-- **`--attn`** builds it for you on `send`, `draft` and `edit`: `--attn @username`, `--attn ID` (the name and any username are looked up) or `--attn ID=Name`, comma-separated for several; a user without a username needs `--html`. The mentions go in front of the text: `--html --attn 1000001=Alex "can you check the roster?"` sends `Alex can you check the roster?` with `Alex` a mention.
+- **`--attn`** puts mentions **in front of** the text, on `send` and `draft` only: `--attn @username`, `--attn ID` (the name and any username are looked up) or `--attn ID=Name`, comma-separated for several; a user without a username needs `--html`. `--html --attn 1000001=Alex "can you check the roster?"` sends `Alex can you check the roster?` with `Alex` a mention.
+- **A name inside the text, and every edit: an inline anchor.** `--attn` never replaces a name already in the text; it adds another one in front. On an edit that rewrites the wording: `Welcome Alex and Sam` edited with `--attn` for Alex reads `Alex Welcome Alex and Sam`. So write the mention where the name stands, `--html 'Welcome <a href="tg://user?id=1000001">Alex</a> and Sam'` (or `@username`), and the wording stays as written. `edit` and `send-file` refuse `--attn` (exit 2, nothing changed).
 
 `send`, `draft`, `edit` and `send-file` captions **refuse** (exit 2, nothing sent) a text that addresses a member of the target group by bare first name: the name at the start of a line or sentence, optionally after a greeting (`Hi`, `Thanks`, `Attn`), followed by `,`, `:` or `!`, or `@FirstName` that is not their username, when the message mentions that member nowhere. The members are listed from the chat itself (at most 200, no bots); a private chat or a channel has none, and a group whose members are hidden gets an `Advice:` line and no check. **`--allow-bare-name`** sends it anyway, for a name that is not an address.
 
@@ -168,6 +169,8 @@ bun "$SCRIPT" send --html --show-url @username "Clone it: <code>git clone</code>
 # Ask a group member for something: mention them natively (never "Alex, …" as plain text)
 bun "$SCRIPT" send --attn @username "$GROUP_ID" "can you confirm the time?"
 bun "$SCRIPT" send --html "$GROUP_ID" '<a href="tg://user?id=1000001">Alex</a>, can you confirm the time?'
+# Edit: mention a name where it stands; never --attn (it would add the name in front and change the wording)
+bun "$SCRIPT" edit --html "$GROUP_ID" 12345 'Welcome <a href="tg://user?id=1000001">Alex</a> and Sam'
 
 # By chat ID (groups use negative IDs)
 bun "$SCRIPT" send -1003958083153 "Hello group"
@@ -288,6 +291,7 @@ To send a message to a specific topic, pass `reply_to=<root_msg_id>` in `send_me
 | Using plain text for formatted messages              | GramJS uses HTML, not Markdown. Use `--html` flag for formatting     |
 | A bare URL, "click here" or a bare `#N` as link text | The reader sees an address, not what it is; GitHub ones are refused  |
 | "Alex, …" typed as plain text to get attention       | Notifies nobody; use `@username` or `--attn` (refused otherwise)     |
+| `--attn` on an edit, or for a name inside the text   | Adds a second name in front; use an inline anchor (edit refuses it)  |
 
 ## Error Handling
 
