@@ -1,3 +1,12 @@
+## [35.8.1](https://github.com/terrylica/cc-skills/compare/v35.8.0...v35.8.1) (2026-12-09)
+
+
+### Bug Fixes
+
+* **tlg:** edit refuses --attn; inline anchors keep the wording ([#56](https://github.com/terrylica/cc-skills/issues/56)) ([dfb9795](https://github.com/terrylica/cc-skills/commit/dfb9795cda3fc62060aa37344ea044bed6233127))
+
+--attn puts the mentions in front of the text. That suits a new message, but on an edit it rewrote the wording: "Welcome Alex and Sam" edited with --attn for Alex read "Alex Welcome Alex and Sam". edit now refuses --attn (exit 2, nothing changed), as send-file already did, through one pure attnRefusal in mentions.ts, tested. The usage text, plugins/tlg/CLAUDE.md and the send-message and draft-message skills say that --attn adds a leading mention on send and draft, and that a name inside the text, and every edit, uses an inline &lt;a href="tg://user?id=ID">Name&lt;/a> anchor with --html (or @username) where the name stands, which keeps the wording.
+
 # [35.8.0](https://github.com/terrylica/cc-skills/compare/v35.7.3...v35.8.0) (2026-12-09)
 
 
