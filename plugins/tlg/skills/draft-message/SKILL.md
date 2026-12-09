@@ -90,7 +90,7 @@ Drafts are **your reviewer safety net** — a deliberate pause between AI author
 | message        | string     | Draft text (required)                                                   |
 | `--html`       | flag       | Parse message as HTML (bold/code/links)                                 |
 | `--show-url`   | flag       | Allow a bare GitHub URL or `#N` in the visible text (refused otherwise) |
-| `--attn`       | string     | Native mentions in front: `@user`, `ID` or `ID=Name`, comma-separated  |
+| `--attn`       | string     | Mentions added in front: `@user`, `ID` or `ID=Name`; for a name in the text use an inline anchor |
 | `--allow-bare-name` | flag  | Allow a bare first name addressing a member of the target chat          |
 | `-p/--profile` | string     | Account profile (`eon` default)                                         |
 

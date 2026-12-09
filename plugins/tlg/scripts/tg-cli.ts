@@ -53,6 +53,7 @@ import {
   bareNameAddresses,
   describeBareNames,
   type Member,
+  attnRefusal,
   markdownIdLink,
   MentionError,
   mentionEntities,
@@ -802,7 +803,7 @@ async function handleSendFile({ profile, pos, flags }: Ctx): Promise<RunResult> 
     throw new UsageError(captionTooLong(captionLen, TELEGRAM_MAX_CAPTION_CHARS_PREMIUM));
   }
   if (flags.get("--attn") !== undefined) {
-    throw new UsageError("send-file takes no --attn: write the mention into the caption (@username, or a tg://user link with --html)");
+    throw new UsageError(attnRefusal("send-file") ?? "");
   }
   const client = await connectAuthed(profile);
   try {
@@ -855,6 +856,10 @@ async function handleEdit({ profile, pos, flags }: Ctx): Promise<RunResult> {
   const chat = parseEntity(requirePos(pos, 0, "chat"));
   const msgId = Number(requirePos(pos, 1, "message_id"));
   const given = requirePos(pos, 2, "new_text");
+  // --attn would put the mention in front and change the edited wording; inline anchors keep it (mentions.ts).
+  if (flags.get("--attn") !== undefined) {
+    throw new UsageError(attnRefusal("edit") ?? "");
+  }
   const client = await connectAuthed(profile);
   try {
     const { text: newText, ids: mentionIds } = await prepareMentions(client, chat, given, htmlParseMode(flags), flags);
@@ -1584,8 +1589,10 @@ Messaging:   send <to> <text> [--html] [--reply-to ID] | draft <to> <text> [--ht
              send-file <to> <path> [-c CAP] [--html] [--voice|--video-note|--document]
              forward <from> <ids> <to> | edit <chat> <id> <text> [--html]
              relink <chat> <ids>   (make every link in sent messages cover exactly its URL)
-             --attn @user|ID|ID=Name[,…]  native mentions in front of a send, draft or edit (a mention notifies,
-             a plain name does not; a user without a username needs --html). send, draft, edit and send-file
+             --attn @user|ID|ID=Name[,…]  send and draft only: adds the mentions IN FRONT of the text (a mention
+             notifies, a plain name does not; a user without a username needs --html). For a name inside the
+             text, and for every edit, write <a href="tg://user?id=ID">Name</a> with --html (or @username)
+             where the name stands: the wording is kept. edit and send-file refuse --attn. send, draft, edit and send-file
              captions refuse a text addressing a group member by bare first name ("Name, …") with no native
              mention of them; --allow-bare-name sends it anyway
              send, draft, edit and send-file captions refuse a bare GitHub URL or #N outside a link label:

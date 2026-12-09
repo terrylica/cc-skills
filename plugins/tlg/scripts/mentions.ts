@@ -87,6 +87,21 @@ export function markdownIdLink(text: string): string | undefined {
   return text.match(/\[[^\]\n]*\]\(tg:\/\/user\?id=\d+\)/)?.[0];
 }
 
+/** The commands that take `--attn`. It always puts the mentions in FRONT of the text, which is what a new message
+ *  wants ("@a can you check?") but rewrites an edit's wording ("Name Welcome Name and …" from "Welcome Name and …").
+ *  So `edit` and `send-file` refuse it: a name inside the text, or any edit, uses an inline
+ *  `<a href="tg://user?id=ID">Name</a>` anchor with `--html` (or `@username`), which keeps the wording. */
+export const ATTN_COMMANDS: ReadonlySet<string> = new Set(["send", "draft"]);
+
+/** Why `--attn` is refused for this command, or undefined when the command takes it. */
+export function attnRefusal(command: string): string | undefined {
+  if (ATTN_COMMANDS.has(command)) {
+    return undefined;
+  }
+  const what = command === "edit" ? "an edit keeps its wording" : "a caption is written in full";
+  return `${command} takes no --attn (it would put the mention in front of the text, and ${what}): write the mention where the name stands, <a href="tg://user?id=ID">Name</a> with --html, or @username`;
+}
+
 /** The text with the mentions in front: `@a @b text`. No mentions: the text unchanged. */
 export function withAttn(text: string, markups: readonly string[]): string {
   return markups.length === 0 ? text : `${markups.join(" ")} ${text.replace(/^\s+/, "")}`;
