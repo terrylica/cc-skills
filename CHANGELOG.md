@@ -1,3 +1,63 @@
+# [35.8.0](https://github.com/terrylica/cc-skills/compare/v35.7.3...v35.8.0) (2026-12-09)
+
+
+### Bug Fixes
+
+* **chrome-profiles:** opt-in reminder trace, prune markers after 7 days ([a6d0291](https://github.com/terrylica/cc-skills/commit/a6d0291d0f7ae2285de27d1efb8580a47a7a90c5))
+
+The browser-MCP reminder hook runs on every prompt and on every Bash tool call, and it appended a trace line to its state folder on each run with no cap or rotation. It grew without bound, to tens of megabytes within weeks, and nothing in this repository or in ~/.claude reads it, so the trace is now opt-in instead of capped. The once-per-session marker files it leaves behind were never removed either; the hook now prunes its own markers older than seven days, with one find on UserPromptSubmit that never leaves its state folder. What the hook prints and its exit code are unchanged.
+
+- Trace: written only when BROWSER_MCP_REMINDER_TRACE=1. Off by default, which also saves a date fork on every PreToolUse Bash call.
+- State folder: BROWSER_MCP_REMINDER_STATE_DIR overrides the default ~/.claude/hooks/state/browser-mcp-config-reminder.
+- Prune: only in prompt mode; top level of the state folder only (-mindepth 1 -maxdepth 1 -type f); only *.prompt and *.pretool; -mtime +7. A failed prune cannot change the exit code. Cost: about 1 ms per prompt call with a few hundred markers present.
+- Test: points the hook at a temporary state folder (and a temporary HOME) and removes both on exit. New cases check that the trace is off by default and on with the variable, that pretool mode never prunes, and that a prune removes only old top-level markers. trace.log, other files, a subfolder's marker, a folder named like a marker and a marker outside the state folder are all kept. It prints a preview of what would be pruned before pruning, and passes on bash 5 and on the stock macOS /bin/bash 3.2.
+- Existing traces are left alone: remove ~/.claude/hooks/state/browser-mcp-config-reminder/trace.log by hand if it is large.
+
+* **itp-hooks:** long-job guard defers to what the pueue-wrap guard queues ([dab8416](https://github.com/terrylica/cc-skills/commit/dab8416c60cac7dccd8db2d32a2e18d226406eac))
+
+The wrap guard rewrites its allowlist into pueue add through updatedInput, but a deny from the orchestrator beats any rewrite. The long-job guard now allows a command shouldWrap() accepts (daemon up, group not paused) and a backgrounded cargo build, and denies the rest, including wrap-eligible commands when the daemon is down. Tests spawn both real hooks against a fake pueue on PATH.
+
+
+
+### Features
+
+* **itp-hooks:** add plain-timeout and long-job-outside-pueue guards ([602d55a](https://github.com/terrylica/cc-skills/commit/602d55a3a1722bc429d60f0662c5a7ca072efd04))
+
+A plain timeout puts its child in a new process group, so an interrupt no longer reaches it; the plain-timeout guard denies it unless --foreground (or -f) is given, the command is backgrounded with an ampersand, or timeout is only mentioned. The long-job guard is off by default; a host that sets ITP_HOOKS_REQUIRE_PUEUE=1 or creates itp-hooks/require-pueue gets denials for training and backfill scripts, whole-suite pytest, cargo build --release and long downloads started outside pueue. The lexer now reports backgrounded commands and the walker exposes the full command words. Escapes: PLAIN-TIMEOUT-OK and LONG-JOB-OK, each with a 10-character reason.
+
+* **itp-hooks:** add uv-python-pin guard for UV_PYTHON and --python in pinned repos ([28dd8e2](https://github.com/terrylica/cc-skills/commit/28dd8e2c6a2c511d331dadad9f104c6fdebe4032))
+
+uv owns the interpreter and a repository's own pin wins. The guard denies UV_PYTHON set for a command (export, prefix, env) and uv run or uv sync with --python or -p when the working directory, a cd target or --directory is inside a repository with .python-version, uv.lock, a .venv or requires-python. Greenfield directories may use --python. A sibling of the uv-enforcement guard, which stays untouched. Escape UV-PYTHON-OK with a reason, logged.
+
+* **release:** stop copying skills into ~/.claude/commands ([d4ac86c](https://github.com/terrylica/cc-skills/commit/d4ac86c88ae07c063af2064e26ea61e059a0f1e9))
+
+Every release used to copy each plugin's skills/&lt;name>/SKILL.md to ~/.claude/commands/&lt;plugin>:&lt;skill>.md, stamped with a "# cc-skills-marketplace: &lt;plugin>/&lt;skill>" marker. The copy was added in February 2026 (and rewired when the commands/ layer was removed) to get around Claude Code's plugin cache not refreshing after an update (anthropics/claude-code#17361 and #14061, both still open). It never fixed the cache: a command file named like the plugin skill shadows it, so agents saw whatever the last release wrote. Between releases the copies drift, and one host measured 30 of 216 differing from the plugins two days after a sync. Plugins already expose every skill as &lt;plugin>:&lt;skill>, so the copies are removed and the release no longer writes any.
+
+- scripts/sync-commands-to-settings.sh is replaced by scripts/cleanup-copied-commands.sh, run by release:presync and release:sync; it copies nothing from the plugins.
+- It deletes only top-level *.md files in ~/.claude/commands whose line 2 or 3 is exactly the "# cc-skills-marketplace: &lt;plugin>/&lt;skill>" marker; unmarked user commands, files that merely mention the marker, non-.md files and subfolders are never touched.
+- Before deleting it snapshots the files into ~/.claude/backups/commands.&lt;timestamp>/ (newest CC_SKILLS_BACKUP_RETENTION kept), so the cleanup is undone by copying them back; with nothing to remove it makes no snapshot, so it is idempotent and safe on every release.
+- release:verify now warns if marked copies remain, instead of warning when none exist.
+- tasks/tests/test-cleanup-copied-commands.sh covers marked-only removal, surviving user commands, idempotence, the snapshot and undo, and that nothing is copied.
+- docs/RELEASE.md, CLAUDE.md, README.md and the skill-architecture skill describe the new flow and drop the "automated install path" row.
+
+Upgrade note: ~/.claude/commands/&lt;plugin>:&lt;skill>.md copies are no longer written, and existing marked copies are deleted on the next release sync. Skills come from the installed plugins, so run claude plugin update to refresh them.
+
+* **tlg:** native mentions with --attn and a bare-name refusal ([#55](https://github.com/terrylica/cc-skills/issues/55)) ([d744a69](https://github.com/terrylica/cc-skills/commit/d744a69d862ded48619489397bd7f85ba86bf962))
+
+* feat(tlg): native mentions with --attn and a bare-name refusal
+
+A message that wants a person's attention must mention them natively, so Telegram notifies them (also in a forum topic or a muted group). A first name typed as plain text notifies nobody, and "@Name" typed for someone whose username differs notifies a stranger or nobody.
+
+- scripts/mentions.ts (new, pure, tested in mentions.test.ts): parseAttn/mentionMarkup/withAttn build @username, or in HTML a tg://user?id= mention (GramJS's default markdown has no link syntax, so markdownIdLink finds a [Name](tg://user?id=) that would arrive as literal text and tg-cli refuses it); bareNameAddresses finds a line addressing a chat member by bare first name (start of line or sentence, optional greeting, then , : or !) or "@FirstName" that is not their username, when the message mentions that member nowhere; storedMentionIds reads mentions back.
+- tg-cli send, draft and edit take --attn @user|ID|ID=Name (comma-separated) and put the mentions in front of the text.
+- send, draft, edit and send-file captions refuse (exit 2, nothing sent) a text that addresses a member of the target group by bare name; the members are listed from the chat (at most 200, no bots, not ourselves); --allow-bare-name overrides. A chat whose members cannot be listed gets an Advice line.
+- Every tg://user mention is resolved before the send (GramJS drops one it cannot resolve, silently; listing the members first loads them into its cache); after the send each is read back, exit 1 if Telegram did not store it.
+- Documented in plugins/tlg/CLAUDE.md (standing policy) and the send-message, draft-message and send-media skills.
+
+* fix(tlg): send HTML id mentions with a real InputUser
+
+GramJS's own tg://user conversion drops a mention it cannot resolve without a word and puts an InputPeerUser in the InputUser slot of InputMessageEntityMentionName. tg-cli now parses an HTML text with an id mention itself (outgoing, mentions.ts mentionEntities) and sends entities with a real InputUser, refusing an unresolvable user before anything is sent. scripts/mention-request.test.ts records the messages.SendMessage both paths build, with a never-connected client and made-up ids, so no chat is touched.
+
 ## [35.7.3](https://github.com/terrylica/cc-skills/compare/v35.7.2...v35.7.3) (2026-12-07)
 
 
