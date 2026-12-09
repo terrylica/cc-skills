@@ -55,6 +55,7 @@ import {
   type Member,
   markdownIdLink,
   MentionError,
+  mentionEntities,
   mentionMarkup,
   mentionUserIds,
   parseAttnList,
@@ -309,6 +310,38 @@ export function exactOutgoing(client: TelegramClient, text: string, mode: string
   return formattingEntities === undefined
     ? { message: text, ...(mode ? { parseMode: mode } : {}) }
     : { message: raw, formattingEntities };
+}
+
+/** GramJS's HTML parser, taken from the client without changing the client's own parse mode. */
+function htmlParser(client: TelegramClient): { parse(text: string): [string, Api.TypeMessageEntity[]] } {
+  const c: any = client;
+  const previous = c._parseMode; // a parser class, which setParseMode would refuse to take back
+  c.setParseMode("html");
+  const parser = c.parseMode;
+  c._parseMode = previous;
+  return parser;
+}
+
+/**
+ * exactOutgoing, with each HTML id mention built by tg-cli itself: the text is parsed here and every tg://user link
+ * becomes an InputMessageEntityMentionName with a real InputUser (mentions.ts mentionEntities), sent as entities.
+ * GramJS's own conversion would drop a mention it cannot resolve silently, and puts an InputPeerUser where Telegram's
+ * schema has InputUser (mention-request.test.ts). A text without an id mention goes exactly as before.
+ */
+export async function outgoing(client: TelegramClient, text: string, mode: string | undefined): Promise<Outgoing> {
+  const out = exactOutgoing(client, text, mode);
+  if (mode !== "html" || !/tg:\/\/user\?id=\d+/.test(out.message)) {
+    return out;
+  }
+  const [raw, entities] = htmlParser(client).parse(out.message);
+  try {
+    const formattingEntities = await mentionEntities(entities, async (id) =>
+      inputUserFromPeer(await client.getInputEntity(Number(id) as any)),
+    );
+    return { message: raw, formattingEntities };
+  } catch (e) {
+    throw e instanceof MentionError ? new UsageError(`${e.message}; nothing was sent`) : e;
+  }
 }
 
 /**
@@ -697,7 +730,7 @@ async function handleSend({ profile, pos, flags }: Ctx): Promise<RunResult> {
     const ids: number[] = [];
     for (const body of chunks) {
       const sent: any = await client.sendMessage(recipient as any, {
-        ...(exactOutgoing(client, body, mode) as any),
+        ...((await outgoing(client, body, mode)) as any),
         ...(replyTo !== undefined ? { replyTo } : {}),
       });
       ids.push(Number(sent.id));
@@ -737,7 +770,7 @@ async function handleDraft({ profile, pos, flags }: Ctx): Promise<RunResult> {
     });
     const ids: number[] = [];
     for (const body of chunks) {
-      const sent: any = await client.sendMessage(me.id, { ...(exactOutgoing(client, body, mode) as any) });
+      const sent: any = await client.sendMessage(me.id, { ...((await outgoing(client, body, mode)) as any) });
       ids.push(Number(sent.id));
     }
     const partsNote = chunks.length > 1 ? ` in ${chunks.length} parts` : "";
@@ -781,7 +814,7 @@ async function handleSendFile({ profile, pos, flags }: Ctx): Promise<RunResult> 
         throw new UsageError(captionTooLong(captionLen, TELEGRAM_MAX_CAPTION_CHARS));
       }
     }
-    const out = caption ? exactOutgoing(client, caption, htmlParseMode(flags)) : undefined;
+    const out = caption ? await outgoing(client, caption, htmlParseMode(flags)) : undefined;
     const sent: any = await client.sendFile(recipient as any, {
       file,
       ...(out
@@ -826,7 +859,7 @@ async function handleEdit({ profile, pos, flags }: Ctx): Promise<RunResult> {
   try {
     const { text: newText, ids: mentionIds } = await prepareMentions(client, chat, given, htmlParseMode(flags), flags);
     checkLinkedText(client, newText, htmlParseMode(flags), flags);
-    const out = exactOutgoing(client, newText, htmlParseMode(flags));
+    const out = await outgoing(client, newText, htmlParseMode(flags));
     await client.editMessage(chat as any, {
       message: msgId,
       text: out.message,

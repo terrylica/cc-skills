@@ -15,8 +15,10 @@
  *     sentence, optionally after a greeting, followed by "," ":" or "!") with no native mention of that member anywhere
  *     in the message, and an "@Name" that is not that member's username. tg-cli refuses such a send (exit 2, nothing
  *     sent) unless `--allow-bare-name`.
- * `mentionUserIds` lists the id mentions tg-cli resolves before sending (GramJS silently drops one whose user it cannot
- * resolve), and `storedMentionIds` reads a sent message back, so tg-cli can prove each id mention arrived.
+ * `mentionUserIds` lists the id mentions in a text; `mentionEntities` turns each into an InputMessageEntityMentionName
+ * with a real InputUser, refusing one that does not resolve (GramJS would drop it silently, and its own conversion puts
+ * an InputPeerUser where Telegram's schema has InputUser); `storedMentionIds` reads a sent message back, so tg-cli can
+ * prove each id mention arrived.
  */
 
 import { Api } from "./vendor/telegram.js";
@@ -181,6 +183,33 @@ export function describeBareNames(found: readonly BareName[], members: readonly 
       return `  ${f.name}: ${f.why}\n    line: ${f.line.slice(0, 120)}\n    fix: mention them natively (${fix})`;
     })
     .join("\n");
+}
+
+/**
+ * The entities with each TextUrl to tg://user?id=N made an InputMessageEntityMentionName whose userId is the InputUser
+ * `resolve` returns. GramJS's own conversion puts an InputPeerUser in that InputUser slot and drops the mention silently
+ * when the user cannot be resolved (mention-request.test.ts records both); this throws MentionError naming the id.
+ */
+export async function mentionEntities(
+  entities: readonly Api.TypeMessageEntity[],
+  resolve: (userId: string) => Promise<Api.TypeInputUser>,
+): Promise<Api.TypeMessageEntity[]> {
+  const out: Api.TypeMessageEntity[] = [];
+  for (const e of entities) {
+    const hit = e instanceof Api.MessageEntityTextUrl ? e.url.match(/^tg:\/\/user\?id=(\d+)$/) : null;
+    if (!hit) {
+      out.push(e);
+      continue;
+    }
+    let userId: Api.TypeInputUser;
+    try {
+      userId = await resolve(hit[1] as string);
+    } catch (err) {
+      throw new MentionError(`cannot mention user ${hit[1]}: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    out.push(new Api.InputMessageEntityMentionName({ offset: e.offset, length: e.length, userId }));
+  }
+  return out;
 }
 
 /** The user ids a read-back message mentions natively (MessageEntityMentionName). */
