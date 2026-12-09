@@ -49,6 +49,18 @@ import {
 import { climb, formatLine, type LineOptions, recordOf, viewOf } from "./message-format.ts";
 import { editableEntities, inputUserFromPeer, relinkedEntities, withExactLinkEntities } from "./link-entities.ts";
 import { describeStampFailures, stampMessageIds } from "./msg-id.ts";
+import {
+  bareNameAddresses,
+  describeBareNames,
+  type Member,
+  markdownIdLink,
+  MentionError,
+  mentionMarkup,
+  mentionUserIds,
+  parseAttnList,
+  storedMentionIds,
+  withAttn,
+} from "./mentions.ts";
 import { effectiveLen, footeredChunks, MSG_ID_ROOM } from "./split-message.ts";
 
 // ── Enums ─────────────────────────────────────────────────
@@ -300,6 +312,114 @@ export function exactOutgoing(client: TelegramClient, text: string, mode: string
 }
 
 /**
+ * The people a message to this chat may address: the members of a group or supergroup (at most 200, no bots, not
+ * ourselves). A private chat or a broadcast channel has none to mention. Listing the members also loads them into
+ * GramJS's entity cache, which an id mention needs. A chat whose members cannot be listed (hidden members) gets an
+ * Advice line on stderr and no bare-name check.
+ */
+async function chatMembers(client: TelegramClient, peer: unknown): Promise<Member[]> {
+  let entity: any;
+  try {
+    entity = await client.getEntity(peer as any);
+  } catch {
+    return [];
+  }
+  if (entity instanceof Api.User || (entity instanceof Api.Channel && entity.broadcast)) {
+    return [];
+  }
+  try {
+    const list: any[] = await client.getParticipants(peer as any, { limit: 200 });
+    return list
+      .filter((u) => u instanceof Api.User && !u.bot && !u.deleted && !u.self)
+      .map((u) => ({ id: String(u.id), firstName: u.firstName ?? "", ...(u.username ? { username: u.username } : {}) }));
+  } catch (e) {
+    process.stderr.write(
+      `Advice: could not list the chat's members (${e instanceof Error ? e.message : String(e)}); the bare-name check was skipped.\n`,
+    );
+    return [];
+  }
+}
+
+/**
+ * Native mentions (mentions.ts), before anything is sent: put the --attn mentions in front of the text, refuse a text
+ * that addresses a chat member by bare name (unless --allow-bare-name), and make sure every tg://user mention resolves
+ * (GramJS would otherwise drop it silently). Returns the text to send and the user ids it must mention.
+ */
+async function prepareMentions(
+  client: TelegramClient,
+  peer: unknown,
+  text: string,
+  mode: string | undefined,
+  flags: Flags,
+): Promise<{ text: string; ids: string[] }> {
+  const md = mode === "html" ? "html" : "markdown";
+  const literal = md === "markdown" ? markdownIdLink(text) : undefined;
+  if (literal) {
+    throw new UsageError(
+      `"${literal}" would arrive as literal text: the default mode has no link syntax. Send with --html and <a href="tg://user?id=ID">Name</a>, or use --attn; nothing was sent`,
+    );
+  }
+  const members = await chatMembers(client, peer);
+  let composed = text;
+  try {
+    const markups: string[] = [];
+    for (const t of parseAttnList(flags.get("--attn") ?? "")) {
+      if (t.username || t.name) {
+        markups.push(mentionMarkup(t, md));
+        continue;
+      }
+      const user: any = await client.getEntity(Number(t.id) as any).catch(() => undefined);
+      if (!(user instanceof Api.User)) {
+        throw new MentionError(`cannot mention user ${t.id}: this account cannot see them (no shared chat)`);
+      }
+      markups.push(mentionMarkup(user.username ? { username: user.username } : { id: t.id as string, name: user.firstName || "" }, md));
+    }
+    composed = withAttn(text, markups);
+  } catch (e) {
+    throw e instanceof MentionError ? new UsageError(`${e.message}; nothing was sent`) : e;
+  }
+  if (!flags.has("--allow-bare-name")) {
+    const bare = bareNameAddresses(composed, members, md);
+    if (bare.length > 0) {
+      throw new UsageError(
+        `refusing to address a chat member by bare name: a plain name notifies nobody; nothing was sent.\n${describeBareNames(bare, members)}\n  --allow-bare-name sends it anyway`,
+      );
+    }
+  }
+  // Only HTML turns a tg://user link into a mention; markdown links were refused above.
+  const ids = md === "html" ? mentionUserIds(composed) : [];
+  for (const id of ids) {
+    try {
+      await client.getInputEntity(Number(id) as any);
+    } catch {
+      throw new UsageError(`cannot mention user ${id}: this account cannot see them (no shared chat); nothing was sent`);
+    }
+  }
+  return { text: composed, ids };
+}
+
+/** After a send: every id mention the text asked for must be stored as a mention; exit 1 naming any that is not. */
+async function checkedMentions(
+  client: TelegramClient,
+  peer: unknown,
+  msgIds: readonly number[],
+  wanted: readonly string[],
+  result: RunResult,
+): Promise<RunResult> {
+  if (wanted.length === 0) {
+    return result;
+  }
+  const msgs: any[] = await client.getMessages(peer as any, { ids: [...msgIds] });
+  const stored = new Set(msgs.filter(Boolean).flatMap((m) => storedMentionIds(m)));
+  const missing = wanted.filter((id) => !stored.has(id));
+  if (missing.length === 0) {
+    return result;
+  }
+  process.stderr.write(`Error: the message was sent, but Telegram did not store a mention of user(s) ${missing.join(", ")}; they were not notified.\n`);
+  return { ...result, exitCode: ExitCode.Failure };
+}
+
+/**
  * Linked text, not bare links (safe-links.ts `bareLinks`): refuse a text whose visible part shows a
  * github.com URL or a bare `#N` / `repo#N` / `owner/repo#N` reference, unless `--show-url` is given, and
  * advise on stderr about bare links to other hosts. Runs on the composed text before anything is sent;
@@ -472,6 +592,7 @@ const BOOLEAN_FLAGS = new Set([
   "--utc",
   "--replies",
   "--show-url",
+  "--allow-bare-name",
 ]);
 const FLAG_ALIASES: Record<string, string> = {
   "-c": "--caption",
@@ -564,14 +685,15 @@ interface Ctx {
 
 async function handleSend({ profile, pos, flags }: Ctx): Promise<RunResult> {
   const recipient = parseEntity(requirePos(pos, 0, "recipient"));
-  const text = requirePos(pos, 1, "message");
+  const given = requirePos(pos, 1, "message");
   const mode = htmlParseMode(flags);
-  // Each chunk of a split message is a message of its own, with its own footer (and so its own ID).
-  const chunks = footeredChunks(text, mode, (c) => withFooter(c, flags, mode));
   const replyTo = optNum(flags, "--reply-to");
   const client = await connectAuthed(profile);
   try {
+    const { text, ids: mentionIds } = await prepareMentions(client, recipient, given, mode, flags);
     checkLinkedText(client, text, mode, flags);
+    // Each chunk of a split message is a message of its own, with its own footer (and so its own ID).
+    const chunks = footeredChunks(text, mode, (c) => withFooter(c, flags, mode));
     const ids: number[] = [];
     for (const body of chunks) {
       const sent: any = await client.sendMessage(recipient as any, {
@@ -581,12 +703,13 @@ async function handleSend({ profile, pos, flags }: Ctx): Promise<RunResult> {
       ids.push(Number(sent.id));
     }
     const replyNote = replyTo ? ` reply_to=${replyTo}` : "";
-    return await finishSend(client, recipient, ids, flags, {
+    const result = await finishSend(client, recipient, ids, flags, {
       text:
         chunks.length === 1
           ? `[${profile}] Sent to ${recipient}${replyNote}: id=${ids[0]}`
           : `[${profile}] Sent to ${recipient}${replyNote} in ${chunks.length} parts: ids=[${ids.join(", ")}]`,
     });
+    return await checkedMentions(client, recipient, ids, mentionIds, result);
   } finally {
     await client.disconnect();
   }
@@ -594,11 +717,13 @@ async function handleSend({ profile, pos, flags }: Ctx): Promise<RunResult> {
 
 async function handleDraft({ profile, pos, flags }: Ctx): Promise<RunResult> {
   const recipient = parseEntity(requirePos(pos, 0, "recipient"));
-  const message = requirePos(pos, 1, "message");
+  const given = requirePos(pos, 1, "message");
   const mode = htmlParseMode(flags);
-  const chunks = footeredChunks(message, mode, (c) => withFooter(c, flags, mode));
   const client = await connectAuthed(profile);
   try {
+    // Checked against the chat the draft is for: its members are the people it may address.
+    const { text: message, ids: mentionIds } = await prepareMentions(client, recipient, given, mode, flags);
+    const chunks = footeredChunks(message, mode, (c) => withFooter(c, flags, mode));
     checkLinkedText(client, message, mode, flags);
     let label = String(recipient);
     try {
@@ -617,9 +742,10 @@ async function handleDraft({ profile, pos, flags }: Ctx): Promise<RunResult> {
     }
     const partsNote = chunks.length > 1 ? ` in ${chunks.length} parts` : "";
     // The header ("Draft → …") carries no footer: its links are checked, but only the draft's own messages are stamped.
-    return await finishSend(client, me.id, ids, flags, {
+    const result = await finishSend(client, me.id, ids, flags, {
       text: `[${profile}] Draft for '${label}' saved to Saved Messages${partsNote} (${message.length} chars). Open Saved Messages → copy → paste into the target chat.`,
     }, [Number(header.id)]);
+    return await checkedMentions(client, me.id, ids, mentionIds, result);
   } finally {
     await client.disconnect();
   }
@@ -642,8 +768,12 @@ async function handleSendFile({ profile, pos, flags }: Ctx): Promise<RunResult> 
   if (captionLen > TELEGRAM_MAX_CAPTION_CHARS_PREMIUM) {
     throw new UsageError(captionTooLong(captionLen, TELEGRAM_MAX_CAPTION_CHARS_PREMIUM));
   }
+  if (flags.get("--attn") !== undefined) {
+    throw new UsageError("send-file takes no --attn: write the mention into the caption (@username, or a tg://user link with --html)");
+  }
   const client = await connectAuthed(profile);
   try {
+    const { ids: mentionIds } = await prepareMentions(client, recipient, flags.get("--caption") ?? "", htmlParseMode(flags), flags);
     checkLinkedText(client, flags.get("--caption") ?? "", htmlParseMode(flags), flags);
     if (captionLen > TELEGRAM_MAX_CAPTION_CHARS) {
       const me: any = await client.getMe();
@@ -666,9 +796,10 @@ async function handleSendFile({ profile, pos, flags }: Ctx): Promise<RunResult> 
       forceDocument: flags.has("--document"),
     });
     // Only a --no-footer file can lack a caption, and it is not stamped.
-    return await finishSend(client, recipient, [Number(sent.id)], flags, {
+    const result = await finishSend(client, recipient, [Number(sent.id)], flags, {
       text: `[${profile}] Sent file to ${recipient}: ${basename(file)} id=${Number(sent.id)}`,
     });
+    return await checkedMentions(client, recipient, [Number(sent.id)], mentionIds, result);
   } finally {
     await client.disconnect();
   }
@@ -690,9 +821,10 @@ async function handleForward({ profile, pos }: Ctx): Promise<RunResult> {
 async function handleEdit({ profile, pos, flags }: Ctx): Promise<RunResult> {
   const chat = parseEntity(requirePos(pos, 0, "chat"));
   const msgId = Number(requirePos(pos, 1, "message_id"));
-  const newText = requirePos(pos, 2, "new_text");
+  const given = requirePos(pos, 2, "new_text");
   const client = await connectAuthed(profile);
   try {
+    const { text: newText, ids: mentionIds } = await prepareMentions(client, chat, given, htmlParseMode(flags), flags);
     checkLinkedText(client, newText, htmlParseMode(flags), flags);
     const out = exactOutgoing(client, newText, htmlParseMode(flags));
     await client.editMessage(chat as any, {
@@ -701,7 +833,8 @@ async function handleEdit({ profile, pos, flags }: Ctx): Promise<RunResult> {
       ...(out.parseMode ? { parseMode: out.parseMode as any } : {}),
       ...(out.formattingEntities ? { formattingEntities: out.formattingEntities } : {}),
     });
-    return await checkedResult(client, chat, [msgId], { text: `[${profile}] Edited message ${msgId} in ${chat}` });
+    const result = await checkedResult(client, chat, [msgId], { text: `[${profile}] Edited message ${msgId} in ${chat}` });
+    return await checkedMentions(client, chat, [msgId], mentionIds, result);
   } finally {
     await client.disconnect();
   }
@@ -1418,6 +1551,10 @@ Messaging:   send <to> <text> [--html] [--reply-to ID] | draft <to> <text> [--ht
              send-file <to> <path> [-c CAP] [--html] [--voice|--video-note|--document]
              forward <from> <ids> <to> | edit <chat> <id> <text> [--html]
              relink <chat> <ids>   (make every link in sent messages cover exactly its URL)
+             --attn @user|ID|ID=Name[,…]  native mentions in front of a send, draft or edit (a mention notifies,
+             a plain name does not; a user without a username needs --html). send, draft, edit and send-file
+             captions refuse a text addressing a group member by bare first name ("Name, …") with no native
+             mention of them; --allow-bare-name sends it anyway
              send, draft, edit and send-file captions refuse a bare GitHub URL or #N outside a link label:
              write <a href="https://github.com/o/r/issues/36">Title (#36)</a>; --show-url sends it anyway
              delete <chat> <ids> [--self-only] | pin <chat> [id] [--unpin] [--silent]

@@ -53,20 +53,23 @@ bun "$SCRIPT" send-file @username /path/to/video.mp4 --video-note
 EOF
 ```
 
+**Mentions in captions**: a caption that addresses a group member by bare first name is refused; write `@username`, or `<a href="tg://user?id=ID">Name</a>` with `--html` (send-file takes no `--attn`). See `send-message` SKILL.md "Native mentions".
+
 **Formatted captions**: pass `--html` (bold, code, links). The caption limit (1024, or 4096 with Premium) counts the visible text, not the tags.
 
 ## Parameters (tg-cli.ts)
 
-| Parameter      | Type       | Description                        |
-| -------------- | ---------- | ---------------------------------- |
-| recipient      | string/int | Username, phone, or chat ID        |
-| file           | path       | Local file path                    |
-| `-c/--caption` | string     | Caption text (HTML with `--html`)  |
-| `--html`       | flag       | Parse the caption as Telegram HTML |
-| `--show-url`   | flag       | Allow a bare GitHub URL or `#N`    |
-| `--voice`      | flag       | Send as voice note                 |
-| `--video-note` | flag       | Send as round video                |
-| `--document`   | flag       | Force document (no media preview)  |
+| Parameter           | Type       | Description                                       |
+| ------------------- | ---------- | ------------------------------------------------- |
+| recipient           | string/int | Username, phone, or chat ID                       |
+| file                | path       | Local file path                                   |
+| `-c/--caption`      | string     | Caption text (HTML with `--html`)                 |
+| `--html`            | flag       | Parse the caption as Telegram HTML                |
+| `--show-url`        | flag       | Allow a bare GitHub URL or `#N`                   |
+| `--allow-bare-name` | flag       | Allow a bare first name addressing a group member |
+| `--voice`           | flag       | Send as voice note                                |
+| `--video-note`      | flag       | Send as round video                               |
+| `--document`        | flag       | Force document (no media preview)                 |
 
 ## Supported Formats
 

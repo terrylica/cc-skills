@@ -131,6 +131,18 @@ The error names each one and its offset. **`--show-url`** sends it anyway, when 
 
 Other code uses the same check from `"$(cc-plugin-root tlg)/scripts/safe-links.ts"`: `bareLinks(text, { html })` (or `bareLinksInMessage({ message, entities })` for text plus entities) gives every bare link with `refused` set for GitHub, `bareGithubLinks` only the refused ones, and `linkedTextVerdict(bare, { showUrl })` the send decision.
 
+## Native mentions — address a person with a mention, never a plain name
+
+Whenever a message wants a person's attention, it **mentions them natively**, so Telegram notifies them, also inside a forum topic and in a muted group. A name typed as plain text ("Alex, can you …") notifies nobody, and `@Alex` typed for someone whose username is not `alex` notifies a stranger or nobody.
+
+- **They have a username:** write `@username`.
+- **They have none:** mention their user id: `<a href="tg://user?id=ID">Name</a>`, with `--html`. The default mode has no link syntax (GramJS's markdown parses only `**`, `__`, `~~` and backticks), so `[Name](tg://user?id=ID)` would arrive as literal text; tg-cli refuses it.
+- **`--attn`** builds it for you on `send`, `draft` and `edit`: `--attn @username`, `--attn ID` (the name and any username are looked up) or `--attn ID=Name`, comma-separated for several; a user without a username needs `--html`. The mentions go in front of the text: `--html --attn 1000001=Alex "can you check the roster?"` sends `Alex can you check the roster?` with `Alex` a mention.
+
+`send`, `draft`, `edit` and `send-file` captions **refuse** (exit 2, nothing sent) a text that addresses a member of the target group by bare first name: the name at the start of a line or sentence, optionally after a greeting (`Hi`, `Thanks`, `Attn`), followed by `,`, `:` or `!`, or `@FirstName` that is not their username, when the message mentions that member nowhere. The members are listed from the chat itself (at most 200, no bots); a private chat or a channel has none, and a group whose members are hidden gets an `Advice:` line and no check. **`--allow-bare-name`** sends it anyway, for a name that is not an address.
+
+Every id mention is resolved before the send (GramJS silently drops one it cannot resolve); a user this account cannot see is refused. After the send, tg-cli reads the message back and exits 1, naming the user, if Telegram did not store the mention. Logic and tests: `scripts/mentions.ts` (`parseAttn`, `mentionMarkup`, `withAttn`, `bareNameAddresses`, `markdownIdLink`, `storedMentionIds`); other senders import them from `"$(cc-plugin-root tlg)/scripts/mentions.ts"`.
+
 ## Usage: tg-cli.ts (when session is valid)
 
 > **When in doubt, USE `--html`.** If your message contains ANY of: `<b>`, `<i>`, `<code>`, `<pre>`, `<a href>`, bold headers, inline code, or markdown-style `**bold**` / `` `code` ``, you MUST either pass `--html` (and translate markdown → HTML tags first) or strip the decoration. Sending Telegram-style markdown without `--html` renders the asterisks and backticks literally to the recipient. For multi-section messages with headers, separators, and code spans — **always** use `--html`.
@@ -152,6 +164,10 @@ Body with <code>inline code</code> and <a href='https://github.com/example/repo/
 
 # Show the address itself on purpose (otherwise refused)
 bun "$SCRIPT" send --html --show-url @username "Clone it: <code>git clone</code> https://github.com/example/repo"
+
+# Ask a group member for something: mention them natively (never "Alex, …" as plain text)
+bun "$SCRIPT" send --attn @username "$GROUP_ID" "can you confirm the time?"
+bun "$SCRIPT" send --html "$GROUP_ID" '<a href="tg://user?id=1000001">Alex</a>, can you confirm the time?'
 
 # By chat ID (groups use negative IDs)
 bun "$SCRIPT" send -1003958083153 "Hello group"
@@ -271,6 +287,7 @@ To send a message to a specific topic, pass `reply_to=<root_msg_id>` in `send_me
 | Checking only session file existence in preflight    | Session file can exist but be expired — must check with `check-auth` |
 | Using plain text for formatted messages              | GramJS uses HTML, not Markdown. Use `--html` flag for formatting     |
 | A bare URL, "click here" or a bare `#N` as link text | The reader sees an address, not what it is; GitHub ones are refused  |
+| "Alex, …" typed as plain text to get attention       | Notifies nobody; use `@username` or `--attn` (refused otherwise)     |
 
 ## Error Handling
 
