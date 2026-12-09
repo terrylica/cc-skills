@@ -90,6 +90,8 @@ Drafts are **your reviewer safety net** — a deliberate pause between AI author
 | message        | string     | Draft text (required)                                                   |
 | `--html`       | flag       | Parse message as HTML (bold/code/links)                                 |
 | `--show-url`   | flag       | Allow a bare GitHub URL or `#N` in the visible text (refused otherwise) |
+| `--attn`       | string     | Native mentions in front: `@user`, `ID` or `ID=Name`, comma-separated  |
+| `--allow-bare-name` | flag  | Allow a bare first name addressing a member of the target chat          |
 | `-p/--profile` | string     | Account profile (`eon` default)                                         |
 
 ## Behavior Details
@@ -98,6 +100,7 @@ Drafts are **your reviewer safety net** — a deliberate pause between AI author
 - **Long drafts auto-split.** The body is auto-split at ~3900 plain chars per Telegram's 4096 hard limit. Split boundaries prefer `━━━━━━━━━━━━━━` separators, then paragraph breaks, then line breaks. Each continuation part is labelled `<i>(Part N/M)</i>`. See `send-message` SKILL.md "Auto-split for long messages" for the full algorithm.
 - **Formatting is preserved end-to-end.** HTML input → rendered Saved Messages entry → copy → rendered paste in the target chat's compose area.
 - **No cloud-draft race conditions.** Saved Messages is a regular chat, so messages propagate via normal sync paths and are not subject to the local-empty-draft overwrite bug that makes `SaveDraftRequest` unreliable.
+- **Mentions are checked against the target chat.** A draft that addresses a member of the target group by bare name is refused like a send, and its id mentions must resolve, so the pasted text notifies the person; see `send-message` SKILL.md "Native mentions".
 - **Silent from the target chat's perspective.** No one in the target chat is notified or sees any indication; the target only becomes aware when the user manually pastes and sends.
 
 ## Anti-Patterns
