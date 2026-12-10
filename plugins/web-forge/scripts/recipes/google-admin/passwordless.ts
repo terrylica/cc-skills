@@ -8,6 +8,10 @@
 //   • inspect: read-only; report the page's checkboxes, buttons and text, so a recipe step can be written from what
 //     is really on screen (Lessons: never trust the accessibility tree alone, take screenshots).
 //   • ensure --allow-skip on|off: set the checkbox for the top organizational unit, Save, reload, read back.
+//   • --org-unit <name>: act on (or inspect) one child unit instead, picked by its name in the page's unit tree
+//     (e.g. "Shared mailboxes"; a path such as "/Parent/Child" uses its last part). The page must then say
+//     "Showing settings for users in <name>", or the run stops before touching anything. A child unit's change is
+//     saved with the panel's Save or Override control, and read back on a fresh load of the same unit.
 import type { FlagSpec, Flags } from "../../lib/args.ts";
 import { UsageError } from "../../lib/args.ts";
 import type { Driver } from "../../lib/page.ts";
@@ -36,6 +40,11 @@ export const FLAGS: FlagSpec[] = [
     help: "ensure: tick or clear the box and read it back, then leave without saving",
   },
   {
+    name: "org-unit",
+    type: "string",
+    help: "inspect, ensure: a child organizational unit by its name in the unit tree (default: the top unit)",
+  },
+  {
     name: "verify",
     type: "bool",
     help: "ensure: read back only: exit 0 when the box is already in the wanted state",
@@ -49,6 +58,52 @@ export function wantFromFlags(f: Flags): boolean {
     throw new UsageError("--allow-skip on|off is required for ensure");
   return v === "on";
 }
+
+/** Pure: flags → the child unit's name to select, or null for the top unit. "/A/B" and "B" both name B. */
+export function unitFromFlags(f: Flags): string | null {
+  const v = f["org-unit"];
+  if (v === undefined || v === null || v === false) return null;
+  if (typeof v !== "string") throw new UsageError("--org-unit takes a unit name");
+  const name = v.split("/").filter((p) => p.trim()).pop()?.trim() ?? "";
+  if (!name) throw new UsageError("--org-unit needs a unit name, e.g. \"Shared mailboxes\"");
+  return name;
+}
+
+/** Pure: does a unit-tree entry's text name this unit? The tree shows "Name." for a child unit (measured 2026-12-10); leading
+ *  icon glyphs (private-use characters such as U+E5C5) and trailing punctuation are dropped. Mirrors SELECT_UNIT's page code. */
+export function treeTextNames(text: string, name: string): boolean {
+  return text.replace(/[\uE000-\uF8FF]/g, "").replace(/\s+/g, " ").replace(/[^\p{L}\p{N})]+$/u, "").trim() === name;
+}
+
+/** Click the unit's entry in the unit tree, then require the page to show that unit's settings. */
+const SELECT_UNIT = `async (page, args, H) => {
+  // The unit tree is drawn after the settings (measured 2026-12-10): wait up to 15 s for the entry.
+  const items = page.getByRole('treeitem');
+  let hits = [];
+  let texts = [];
+  for (let tries = 0; tries < 15 && hits.length === 0; tries++) {
+    if (tries) await H.sleep(1000);
+    // No regex escapes here: this code reaches the page as a string, and its backslashes did not survive (measured).
+    texts = await items.evaluateAll((els) => els.map((e) => {
+      // Icon glyphs (private-use characters, e.g. U+E5C5) lead each entry's text (measured 2026-12-10): drop them.
+      let t = Array.from(e.textContent || '').filter((c) => c.charCodeAt(0) < 0xe000 || c.charCodeAt(0) > 0xf8ff).join('');
+      t = t.split(String.fromCharCode(160)).join(' ').trim().split(' ').filter(Boolean).join(' ');
+      while (t && '.,;: '.includes(t[t.length - 1])) t = t.slice(0, -1);
+      return t;
+    }));
+    hits = texts.map((t, i) => (t === args.name ? i : -1)).filter((i) => i >= 0);
+  }
+  if (hits.length !== 1) {
+    const seen = texts.filter((t) => t.length < 60);
+    throw new Error('found ' + hits.length + ' unit-tree entries named "' + args.name + '" among ' + JSON.stringify(seen.slice(0, 40)));
+  }
+  await H.click(items.nth(hits[0]));
+  await H.sleep(3000);
+  const text = ((await page.getByRole('main').textContent()) || '').replace(/\\s+/g, ' ');
+  const unit = (text.match(/Showing settings for users in (.+?)(?:Passwordless|$)/) || [])[1]?.trim() || null;
+  if (unit !== args.name) throw new Error('the page shows unit "' + unit + '", not "' + args.name + '"');
+  return { unit };
+}`;
 
 /** Read-only page survey: every checkbox (with its nearby text), button and the main text. */
 const INSPECT = `async (page, args, H) => {
@@ -85,11 +140,12 @@ const SET_BOX = `async (page, args, H) => {
 const SAVE = `async (page, args, H) => {
   // The SAVE control in the edit panel's footer is not exposed as role=button (measured 2026-11-10): fall back to its
   // visible text, last match (the footer is drawn after the form).
-  let save = page.getByRole('button', { name: /^save$/i });
-  if (!(await save.count())) save = page.getByText(/^\\s*save\\s*$/i);
+  // A child unit's panel says Override instead of Save (Google's wording for a unit that stops inheriting).
+  let save = page.getByRole('button', { name: /^(save|override)$/i });
+  if (!(await save.count())) save = page.getByText(/^\\s*(save|override)\\s*$/i);
   let target = null;
   for (let i = (await save.count()) - 1; i >= 0; i--) if (await save.nth(i).isVisible()) { target = save.nth(i); break; }
-  if (!target) throw new Error('no visible Save control after editing');
+  if (!target) throw new Error('no visible Save or Override control after editing');
   await H.click(target); await H.sleep(3500);
   return { saved: true };
 }`;
@@ -107,11 +163,13 @@ export async function run(
   d: Driver,
   gate: () => Promise<void>,
 ): Promise<{ code: number; result: Record<string, unknown> }> {
-  const base = { recipe: "passwordless", account: f.account };
+  const unit = unitFromFlags(f);
+  const base = { recipe: "passwordless", account: f.account, orgUnit: unit ?? "(top unit)" };
   const open = async () => {
     await d.navigate(URL);
     await gate();
     await Bun.sleep(2500);
+    if (unit) await d.step("select org unit", SELECT_UNIT, { name: unit });
   };
   if (verb === "inspect") {
     await open();
