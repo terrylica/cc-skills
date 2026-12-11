@@ -29,6 +29,10 @@ ssh-tunnel-companion/
 ├── Makefile                   ← install/uninstall/start/stop/restart/status/logs/ping
 ├── launchd/
 │   └── com.cc-skills.ssh-tunnel-companion.plist   ← Layer 2
+├── runners/
+│   └── SshTunnelCompanionRunner.swift   ← signed runner launchd starts; execs libexec/ssh-tunnel-companion-runner
+├── libexec/
+│   └── ssh-tunnel-companion-runner      ← bash: host, forwards, ssh options; execs ssh (SSoT for ports)
 ├── swiftbar/
 │   └── ssh-tunnel.5s.sh       ← Menu bar plugin (symlinked to SwiftBar plugins dir)
 └── scripts/
@@ -43,6 +47,8 @@ ssh-tunnel-companion/
 | ----------------- | ------------------- | ---------------------------------- |
 | `localhost:18123` | `$TUNNEL_HOST:8123` | ClickHouse HTTP                    |
 | `localhost:18081` | `$TUNNEL_HOST:8081` | SSE sidecar — crypto ODB live bars |
+
+**Signed runner.** `make install` builds `runners/SshTunnelCompanionRunner.swift` into `~/Library/Application Support/ssh-tunnel-companion/ssh-tunnel-companion-runner` (ad-hoc signed, identifier `com.cc-skills.ssh-tunnel-companion-runner`) and the plist starts it with the bash runner's path as its argument, so System Settings > Login Items names the tunnel instead of an unsigned script. It execs the bash runner, which execs ssh, so launchd's pid is still the ssh pid. `<signed runner> --runner-dry-run <bash runner>` prints the command as JSON without running it. Without `swiftc`, install falls back to starting the bash runner directly.
 
 **SSoT is `libexec/ssh-tunnel-companion-runner`; this table is a copy.** When they disagree, the runner wins. The tunnel is load-bearing: a stale port listed here once made it look dead and nearly got it removed (2026-09-01). The machine is alive; only a former tenancy on it ended (2026-07-28), so scope any claim to the tenant.
 
