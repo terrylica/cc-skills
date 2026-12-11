@@ -60,14 +60,28 @@
     so launchd's KeepAlive still operates on the real tunnel PID, and
     macOS displays "ssh-tunnel-companion-runner" instead. Port forwards
     live in the runner — single source of truth for the tunnel topology.
+
+  WHY THE SIGNED RUNNER (runners/SshTunnelCompanionRunner.swift):
+    Login Items labels a row by the executable launchd starts, and a bash
+    script is an unsigned file. install.sh builds a small ad-hoc signed
+    binary (identifier com.cc-skills.ssh-tunnel-companion-runner) into
+    ~/Library/Application Support/ssh-tunnel-companion/ and launchd starts
+    that; it execs the bash runner above, which execs ssh, so KeepAlive
+    still supervises the ssh process. Without swiftc, install.sh falls back
+    to starting the bash runner directly.
 -->
 <plist version="1.0">
 <dict>
 	<key>Label</key>
 	<string>com.cc-skills.ssh-tunnel-companion</string>
 
-	<key>Program</key>
-	<string>__RUNNER_PATH__</string>
+	<!-- The signed runner, then the bash script it execs (scripts/install.sh fills both in; without
+	     swiftc it drops the first line and launchd starts the script directly, as before). -->
+	<key>ProgramArguments</key>
+	<array>
+		<string>__SIGNED_RUNNER_PATH__</string>
+		<string>__RUNNER_PATH__</string>
+	</array>
 
 	<!-- Start at login -->
 	<key>RunAtLoad</key>

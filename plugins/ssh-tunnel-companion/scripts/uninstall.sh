@@ -12,6 +12,7 @@ set -e
 LABEL="com.cc-skills.ssh-tunnel-companion"
 PLIST="$HOME/Library/LaunchAgents/${LABEL}.plist"
 SWIFTBAR="$HOME/Library/Application Support/SwiftBar/Plugins/ssh-tunnel.5s.sh"
+SIGNED_RUNNER="$HOME/Library/Application Support/ssh-tunnel-companion/ssh-tunnel-companion-runner"
 
 echo "=== ssh-tunnel-companion uninstall ==="
 echo ""
@@ -33,6 +34,10 @@ if [ -f "$PLIST" ]; then
   echo "  Removed $PLIST"
 else
   echo "  Not found (skipping)"
+fi
+if [ -e "$SIGNED_RUNNER" ]; then
+  rm "$SIGNED_RUNNER"
+  echo "  Removed $SIGNED_RUNNER"
 fi
 
 # Step 3: Clean wakeup hook (Layer 3)
