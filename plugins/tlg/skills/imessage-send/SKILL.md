@@ -13,7 +13,7 @@ Every agent-sent iMessage goes through `imsg-say` (owner, 2026-12-13). The conve
 ## Procedure
 
 1. Write the body to a file. No footer, no name signature (instant messages carry none), no `im:` reference: the sender adds the one footer line.
-2. Dry run, and read the final text it prints:
+2. Dry run, and read the final text it prints (its `im:` ref is a sample; the real send mints its own):
 
    ```bash
    SAY="$(cc-plugin-root tlg)/scripts/imsg-say.ts"
@@ -21,7 +21,9 @@ Every agent-sent iMessage goes through `imsg-say` (owner, 2026-12-13). The conve
    ```
 
 3. Send without `--dry-run`. Add `--json` for a machine-readable result.
-4. Read the exit code. `0` confirmed in chat.db. `1` failed. `2` refused, nothing sent (the reason says why). `3` sent or possibly sent but unconfirmed: **never send again** before `bun "$SAY" ledger show --ref im:<ref>` and a look in chat.db for the ref.
+4. Read the exit code. `0` confirmed in chat.db (or `already_sent`: the same text went to the same handle in the last 10 minutes, and nothing was sent again). `1` failed. `2` refused, nothing sent (the reason says why). `3` sent or possibly sent but unconfirmed: **never send again** before `bun "$SAY" ledger show --ref im:<ref>` and a look in chat.db for the ref. `4` sent and confirmed, but the ledger's final line could not be written: fix the ledger file, then `bun "$SAY" ledger reconcile`.
+
+A run takes at most `--timeout-s` seconds (default 100), lock wait included, which fits the Bash tool's default 120 s timeout. With a larger `--timeout-s`, set the Bash call's `timeout` above it (milliseconds), or run it in the background. If a run is cut off anyway, run the same command again: it settles the stopped attempt from chat.db first, and does not send a confirmed message twice. After an interrupted or unconfirmed attempt it refuses the same text until you have checked chat.db and pass `--resend-after-check`.
 
 ## A threaded reply
 
@@ -38,6 +40,7 @@ It drives Messages' own "Reply…" through `imessage-reply` (Messages comes to t
 bun "$SAY" ledger show --since 24h          # newest lines, one per attempt
 bun "$SAY" ledger show --ref im:c0ffee --json
 bun "$SAY" ledger path
+bun "$SAY" ledger reconcile                # settle attempts whose sender was stopped
 ```
 
 ## Recipients

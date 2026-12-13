@@ -3,20 +3,33 @@
 // Default path ${XDG_DATA_HOME:-~/.local/share}/imsg-say/sent.jsonl; `--ledger` or IMSG_SAY_LEDGER overrides it. Each line
 // follows imsg-ledger.schema.json (schema 1). The text of a message is NEVER written: only its SHA-256 and length.
 //
+// A send writes TWO lines with the same ref: an intent line (outcome `pending`) BEFORE the tool runs, and the final line
+// after it. A ref with an intent line and no final line is an attempt whose sender stopped; the next run looks the ref up
+// in chat.db and records what happened (pendingAttempts, below), so a killed send is confirmed, not sent again.
+//
 // Also here: minting the `im:` reference (6 hex from a CSPRNG, unique against every ref already in the ledger), BC time
-// with its offset, the one-send-at-a-time lock, the in-flight record that survives a crash, and the conversion of the
-// first ledger's lines (2026-12-13, kept by an earlier sender) into this format.
+// with its offset, the one-send-at-a-time lock (machine-wide: Messages is), and the conversion of the first ledger's
+// lines (2026-12-13, kept by an earlier sender) into this format.
 
 import { createHash, getRandomValues } from "node:crypto";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 
 export const LEDGER_SCHEMA = 1 as const;
 export const BC_ZONE = "America/Vancouver";
 
-export type Outcome = "sent_confirmed" | "send_failed" | "refused" | "sent_unconfirmed" | "interrupted" | "dry_run" | "migrated";
-export type ExitCode = 0 | 1 | 2 | 3;
+export type Outcome =
+  | "pending"
+  | "sent_confirmed"
+  | "already_sent"
+  | "send_failed"
+  | "refused"
+  | "sent_unconfirmed"
+  | "interrupted"
+  | "dry_run"
+  | "migrated";
+export type ExitCode = 0 | 1 | 2 | 3 | 4;
 
 export interface LedgerResult {
   exit: ExitCode | null;
@@ -168,70 +181,97 @@ function alive(pid: number): boolean {
   }
 }
 
+/** The lock directory: IMSG_SAY_LOCK, else ~/.local/state/imsg-say/send.lock. One per user, whatever the ledger path. */
+export function lockPath(env: Record<string, string | undefined> = process.env): string {
+  return env.IMSG_SAY_LOCK || join(homedir(), ".local/state/imsg-say/send.lock");
+}
+
+function ownerPid(dir: string): number {
+  try {
+    return Number(JSON.parse(readFileSync(join(dir, "owner.json"), "utf8")).pid) || 0;
+  } catch {
+    return 0; // not written yet (the owner is between mkdir and write), or gone
+  }
+}
+
 /**
- * Take the send lock (a directory beside the ledger, `send.lock`, holding the owner's pid), waiting up to `waitMs`.
- * A lock whose owner is no longer running is taken over. Returns a release function, or null when the wait ran out.
+ * Take the lock (a directory holding the owner's pid), waiting up to `waitMs`. Returns a release function, or null when
+ * the wait ran out. A lock whose owner is dead is taken over atomically: it is RENAMED to a unique name first (only one
+ * contender's rename can succeed), and the renamed directory's owner is checked again; if it turns out to be a live
+ * owner's (the dead lock was replaced in between), it is renamed back.
  */
-export async function takeLock(ledger: string, waitMs: number, sleep = (ms: number) => Bun.sleep(ms)): Promise<(() => void) | null> {
-  const dir = join(dirname(ledger), "send.lock");
-  mkdirSync(dirname(ledger), { recursive: true, mode: 0o700 });
+export async function takeLock(dir: string, waitMs: number, sleep = (ms: number) => Bun.sleep(ms)): Promise<(() => void) | null> {
+  mkdirSync(dirname(dir), { recursive: true, mode: 0o700 });
   const deadline = Date.now() + waitMs;
-  for (;;) {
+  while (true) {
     try {
       mkdirSync(dir);
       writeFileSync(join(dir, "owner.json"), JSON.stringify({ pid: process.pid, at: new Date().toISOString() }));
       return () => rmSync(dir, { recursive: true, force: true });
     } catch (e) {
       if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
-      let pid = 0;
-      try {
-        pid = Number(JSON.parse(readFileSync(join(dir, "owner.json"), "utf8")).pid);
-      } catch {
-        // owner.json not written yet (the owner is between mkdir and write) or unreadable: wait.
-      }
-      if (pid > 0 && !alive(pid)) {
-        rmSync(dir, { recursive: true, force: true });
-        continue;
-      }
-      if (Date.now() >= deadline) return null;
-      await sleep(250);
     }
+    const pid = ownerPid(dir);
+    if (pid > 0 && !alive(pid)) {
+      const aside = `${dir}.stale-${process.pid}-${Buffer.from(getRandomValues(new Uint8Array(4))).toString("hex")}`;
+      try {
+        renameSync(dir, aside);
+      } catch {
+        continue; // another contender moved it first
+      }
+      if (ownerPid(aside) === pid) {
+        rmSync(aside, { recursive: true, force: true });
+      } else {
+        try {
+          renameSync(aside, dir); // a live owner's lock: give it back
+        } catch {
+          rmSync(aside, { recursive: true, force: true });
+        }
+      }
+      continue;
+    }
+    if (Date.now() >= deadline) return null;
+    await sleep(250);
   }
 }
 
-// ── Crash safety ───────────────────────────────────────────────────────────────────────────────────────────────────
+// ── Crash safety: intent lines ─────────────────────────────────────────────────────────────────────────────────────
 
-/** The in-flight record: the attempt's line, written just before the send and removed once its final line is appended. */
-export function inflightPath(ledger: string): string {
-  return join(dirname(ledger), "inflight.json");
+/** The newest line per ref, in ledger order (refused lines, which have no ref, are kept as they are). */
+export function latestByRef(lines: readonly LedgerLine[]): LedgerLine[] {
+  const last = new Map<string, number>();
+  lines.forEach((l, i) => {
+    if (l.ref) last.set(l.ref, i);
+  });
+  return lines.filter((l, i) => !l.ref || last.get(l.ref) === i);
 }
 
-export function writeInflight(ledger: string, line: LedgerLine): void {
-  writeFileSync(inflightPath(ledger), JSON.stringify(line), { mode: 0o600 });
+/** Attempts whose newest line is still the intent line: their sender stopped between the intent and the result. */
+export function pendingAttempts(lines: readonly LedgerLine[]): LedgerLine[] {
+  return latestByRef(lines).filter((l) => l.result.outcome === "pending");
 }
 
-export function clearInflight(ledger: string): void {
-  rmSync(inflightPath(ledger), { force: true });
-}
+/** Outcomes after which the same message must not simply be sent again. */
+export const UNCERTAIN: ReadonlySet<Outcome> = new Set(["interrupted", "sent_unconfirmed"]);
+/** An uncertain attempt blocks the same handle and body for this long (unless --resend-after-check). */
+export const UNCERTAIN_WINDOW_MS = 24 * 3_600_000;
+/** A confirmed attempt makes the same handle and body a no-op for this long: a re-run of a killed or timed-out command. */
+export const REPEAT_WINDOW_MS = 10 * 60_000;
 
-/**
- * An in-flight record left by a sender that died mid-send becomes a ledger line with outcome `interrupted` (call under the
- * lock). Returns that line, or null when there was none.
- */
-export function recoverInflight(ledger: string): LedgerLine | null {
-  const p = inflightPath(ledger);
-  if (!existsSync(p)) return null;
-  let line: LedgerLine;
-  try {
-    line = JSON.parse(readFileSync(p, "utf8")) as LedgerLine;
-  } catch {
-    rmSync(p, { force: true });
-    return null;
+/** The earlier attempt that a new send of `body_sha256` to `handle` would repeat, and how. */
+export function priorAttempt(
+  lines: readonly LedgerLine[],
+  handle: string,
+  bodySha: string,
+  now = Date.now(),
+): { line: LedgerLine; kind: "confirmed" | "uncertain" } | null {
+  for (const l of latestByRef(lines).toReversed()) {
+    if (l.handle !== handle || l.request.body_sha256 !== bodySha || l.request.dry_run) continue;
+    const age = now - Date.parse(l.at);
+    if (l.result.outcome === "sent_confirmed" && age <= REPEAT_WINDOW_MS) return { line: l, kind: "confirmed" };
+    if (UNCERTAIN.has(l.result.outcome) && age <= UNCERTAIN_WINDOW_MS) return { line: l, kind: "uncertain" };
   }
-  line.result = { ...pendingResult("interrupted"), reason: "the sender stopped during the send; check chat.db for the ref before sending again" };
-  appendLine(ledger, line);
-  rmSync(p, { force: true });
-  return line;
+  return null;
 }
 
 // ── The first ledger (2026-12-13, kept by an earlier sender) ────────────────────────────────────────────────────────────────
@@ -250,6 +290,19 @@ export interface LegacyLine {
   guid?: string;
   status?: string;
   text_sha256_16?: string;
+}
+
+/** The first ledger's keys; anything else in a line (a text field, say) is never copied. */
+export const LEGACY_KEYS = ["at", "ref", "to", "bot", "bot_id", "cc_session", "item", "in_reply_to_rowid", "rowid", "guid", "status", "text_sha256_16"] as const;
+
+/** Only the known keys of a first-ledger line, with their values only when they are strings or numbers. */
+export function knownLegacyFields(old: LegacyLine): Record<string, string | number> {
+  const out: Record<string, string | number> = {};
+  for (const k of LEGACY_KEYS) {
+    const v = (old as unknown as Record<string, unknown>)[k];
+    if (typeof v === "string" || typeof v === "number") out[k] = v;
+  }
+  return out;
 }
 
 /** Facts chat.db still holds about a migrated message, read at migration time. */
@@ -286,6 +339,6 @@ export function fromLegacy(old: LegacyLine, from: string, facts: RowFacts | null
       error: facts ? facts.error : null,
     },
     tools: { "imsg-say": version, imsg: null, "imessage-reply": null },
-    migrated: { from, original: { ...old } },
+    migrated: { from, original: knownLegacyFields(old) },
   };
 }

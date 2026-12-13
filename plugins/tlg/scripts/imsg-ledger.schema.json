@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/terrylica/cc-skills/plugins/tlg/scripts/imsg-ledger.schema.json",
+  "$id": "urn:cc-skills:tlg:imsg-ledger:1",
   "title": "imsg-say ledger line, schema 1",
-  "description": "One line of the imsg-say request ledger (JSONL, append-only): one line per send or reply attempt. It records who asked, what was asked (flags, the text's SHA-256 and length, NEVER the text) and what chat.db shows afterwards.",
+  "description": "One line of the imsg-say request ledger (JSONL, append-only): an intent line (outcome pending) before each send and a result line after it, sharing the ref; one line for a refusal. It records who asked, what was asked (flags, the text's SHA-256 and length, NEVER the text) and what chat.db shows afterwards.",
   "type": "object",
   "additionalProperties": false,
   "required": ["schema", "at", "ref", "mode", "channel", "handle", "bot", "cc_session", "context", "in_reply_to", "request", "result", "tools"],
@@ -76,8 +76,8 @@
       "additionalProperties": false,
       "required": ["exit", "outcome", "reason", "rowid", "guid", "service", "delivered", "thread_originator_guid", "error", "tool_exit", "tool_stderr"],
       "properties": {
-        "exit": { "description": "The sender's exit code: 0 sent and confirmed, 1 send failed, 2 refused before sending, 3 sent but unconfirmed; null when unknown.", "enum": [0, 1, 2, 3, null] },
-        "outcome": { "enum": ["sent_confirmed", "send_failed", "refused", "sent_unconfirmed", "interrupted", "dry_run", "migrated"] },
+        "exit": { "description": "The sender's exit code: 0 sent and confirmed (or already sent), 1 send failed, 2 refused before sending, 3 sent but unconfirmed, 4 sent and confirmed but the ledger line could not be written; null when unknown or pending.", "enum": [0, 1, 2, 3, 4, null] },
+        "outcome": { "description": "pending marks the intent line written before the tool runs; a later line with the same ref gives the result.", "enum": ["pending", "sent_confirmed", "already_sent", "send_failed", "refused", "sent_unconfirmed", "interrupted", "dry_run", "migrated"] },
         "reason": { "type": ["string", "null"] },
         "rowid": { "type": ["integer", "null"] },
         "guid": { "type": ["string", "null"] },
