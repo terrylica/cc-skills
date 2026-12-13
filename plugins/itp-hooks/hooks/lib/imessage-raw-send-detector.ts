@@ -3,114 +3,277 @@
  * footer, mints the im: reference, writes the request ledger and confirms the row in chat.db (owner, 2026-12-13).
  *
  * A raw send is any of:
- *   - `imsg` with a sending subcommand (send, send-rich, send-multipart, send-attachment, send-sticker, send-balloon, poll);
- *   - `imessage-reply` without --dry-run (it presses Return in Messages);
- *   - `osascript` whose AppleScript or JXA addresses Messages (by name or bundle id) and says `send`;
- *   - `shortcuts run` of a shortcut whose name says message, iMessage, SMS or text;
- *   - inline code (`python3 -c`, `node -e`, `bun -e`, `ruby -e`, `perl -e`, or a heredoc fed to one) that runs
- *     `imsg send` or `imessage-reply`.
- * Read-only use passes: `imsg history|chats|watch|group|stats|status|…`, `imsg send --help`, `imessage-reply --dry-run`,
- * sqlite3 on chat.db. imsg-say itself never matches: its program word is `imsg-say` (or a path ending in imsg-say.ts), and
- * the imsg and imessage-reply it runs are its own children, which no Bash hook sees.
+ *   - `imsg` with an outgoing subcommand: send and its siblings, poll, edit, react, tapback, typing, unsend,
+ *     notify-anyways and the chat-* writers (imsg-say offers none of the others, so they need the escape);
+ *   - `imessage-reply` without a standalone --dry-run (it presses Return in Messages);
+ *   - `osascript` whose AppleScript or JXA addresses Messages (`tell app|application [id] "Messages"`, the bundle ids,
+ *     `Application('Messages')`, in any quoting) and says `send`;
+ *   - `shortcuts run` of a shortcut whose name reads as messaging;
+ *   - inline or piped interpreter code (python, node, bun, deno, ruby, perl, tsx; `-c`/`-e`, a heredoc, a pipe) that
+ *     spawns one of those;
+ *   - any of these behind a runner or indirection: `uv run`, `uvx`, `npx`, `bunx`, `pnpm dlx`, `pipx run`, `poetry run`,
+ *     `watch`, `find -exec`, `eval`, `echo … | bash`, `$(which imsg)`, `$VAR` or an alias set to imsg.
+ * Read-only use passes: `imsg history|chats|watch|group|stats|status|rpc`, `--help`, `imessage-reply --dry-run`, sqlite3 on
+ * chat.db, imsg-say itself (its tools run as its own children, which no Bash hook sees), and plain mentions.
  *
- * Parsing goes through the shared invocation walker, so a send named inside a quoted argument, a comment, a commit message
- * or a heredoc written to a file is a mention, not a send; `bash -c`, `env`, `sudo`, assignments, `$(…)`, ssh remote
- * commands and pueue tasks are looked through. Pure: no I/O except reading an AppleScript file named on the command line.
+ * A text-matching guard cannot see what is not in the command: a script file run later, a program that sends through
+ * Messages' private frameworks, a shortcut with an unrelated name, keystrokes into the Messages window, or a value built
+ * at run time. The spoke lists these; the sender's own tests and a repository-level sender audit cover them.
+ *
+ * Parsing goes through the shared invocation walker. Pure, bounded: the only I/O is reading an AppleScript file named on
+ * the command line, and only when it is a regular file under 256 KB (never a FIFO, device or directory).
  */
 
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { walkShellInvocations, type ShellInvocation } from "./shell-command-invocation-walker.ts";
+import { basename, walkShellInvocations, type ShellInvocation } from "./shell-command-invocation-walker.ts";
 
 export interface RawSendFinding {
-  /** Which door: imsg, imessage-reply, osascript, shortcuts, inline code. */
+  /** Which door: imsg, imessage-reply, osascript, shortcuts, inline code, a shell reading stdin. */
   readonly route: string;
   /** The invocation as written (trimmed to 100 characters). */
   readonly asWritten: string;
 }
 
-const PREFILTER = /imsg|imessage-reply|osascript|shortcuts|python|node|bun|ruby|perl|deno/;
-const IMSG_SENDING = new Set(["send", "send-rich", "send-multipart", "send-attachment", "send-sticker", "send-balloon", "poll"]);
+/** Nothing can send unless one of these words is somewhere in the command. */
+const CHEAP = /imsg|imessage|osascript|shortcuts|Messages|MobileSMS|iChat/i;
+const IMSG_OUTGOING = new Set([
+  "send",
+  "send-rich",
+  "send-multipart",
+  "send-attachment",
+  "send-sticker",
+  "send-balloon",
+  "poll",
+  "edit",
+  "react",
+  "tapback",
+  "typing",
+  "unsend",
+  "notify-anyways",
+  "chat-create",
+  "chat-name",
+  "chat-photo",
+  "chat-add-member",
+  "chat-remove-member",
+  "chat-leave",
+]);
 const HELP = new Set(["--help", "-h", "help", "--version"]);
-const MESSAGES_APP = /(?:tell\s+application\s+(?:id\s+)?|Application\(\s*)\\*["'](?:Messages|com\.apple\.(?:iChat|MobileSMS))\\*["']/i;
+const IMSG_TARGET_FLAG = /^--(?:text|file|to|chat-id|chat-guid|chat-identifier)(?:=|$)/;
+const REPLY_VALUE_FLAGS = new Set(["--to", "--reply-to-guid", "--reply-to-text", "--text", "--text-file", "--needle", "--pick", "--confirm-timeout-s"]);
+const MESSAGES_APP = /(?:tell\s+(?:application|app)\s+(?:id\s+)?|Application\s*\(\s*)\\*["']?\\*(?:Messages|com\.apple\.(?:iChat|MobileSMS))\b/i;
 const SAYS_SEND = /\bsend\b/i;
-const SEND_SHORTCUT = /message|imessage|\bsms\b|\btext/i;
-const INLINE_INTERPRETERS = new Set(["python", "python3", "node", "bun", "ruby", "perl", "deno"]);
-const INLINE_SEND = /\bimsg["'`]?[\s,[]*["'`]?\s*(?:send|send-rich|send-multipart|send-attachment|send-sticker|send-balloon|poll)\b|\bimessage-reply\b(?![^\n]*--dry-run)/;
+const OUTGOING_ALT = [...IMSG_OUTGOING].map((s) => s.replace(/-/g, "\\-")).join("|");
+/** `imsg send` (or a sibling) in shell text or an argv list: imsg, quotes/commas/brackets, the subcommand. */
+const TEXT_SEND = new RegExp(`\\bimsg["'\`]?[\\s,[]*["'\`]?\\s*(?:${OUTGOING_ALT})\\b|\\bimessage-reply\\b(?![^\\n]*--dry-run)`);
+/** Code that starts a process: only then can inline code send (a print() that mentions imsg send cannot). */
+const SPAWN_API = /subprocess|os\.system|popen|spawn|\bexec(?:File|Sync|FileSync|vp?|lp?)?\s*\(|child_process|Bun\.\$|\$`|\bsystem\s*\(|Open3|qx|`[^`]*\bimsg\b|`[^`]*osascript/i;
+const INTERPRETERS = new Set(["python", "node", "bun", "deno", "ruby", "perl", "tsx", "ts-node", "pypy"]);
+const SHELLS = new Set(["bash", "sh", "zsh", "dash", "ksh", "fish"]);
+const SHORTCUT_VALUE_FLAGS = new Set(["-i", "--input-path", "-o", "--output-path", "--output-type"]);
+const SEND_SHORTCUT = [
+  /\b(?:i?messages?|sms|mms)\b/i,
+  /^send\b/i,
+  /^text\s+(?!(?:expander|edit(?:or)?|replace(?:ment)?|case|clean(?:er|up)?|extract(?:or)?|format(?:ter)?|to\s+speech|recogni|size)\b)/i,
+];
+const MAX_DEPTH = 3;
 
-function asWritten(inv: ShellInvocation): string {
-  const programAt = inv.commandWords.length - inv.args.length - 1;
-  const text = inv.commandWords
-    .slice(programAt)
-    .map((w) => w.raw)
-    .join(" ");
+function trim(text: string): string {
   return text.length > 100 ? `${text.slice(0, 97)}...` : text;
 }
 
-/** The AppleScript/JXA an osascript invocation runs, as far as the command shows it. */
-function osascriptSource(inv: ShellInvocation, whole: string): string {
+function asWritten(inv: ShellInvocation): string {
+  const programAt = inv.commandWords.length - inv.args.length - 1;
+  return trim(
+    inv.commandWords
+      .slice(programAt)
+      .map((w) => w.raw)
+      .join(" "),
+  );
+}
+
+/** Re-quote argument values so a runner's inner command can be walked again. */
+function quote(v: string): string {
+  return /^[\w@%+=:,./-]+$/.test(v) ? v : `'${v.replace(/'/g, `'\\''`)}'`;
+}
+
+/** The program a word names, looking through `$(which imsg)`, `$VAR` set in the command, and an alias set in it. */
+function resolveProgram(inv: ShellInvocation, whole: string): string {
+  const raw = inv.programWord.raw.trim();
+  const sub = /^(?:\$\(|`)\s*(?:which|command\s+-v|type\s+-p|whence\s+-p)\s+["']?([^\s)`"']+)["']?\s*(?:\)|`)$/.exec(raw);
+  if (sub) return basename(sub[1]!);
+  if (inv.program.startsWith("$")) {
+    const name = inv.program.replace(/^\$\{?|\}$/g, "");
+    const set = new RegExp(`(?:^|[\\s;&|(])${name}=["']?([^\\s;"'&|)]+)`).exec(whole);
+    if (set) return basename(set[1]!);
+  }
+  for (const m of whole.matchAll(/\balias\s+([\w.-]+)=["']?([^\s"';&|]+)/g)) {
+    if (m[1] === inv.program) return basename(m[2]!);
+  }
+  return inv.program;
+}
+
+/** The AppleScript/JXA an osascript invocation runs, as far as the command shows it. Reads only regular files. */
+function osascriptSource(args: readonly string[], whole: string): string {
   const parts: string[] = [];
   let fileArg: string | null = null;
-  for (let i = 0; i < inv.args.length; i++) {
-    const a = inv.args[i]!.value;
-    if (a === "-e" && i + 1 < inv.args.length) {
-      parts.push(inv.args[++i]!.value);
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    if (a === "-e" && i + 1 < args.length) {
+      parts.push(args[++i]!);
       continue;
     }
     if (a === "-l" || a === "-s") {
       i++;
       continue;
     }
-    if (a.startsWith("-")) continue;
+    if (a.startsWith("-") && a !== "-") continue;
     fileArg = a;
     break;
   }
   if (parts.length) return parts.join("\n");
   if (fileArg && fileArg !== "-") {
     try {
-      if (existsSync(fileArg) && statSync(fileArg).size < 256_000) return readFileSync(fileArg, "utf8");
+      if (existsSync(fileArg)) {
+        const st = statSync(fileArg);
+        if (st.isFile() && st.size < 256_000) return readFileSync(fileArg, "utf8");
+      }
     } catch {
       // unreadable: fall through to the command text
     }
-    return "";
   }
-  // The script comes on stdin (a pipe or a heredoc): it is somewhere in the command's own text.
+  // stdin, a file written earlier in the same command, or a file it cannot read: the command's own text.
   return whole;
 }
 
-export function findRawImessageSends(command: string): RawSendFinding[] {
-  const found: RawSendFinding[] = [];
-  if (!PREFILTER.test(command)) return found;
-  walkShellInvocations(command, PREFILTER, (inv) => {
-    const args = inv.args.map((w) => w.value);
-    switch (inv.program) {
-      case "imsg": {
-        const sub = args.find((a) => !a.startsWith("-"));
-        // `--help` passes only when nothing to send is given (a body of "--help" is still a send).
-        const helpOnly = args.some((a) => HELP.has(a)) && !args.some((a) => /^--(?:text|file|to|chat-id|chat-guid|chat-identifier)(?:=|$)/.test(a));
-        if (sub && IMSG_SENDING.has(sub) && !helpOnly) found.push({ route: `imsg ${sub}`, asWritten: asWritten(inv) });
-        return;
+/** The command a runner runs (uv run, npx, find -exec, …), re-quoted; null when this is not a runner. */
+function runnerInner(program: string, args: readonly string[]): string | null {
+  const after = (from: number, valueFlags: ReadonlySet<string>): string | null => {
+    let i = from;
+    while (i < args.length && args[i]!.startsWith("-")) {
+      if (args[i] === "--") {
+        i++;
+        break;
       }
-      case "imessage-reply": {
-        if (!args.some((a) => a === "--dry-run" || a === "--help=json" || HELP.has(a))) found.push({ route: "imessage-reply", asWritten: asWritten(inv) });
-        return;
+      if (valueFlags.has(args[i]!)) i++;
+      i++;
+    }
+    return i < args.length ? args.slice(i).map(quote).join(" ") : null;
+  };
+  const UV = new Set(["--with", "--python", "-p", "--project", "--directory", "--env-file", "--with-requirements", "--from", "--index", "--extra", "--group", "--package"]);
+  const NPX = new Set(["-p", "--package", "--call", "-c"]);
+  switch (program) {
+    case "uv":
+      if (args[0] === "run") return after(1, UV);
+      if (args[0] === "tool" && args[1] === "run") return after(2, UV);
+      return null;
+    case "uvx":
+    case "npx":
+    case "bunx":
+      return after(0, program === "uvx" ? UV : NPX);
+    case "pnpm":
+    case "yarn":
+      return args[0] === "dlx" || args[0] === "exec" ? after(1, NPX) : null;
+    case "pipx":
+    case "poetry":
+    case "pdm":
+    case "hatch":
+      return args[0] === "run" ? after(1, UV) : null;
+    case "watch":
+      return after(0, new Set(["-n", "--interval", "-c"]));
+    case "eval":
+      return args.join(" ");
+    case "find": {
+      const out: string[] = [];
+      for (let i = 0; i < args.length; i++) {
+        if (!/^-(?:exec|execdir|ok|okdir)$/.test(args[i]!)) continue;
+        const cmd: string[] = [];
+        for (i++; i < args.length && args[i] !== ";" && args[i] !== "+"; i++) cmd.push(args[i]!);
+        out.push(cmd.map(quote).join(" "));
       }
-      case "osascript": {
-        const src = osascriptSource(inv, command);
-        if (MESSAGES_APP.test(src) && SAYS_SEND.test(src)) found.push({ route: "osascript to Messages", asWritten: asWritten(inv) });
-        return;
-      }
-      case "shortcuts": {
-        if (args[0] === "run" && args[1] !== undefined && SEND_SHORTCUT.test(args[1])) found.push({ route: "shortcuts run", asWritten: asWritten(inv) });
-        return;
-      }
-      default: {
-        if (!INLINE_INTERPRETERS.has(inv.program.replace(/\d+(\.\d+)*$/, "")) && !INLINE_INTERPRETERS.has(inv.program)) return;
-        const flag = args.findIndex((a) => a === "-c" || a === "-e" || a === "--eval" || a === "-");
-        if (flag === -1) return;
-        const code = args[flag] === "-" ? command : (args[flag + 1] ?? "");
-        if (INLINE_SEND.test(code)) found.push({ route: `inline ${inv.program} code`, asWritten: asWritten(inv) });
+      return out.length ? out.join("; ") : null;
+    }
+    default:
+      return null;
+  }
+}
+
+/** Inline code that spawns a send: a process API and an imsg/imessage-reply send or an osascript send to Messages. */
+function codeSends(code: string): boolean {
+  return SPAWN_API.test(code) && (TEXT_SEND.test(code) || (MESSAGES_APP.test(code) && SAYS_SEND.test(code)));
+}
+
+function check(inv: ShellInvocation, whole: string, depth: number, found: RawSendFinding[]): void {
+  const program = resolveProgram(inv, whole);
+  const args = inv.args.map((w) => w.value);
+  const add = (route: string) => found.push({ route, asWritten: asWritten(inv) });
+
+  if (program === "imsg") {
+    const sub = args.find((a) => !a.startsWith("-"));
+    const helpOnly = args.some((a) => HELP.has(a)) && !args.some((a) => IMSG_TARGET_FLAG.test(a));
+    if (sub && IMSG_OUTGOING.has(sub) && !helpOnly) add(`imsg ${sub}`);
+    return;
+  }
+  if (program === "imessage-reply") {
+    let dryRun = false;
+    for (let i = 0; i < args.length; i++) {
+      if (REPLY_VALUE_FLAGS.has(args[i]!)) i++;
+      else if (args[i] === "--dry-run" || args[i] === "--help=json" || HELP.has(args[i]!)) dryRun = true;
+    }
+    if (!dryRun) add("imessage-reply");
+    return;
+  }
+  if (program === "osascript") {
+    const src = osascriptSource(args, whole);
+    if (MESSAGES_APP.test(src) && SAYS_SEND.test(src)) add("osascript to Messages");
+    return;
+  }
+  if (program === "shortcuts") {
+    if (args[0] !== "run") return;
+    let name: string | undefined;
+    for (let i = 1; i < args.length; i++) {
+      if (SHORTCUT_VALUE_FLAGS.has(args[i]!)) i++;
+      else if (!args[i]!.startsWith("-")) {
+        name = args[i];
+        break;
       }
     }
-  });
+    if (name !== undefined && SEND_SHORTCUT.some((r) => r.test(name))) add("shortcuts run");
+    return;
+  }
+  const inner = runnerInner(program, args);
+  if (inner !== null) {
+    if (depth < MAX_DEPTH) {
+      for (const f of scan(inner, depth + 1)) found.push({ route: `${program}: ${f.route}`, asWritten: asWritten(inv) });
+    }
+    return;
+  }
+  const interpreter = program.replace(/\d+(?:\.\d+)*$/, "");
+  if (SHELLS.has(program)) {
+    // `bash -c` and heredocs fed to a shell are walked by the shared walker; a shell reading a pipe is not.
+    const readsStdin = args.every((a) => a.startsWith("-") && !/^-[A-Za-z]*c[A-Za-z]*$/.test(a));
+    if (readsStdin && (TEXT_SEND.test(whole) || (MESSAGES_APP.test(whole) && SAYS_SEND.test(whole))) && inv.context === "command") {
+      add(`${program} reading stdin`);
+    }
+    return;
+  }
+  if (INTERPRETERS.has(interpreter)) {
+    const flag = args.findIndex((a) => a === "-c" || a === "-e" || a === "--eval" || a === "-p" || a === "--print" || a === "-");
+    const positional = args.findIndex((a) => !a.startsWith("-"));
+    let code: string | null = null;
+    if (flag !== -1 && args[flag] !== "-" && (positional === -1 || positional > flag)) code = args[flag + 1] ?? "";
+    else if (flag !== -1 && args[flag] === "-") code = whole;
+    else if (positional === -1) code = whole; // reads its program from stdin: a heredoc or a pipe
+    if (code !== null && codeSends(code)) add(`inline ${program} code`);
+  }
+}
+
+function scan(command: string, depth: number): RawSendFinding[] {
+  const found: RawSendFinding[] = [];
+  if (!CHEAP.test(command)) return found;
+  walkShellInvocations(command, /[\s\S]/, (inv) => check(inv, command, depth, found));
   return found;
+}
+
+export function findRawImessageSends(command: string): RawSendFinding[] {
+  return scan(command, 0);
 }

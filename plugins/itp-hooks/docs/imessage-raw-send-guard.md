@@ -6,24 +6,33 @@ Denies a Bash command that sends an iMessage or SMS around tlg's `imsg-say`, the
 
 ## Why
 
-Every agent-sent iMessage ends with the provenance footer `via … · cc:<8 hex> · im:<6 hex>`, has one line in the request ledger, and is confirmed in chat.db. Only `imsg-say` does all three ([tlg CLAUDE.md](../../tlg/CLAUDE.md#imessage-imsg-say)). A raw `imsg send` produces a message with no reference, no ledger line and no confirmation, so nobody can tell later which agent sent it or why.
+Every agent-sent iMessage ends with the provenance footer `via … · cc:<8 hex> · im:<6 hex>`, has its lines in the request ledger, and is confirmed in chat.db. Only `imsg-say` does all three ([tlg CLAUDE.md](../../tlg/CLAUDE.md#imessage-imsg-say)). A raw `imsg send` produces a message with no reference, no ledger line and no confirmation, so nobody can tell later which agent sent it or why.
 
 ## What it denies
 
-- `imsg send`, `send-rich`, `send-multipart`, `send-attachment`, `send-sticker`, `send-balloon`, `poll` (not `--help` alone; `--help` next to `--to` or `--text` is still a send).
-- `imessage-reply` without `--dry-run` (it presses Return in Messages).
-- `osascript` whose AppleScript or JXA addresses Messages (by name, `com.apple.iChat` or `com.apple.MobileSMS`) and says `send`: from `-e`, from a script file named on the command line (read, up to 256 KB), or from stdin (a pipe or a heredoc).
-- `shortcuts run` of a shortcut whose name says message, iMessage, SMS or text.
-- Inline interpreter code (`python3 -c`, `node -e`, `bun -e`, `ruby -e`, `perl -e`, or `python3 -` fed a heredoc) that runs `imsg send` or `imessage-reply`.
-
-Looked through: assignments, `env`, `sudo`, `bash|sh -c`, `$(…)`, `xargs`, `ssh host '…'` and `pueue add`.
+- `imsg` with an outgoing subcommand: `send`, `send-rich`, `send-multipart`, `send-attachment`, `send-sticker`, `send-balloon`, `poll`, and also `edit` (it can rewrite a sent message and strip its footer), `react`, `tapback`, `typing`, `unsend`, `notify-anyways` and the `chat-*` writers. `imsg-say` offers none of the latter, so they need the escape. `--help` alone passes; `--help` next to a recipient, text or file is denied conservatively (imsg 0.22 prints help and sends nothing in that case, but `--text=--help` would send).
+- `imessage-reply` without a standalone `--dry-run` (`--text "--dry-run"` is a body, not the flag).
+- `osascript` whose AppleScript or JXA addresses Messages (`tell app` or `tell application`, optionally `id`, `"Messages"`, `com.apple.iChat` or `com.apple.MobileSMS`, in any quoting or escaping; `Application('Messages')`) and says `send`: from `-e`, from a regular script file named on the command line (read, up to 256 KB), or else from the command's own text (stdin from a pipe or a heredoc, or a script written earlier in the same command).
+- `shortcuts run` of a shortcut whose name reads as messaging (contains message, iMessage, SMS or MMS, or starts with "Send", or with "Text" followed by anything but a text-tool word such as Expander or Replace), with `-i`/`-o` options before the name allowed for.
+- Interpreter code that starts a process and sends: `python -c`, `node -e`, `bun -e`, `deno`, `ruby -e`, `perl -e`, `tsx -e`, or a heredoc or pipe fed to one. "Starts a process" means a spawn API in the code (`subprocess`, `child_process`, `spawn`, `exec…(`, `Bun.$`, `system(`, backticks); `print('… imsg send …')` is a mention and passes.
+- All of the above behind a runner or an indirection: `uv run`, `uv tool run`, `uvx`, `npx`, `bunx`, `pnpm|yarn dlx|exec`, `pipx|poetry|pdm|hatch run`, `watch`, `find -exec|-execdir|-ok`, `eval`, `echo … | bash` (any shell reading stdin), `$(which imsg)` or backticks, `$VAR` assigned in the same command, an `alias` set in the same command. The shared walker already looks through assignments, `env`, `sudo`, `nice`, `timeout`, `xargs`, `bash|sh -c`, `$(…)`, `ssh host '…'`, `pueue add` and heredocs fed to a shell.
 
 ## What it allows
 
-- Reading: `imsg history|chats|watch|group|stats|status`, `imsg --version`, `imessage-reply --dry-run`, `imessage-reply --help=json`, `sqlite3` on chat.db.
+- Reading: `imsg history|chats|watch|group|stats|status|rpc`, `imsg --version`, `imessage-reply --dry-run`, `imessage-reply --help=json`, `sqlite3` on chat.db.
 - The sender itself: `bun "$(cc-plugin-root tlg)/scripts/imsg-say.ts" send|reply …` or `imsg-say …`. The `imsg` and `imessage-reply` it runs are its own child processes, which no Bash hook sees.
-- Mentions: quoted arguments (`git commit -m`, `echo`, `grep`), comments, heredoc bodies written to a file.
-- Other `osascript` (Finder, Messages without `send`) and other shortcuts.
+- Mentions: quoted arguments (`git commit -m`, `echo`, `grep`, `find -exec grep`), comments, heredoc bodies written to a file, `print()` in inline code.
+- Other `osascript` (Finder, Messages without `send`) and other shortcuts ("Text Expander Refresh").
+
+## What a text-matching guard cannot catch
+
+It reads the command, so anything not visible in the command's text passes:
+
+- a script file that sends and is run later (`bun sender.ts`, `bash send.sh`, `python job.py`); a repository-level audit test that lists every sender is the control for those;
+- a value built at run time (`p=$(echo aW1zZw== | base64 -d); $p send …`), or a program name assembled from pieces;
+- `imsg rpc` requests on stdin, and other programs that drive Messages' private frameworks or the Messages window (keystrokes through System Events);
+- a shortcut whose name says nothing about messaging;
+- a command run outside Claude Code's Bash tool (a launchd job, a terminal, another agent without these hooks).
 
 ## Fix
 
@@ -37,12 +46,10 @@ bun "$(cc-plugin-root tlg)/scripts/imsg-say.ts" send --to +15555550101 --text-fi
 
 Add the marker (`IMSG-RAW-SEND` plus `-OK`), a colon and a reason of 10+ characters anywhere in the command. A bare marker does not count. Each use is written to the hook log (`imessage-raw-send-guard`) with its reason.
 
-## Known gaps
+## Bounded
 
-- `imsg rpc` (JSON-RPC on stdin) can send; its requests are not visible in the command and it is allowed.
-- A script file that calls `imsg send` and is run later (`bun sender.ts`) is not read; that is what a repository-level audit test listing every sender is for.
-- A shortcut that sends messages under an unrelated name is not recognised.
+The only file the detector opens is an AppleScript file named on the command line, and only when `statSync` says it is a regular file under 256 KB: a FIFO, device or directory is never read, so the hook cannot block (review of PR 61: `osascript /tmp/fifo` used to hang the orchestrator until its 60 s timeout).
 
 ## Tests
 
-`hooks/pretooluse-imessage-raw-send-guard.test.ts` spawns the real hook over a table of 51 commands (27 deny, 24 allow: raw sends, quoted and escaped variants, `bash -c`, env-prefixed, piped, heredocs, ssh, inline code; reading, the sender, mentions), the escape with and without a reason, and the detector's route names.
+`hooks/pretooluse-imessage-raw-send-guard.test.ts` spawns the real hook over a table of 86 commands (56 deny, 30 allow: raw sends, quoted and escaped variants, `bash -c`, env-prefixed, piped, heredocs, ssh, runners, indirections, inline code; reading, the sender, mentions), the escape with and without a reason, a FIFO and `/dev/zero` as script files, and the detector's route names.

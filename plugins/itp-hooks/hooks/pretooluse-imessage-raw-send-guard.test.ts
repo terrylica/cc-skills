@@ -58,6 +58,43 @@ const TABLE: Array<[string, "deny" | "allow"]> = [
   ["python3 -c \"import subprocess; subprocess.run(['imsg','send','--to','+15555550101','--text','hi'])\"", "deny"],
   ["node -e \"require('child_process').execFileSync('imsg', ['send', '--to', 'x', '--text', 'hi'])\"", "deny"],
   ["python3 - <<'EOF'\nimport subprocess\nsubprocess.run(['imsg', 'send', '--to', 'x', '--text', 'hi'])\nEOF", "deny"],
+  // Review of PR 61: bypasses that must be denied
+  ['osascript -e \'tell app "Messages" to send "hi" to buddy "x"\'', "deny"],
+  ["osascript -e \"tell app \\\"Messages\\\" to send \\\"hi\\\" to buddy \\\"x\\\"\"", "deny"],
+  ["osascript -e 'tell application id \"com.apple.MobileSMS\" to send \"hi\" to buddy \"x\"'", "deny"],
+  ["uv run python -c \"import subprocess; subprocess.run(['imsg','send','--to','x','--text','hi'])\"", "deny"],
+  ["uv run --with requests python3 -c \"import subprocess; subprocess.check_output(['imsg', 'send', '--to', 'x'])\"", "deny"],
+  ["npx -y tsx -e \"require('child_process').execSync('imsg send --to x --text hi')\"", "deny"],
+  ["$(which imsg) send --to +15555550101 --text hi", "deny"],
+  ["`which imsg` send --to +15555550101 --text hi", "deny"],
+  ["X=imsg; $X send --to +15555550101 --text hi", "deny"],
+  ["alias s=imsg; s send --to +15555550101 --text hi", "deny"],
+  ["echo 'imsg send --to +15555550101 --text hi' | bash", "deny"],
+  ["printf '%s' 'imsg send --to x --text hi' | sh", "deny"],
+  ['eval "imsg send --to +15555550101 --text hi"', "deny"],
+  ["python3 <<'E'\nimport subprocess\nsubprocess.run(['imsg', 'send', '--to', 'x', '--text', 'hi'])\nE", "deny"],
+  ["node <<'E'\nrequire('child_process').execFileSync('imsg', ['send', '--to', 'x', '--text', 'hi'])\nE", "deny"],
+  ["find . -name '*.txt' -exec imsg send --to x --file {} \\;", "deny"],
+  ["watch -n 60 imsg send --to +15555550101 --text hi", "deny"],
+  ["bun -e \"Bun.spawnSync(['osascript','-e','tell application \\\"Messages\\\" to send \\\"hi\\\" to buddy \\\"x\\\"'])\"", "deny"],
+  ['shortcuts run -i in.txt "Send Message"', "deny"],
+  ["echo 'tell application \"Messages\" to send \"hi\" to buddy \"x\"' > /tmp/s.scpt && osascript /tmp/s.scpt", "deny"],
+  ['imessage-reply --to +15555550101 --reply-to-last-incoming --text "--dry-run"', "deny"],
+  ["imsg edit --chat-id 42 --guid G --text 'new text'", "deny"],
+  ["imsg react --chat-id 42 --guid G --reaction like", "deny"],
+  ["imsg tapback --chat-id 42 --guid G --type love", "deny"],
+  ["imsg typing --chat-id 42", "deny"],
+  ["imsg unsend --chat-id 42 --guid G", "deny"],
+  ["imsg notify-anyways --guid G", "deny"],
+  ["imsg chat-create --to +15555550101", "deny"],
+  ["imsg send --to=+15555550101 --text=--help", "deny"],
+  // Review of PR 61: false denies that must pass
+  ["python3 -c \"print('use imsg-say, not imsg send')\"", "allow"],
+  ['shortcuts run "Text Expander Refresh"', "allow"],
+  ["imsg rpc --help", "allow"],
+  ["echo 'run imsg history' | cat", "allow"],
+  ["uv run python -c \"print(1)\"", "allow"],
+  ["find . -name '*.md' -exec grep -l 'imsg send' {} \\;", "allow"],
   // Read-only and the sender itself
   ["imsg history --chat-id 50 --limit 20 --json", "allow"],
   ["imsg chats --limit 10 --json", "allow"],
@@ -109,6 +146,20 @@ describe("escape hatch", () => {
   it("a bare marker or a short reason does not", async () => {
     expect((await bash(`imsg send --to +15555550101 --text hi  # ${MARKER}`)).decision).toBe("deny");
     expect((await bash(`imsg send --to +15555550101 --text hi  # ${MARKER}: short`)).decision).toBe("deny");
+  });
+});
+
+describe("never blocks on a special file", () => {
+  it("a FIFO named as an osascript script is not read; the hook answers at once", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "imsg-guard-fifo-"));
+    const fifo = join(dir, "p");
+    expect(Bun.spawnSync(["mkfifo", fifo]).exitCode).toBe(0);
+    const t0 = Date.now();
+    const r = await bash(`osascript ${fifo}`);
+    expect(Date.now() - t0).toBeLessThan(3000);
+    expect(r.decision).toBe("allow");
+    expect(findRawImessageSends(`osascript ${fifo}`)).toEqual([]);
+    expect(findRawImessageSends("osascript /dev/zero")).toEqual([]);
   });
 });
 
