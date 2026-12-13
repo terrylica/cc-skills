@@ -1,3 +1,27 @@
+# [35.10.0](https://github.com/terrylica/cc-skills/compare/v35.9.0...v35.10.0) (2026-12-13)
+
+
+### Features
+
+* **tlg:** imsg-say sender, request ledger and raw-send guard ([#61](https://github.com/terrylica/cc-skills/issues/61)) ([7ac2873](https://github.com/terrylica/cc-skills/commit/7ac2873df21d906ffa96f1c3d351e7187a9b9b5c))
+
+Every agent-sent iMessage now goes through one sender, imsg-say, so each message carries the same provenance footer as Telegram, can be traced to the session and bot that sent it, and is proven in chat.db rather than assumed. The owner asked on 13 Dec 2026 for "an idiomatic and hard convention ... thoroughly hardened and anti-fragile ... with full request telemetry". iMessage has no message ID before a send and no edit with SIP on, so imsg-say mints a short im: reference before sending, prints it in the footer, and its local ledger maps the reference to chat.db's ROWID and GUID afterwards. A new itp-hooks guard denies the direct doors around the sender. Three independent reviews drove the hardening: no real send is ever reported as failed, a killed run is settled from chat.db instead of being sent again, and the guard sees sends behind runners, pipes, loops and quoting.
+
+Added:
+- tlg imsg-say (send wraps imsg send; reply wraps imessage-reply for a native threaded reply), with --dry-run, --json, spec, --timeout-s (default 100 s), --retry-ref and --resend-after-check.
+- Footer via Claude Code · cc:&lt;8 hex> · im:&lt;6 hex>, or via &lt;bot> · bot:&lt;8 hex> · cc:&lt;8 hex> · im:&lt;6 hex>, from the shared session-footer module through a new channel parameter; Telegram output is unchanged.
+- Request ledger at XDG_DATA_HOME/imsg-say/sent.jsonl: an intent line before each send and a result line after it, request telemetry, the text's SHA-256 and length and never the text; JSON Schema imsg-ledger.schema.json; ledger show, path, reconcile and migrate.
+- Exit codes 0 sent and confirmed (or already_sent for a retry of an attempt that went out), 1 failed, 2 refused before sending, 3 sent or possibly sent but unconfirmed, 4 sent and confirmed but the ledger line could not be written, 5 ledger reconcile could not write the ledger.
+- itp-hooks imessage-raw-send-guard: denies imsg send and its outgoing siblings, imessage-reply without --dry-run, osascript sends to Messages, messaging shortcuts and interpreter code doing the same, also behind uv run, npx, find -exec, script, parallel, eval, pipes into a shell, $(which imsg), variables, aliases and quote-split names. Reading passes.
+- Skill tlg:imessage-send and the spoke docs/imessage-raw-send-guard.md, including what a text-matching guard cannot catch.
+
+Fixed:
+- The shared shell invocation walker no longer takes do, then, else, elif, if, while, until, { or ! as the program, so every guard built on it, plain-timeout included, now sees loop and branch bodies.
+
+Known follow-ups (from the third review, not blockers):
+- function f { imsg send …; }; f still passes: the walker reports function as the program (the f() { …; } form is denied). Skip function &lt;name> next to the reserved words.
+- A quoted 'do' or 'if' at the start of a command is skipped as a reserved word, though the shell would run it as a program name. Harmless in practice.
+
 # [35.9.0](https://github.com/terrylica/cc-skills/compare/v35.8.1...v35.9.0) (2026-12-12)
 
 
