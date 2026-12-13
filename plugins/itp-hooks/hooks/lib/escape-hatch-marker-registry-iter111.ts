@@ -378,6 +378,16 @@ export const MARKETPLACE_WIDE_ESCAPE_HATCH_PRODUCER_MARKER_CANONICAL_REGISTRY: R
         "Suppress the plain-timeout guard (pretooluse-plain-timeout-guard.ts), which DENIES a Bash command that runs `timeout` or `gtimeout` without `--foreground`: a plain timeout puts its child in a new process group, so an interrupt no longer reaches the child. Write `# PLAIN-TIMEOUT-OK: <reason of 10+ characters>` anywhere in the command; the use is logged. Prefer `timeout --foreground <duration> <command>`, or background the command and kill it by PID.",
     },
     {
+      markerNameTokenIncludingSuffix: "IMSG-RAW-SEND-OK",
+      consumerHookSourceFileRelativePath:
+        "plugins/itp-hooks/hooks/pretooluse-imessage-raw-send-guard.ts",
+      caseSensitivityModeDeclaredAtConsumerCallSite: "CASE_SENSITIVE",
+      windowSemanticsModeDeclaredAtConsumerCallSite: "FILE_WIDE",
+      minimumReasonCharacterCountRequiredAfterColonOrZeroForOptional: 10,
+      humanReadableEscapeHatchDescriptionForOperatorDocumentation:
+        "Suppress the iMessage raw-send guard (pretooluse-imessage-raw-send-guard.ts), which DENIES a Bash command that sends an iMessage or SMS around tlg's imsg-say: `imsg send` and the other sending subcommands, `imessage-reply` without --dry-run, `osascript` telling Messages to send, `shortcuts run` of a messaging shortcut, or inline interpreter code running one of those. Every agent-sent iMessage carries the provenance footer with its im: reference, a ledger line and a chat.db confirmation, and only imsg-say does all three (owner, 2026-12-13). Write `# IMSG-RAW-SEND-OK: <reason of 10+ characters>` anywhere in the command; the use and the reason are logged. Prefer `bun \"$(cc-plugin-root tlg)/scripts/imsg-say.ts\" send|reply ...`.",
+    },
+    {
       markerNameTokenIncludingSuffix: "LONG-JOB-OK",
       consumerHookSourceFileRelativePath:
         "plugins/itp-hooks/hooks/pretooluse-long-job-pueue-guard.ts",

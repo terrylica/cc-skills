@@ -52,6 +52,7 @@ Orchestrator arc: [pretooluse-write-edit-orchestrator.md](./docs/pretooluse-writ
 | `pretooluse-orca-worktree-agent-guard.ts`             | Bash orch.                     | Blocks `orca worktree create` without `--agent` | [→](./docs/orca-worktree-agent-guard.md)                           |
 | `pretooluse-broad-process-signal-guard.ts`            | Bash orch. + Write, Edit       | Blocks broad kill/pkill/killall (+ scripts)     | [→](./docs/broad-process-signal-guard.md)                          |
 | `pretooluse-plain-timeout-guard.ts`                   | Bash orch.                     | Blocks `timeout` without `--foreground`         | [→](./docs/plain-timeout-guard.md)                                 |
+| `pretooluse-imessage-raw-send-guard.ts`               | Bash orch.                     | Blocks iMessage sends around imsg-say           | [→](./docs/imessage-raw-send-guard.md)                             |
 | `pretooluse-long-job-pueue-guard.ts`                  | Bash orch.                     | Opt-in host: long jobs must go through pueue    | [→](./docs/long-job-pueue-guard.md)                                |
 | `pretooluse-uv-python-pin-guard.ts`                   | Bash orch.                     | Blocks UV_PYTHON and `--python` in pinned repos | [→](./docs/uv-python-pin-guard.md)                                 |
 | `pretooluse-old-git-guard.ts`                         | Bash orch.                     | Blocks hook-firing git below 2.54               | [→](./docs/old-git-guard.md)                                       |

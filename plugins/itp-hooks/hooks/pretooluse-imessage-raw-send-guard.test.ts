@@ -1,0 +1,120 @@
+/**
+ * Tests for pretooluse-imessage-raw-send-guard. They SPAWN THE REAL HOOK and speak the real stdin/stdout protocol. The
+ * allow table matters as much as the deny table: agents read chat.db and `imsg history` constantly, and a guard that
+ * fires on reading gets disabled. Test numbers are 555-01xx and addresses example.com.
+ */
+
+import { describe, expect, it } from "bun:test";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { findRawImessageSends } from "./lib/imessage-raw-send-detector.ts";
+
+const HOOK_PATH = new URL("./pretooluse-imessage-raw-send-guard.ts", import.meta.url).pathname;
+const MARKER = ["IMSG", "RAW", "SEND", "OK"].join("-");
+
+async function bash(command: string) {
+  const proc = Bun.spawn(["bun", HOOK_PATH], { stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+  proc.stdin.write(JSON.stringify({ tool_name: "Bash", tool_input: { command } }));
+  await proc.stdin.end();
+  const [stdout] = await Promise.all([new Response(proc.stdout).text(), proc.exited]);
+  const parsed = JSON.parse(stdout);
+  return {
+    decision: parsed.hookSpecificOutput.permissionDecision as string,
+    reason: (parsed.hookSpecificOutput.permissionDecisionReason ?? "") as string,
+  };
+}
+
+const scpt = join(mkdtempSync(join(tmpdir(), "imsg-guard-")), "send.applescript");
+writeFileSync(scpt, 'tell application "Messages"\n  send "hi" to buddy "+15555550101" of (service 1 whose service type is iMessage)\nend tell\n');
+
+// [command, expected] — the table the task asks for (at least 15 rows; both directions).
+const TABLE: Array<[string, "deny" | "allow"]> = [
+  // Raw sends
+  ['imsg send --to +15555550101 --text "hi"', "deny"],
+  ["/opt/homebrew/bin/imsg send --to +15555550101 --text hi --json", "deny"],
+  ['IMSG_X=1 imsg send --to someone@example.com --text "hi"', "deny"],
+  ['env FOO=1 imsg send --to +15555550101 --text "hi"', "deny"],
+  ['bash -c \'imsg send --to +15555550101 --text "hi"\'', "deny"],
+  ['sh -c "imsg send --to +15555550101 --text hi"', "deny"],
+  ['cat body.txt | xargs -0 imsg send --to +15555550101 --text', "deny"],
+  ['echo ok && imsg send --chat-id 42 --text "hi"', "deny"],
+  ['out=$(imsg send --to +15555550101 --text "hi" --json)', "deny"],
+  ['imsg send-rich --to +15555550101 --text "hi" --reply-to X', "deny"],
+  ['imsg send-attachment --to +15555550101 --file a.png', "deny"],
+  ['imsg poll --to +15555550101 --question "lunch?"', "deny"],
+  ['ssh host.example.com \'imsg send --to +15555550101 --text hi\'', "deny"],
+  ["imessage-reply --to +15555550101 --reply-to-last-incoming --text hi", "deny"],
+  ["~/.claude/tools/bin/imessage-reply --to +15555550101 --reply-to-guid G --text-file b.txt --json", "deny"],
+  ['osascript -e \'tell application "Messages" to send "hi" to buddy "+15555550101"\'', "deny"],
+  ["osascript -e 'tell application id \"com.apple.iChat\"' -e 'send \"hi\" to buddy \"x\"' -e 'end tell'", "deny"],
+  [`osascript ${scpt}`, "deny"],
+  ["osascript <<'EOF'\ntell application \"Messages\"\nsend \"hi\" to buddy \"+15555550101\"\nend tell\nEOF", "deny"],
+  ['echo \'tell application "Messages" to send "hi" to buddy "x"\' | osascript', "deny"],
+  ["osascript -l JavaScript -e \"Application('Messages').send('hi', {to: Application('Messages').buddies['x']})\"", "deny"],
+  ['shortcuts run "Send iMessage" -i body.txt', "deny"],
+  ['shortcuts run "Text Mom"', "deny"],
+  ["python3 -c \"import subprocess; subprocess.run(['imsg','send','--to','+15555550101','--text','hi'])\"", "deny"],
+  ["node -e \"require('child_process').execFileSync('imsg', ['send', '--to', 'x', '--text', 'hi'])\"", "deny"],
+  ["python3 - <<'EOF'\nimport subprocess\nsubprocess.run(['imsg', 'send', '--to', 'x', '--text', 'hi'])\nEOF", "deny"],
+  // Read-only and the sender itself
+  ["imsg history --chat-id 50 --limit 20 --json", "allow"],
+  ["imsg chats --limit 10 --json", "allow"],
+  ["imsg watch --chat-id 50 --json", "allow"],
+  ["imsg group --chat-id 42", "allow"],
+  ["imsg send --help", "allow"],
+  ["imsg --version", "allow"],
+  ["imessage-reply --to +15555550101 --reply-to-last-incoming --text hi --dry-run", "allow"],
+  ["imessage-reply --help=json", "allow"],
+  ["sqlite3 -readonly ~/Library/Messages/chat.db \"select ROWID, guid, text from message order by ROWID desc limit 5\"", "allow"],
+  ['sqlite3 ~/Library/Messages/chat.db "select * from message where text like \'%imsg send%\'"', "allow"],
+  ['bun "$(cc-plugin-root tlg)/scripts/imsg-say.ts" send --to +15555550101 --text-file body.txt --item 42', "allow"],
+  ["bun plugins/tlg/scripts/imsg-say.ts reply --to-guid ABC --text-file body.txt --dry-run", "allow"],
+  ["imsg-say send --to +15555550101 --text-file body.txt", "allow"],
+  ['git commit -m "docs: never call imsg send directly; use imsg-say"', "allow"],
+  ['grep -rn "imsg send" scripts/', "allow"],
+  ["rg 'imessage-reply' ~/.claude/tools", "allow"],
+  ['echo "use imsg send only through imsg-say"', "allow"],
+  ["cat > notes.md <<'EOF'\nimsg send --to x --text y is denied by the guard\nEOF", "allow"],
+  ['osascript -e \'tell application "Messages" to get name of every chat\'', "allow"],
+  ['osascript -e \'tell application "Finder" to send\'', "allow"],
+  ['shortcuts run "Resize Image"', "allow"],
+  ["shortcuts list", "allow"],
+  ["python3 -c \"print('hello')\"", "allow"],
+];
+
+describe("the guard table (spawned hook)", () => {
+  for (const [command, expected] of TABLE) {
+    it(`${expected}: ${command.split("\n")[0]}`, async () => {
+      const r = await bash(command);
+      expect(r.decision).toBe(expected);
+      if (expected === "deny") {
+        expect(r.reason).toContain("imsg-say");
+        expect(r.reason).toContain(MARKER);
+      }
+    });
+  }
+
+  it("has at least 15 rows each way", () => {
+    expect(TABLE.filter((t) => t[1] === "deny").length).toBeGreaterThanOrEqual(15);
+    expect(TABLE.filter((t) => t[1] === "allow").length).toBeGreaterThanOrEqual(15);
+  });
+});
+
+describe("escape hatch", () => {
+  it("a reason of 10+ characters passes the command", async () => {
+    expect((await bash(`imsg send --to +15555550101 --text hi  # ${MARKER}: operator asked for a raw test send`)).decision).toBe("allow");
+  });
+  it("a bare marker or a short reason does not", async () => {
+    expect((await bash(`imsg send --to +15555550101 --text hi  # ${MARKER}`)).decision).toBe("deny");
+    expect((await bash(`imsg send --to +15555550101 --text hi  # ${MARKER}: short`)).decision).toBe("deny");
+  });
+});
+
+describe("detector", () => {
+  it("names the route", () => {
+    expect(findRawImessageSends("imsg send --to x --text y").map((f) => f.route)).toEqual(["imsg send"]);
+    expect(findRawImessageSends("imessage-reply --to x --text y").map((f) => f.route)).toEqual(["imessage-reply"]);
+    expect(findRawImessageSends("").length).toBe(0);
+  });
+});
