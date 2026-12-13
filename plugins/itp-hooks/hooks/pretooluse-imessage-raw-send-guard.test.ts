@@ -43,6 +43,7 @@ const TABLE: Array<[string, "deny" | "allow"]> = [
   ['imsg send-rich --to +15555550101 --text "hi" --reply-to X', "deny"],
   ['imsg send-attachment --to +15555550101 --file a.png', "deny"],
   ['imsg poll --to +15555550101 --question "lunch?"', "deny"],
+  ['imsg send --to +15555550101 --text "--help"', "deny"],
   ['ssh host.example.com \'imsg send --to +15555550101 --text hi\'', "deny"],
   ["imessage-reply --to +15555550101 --reply-to-last-incoming --text hi", "deny"],
   ["~/.claude/tools/bin/imessage-reply --to +15555550101 --reply-to-guid G --text-file b.txt --json", "deny"],

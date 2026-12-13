@@ -85,7 +85,9 @@ export function findRawImessageSends(command: string): RawSendFinding[] {
     switch (inv.program) {
       case "imsg": {
         const sub = args.find((a) => !a.startsWith("-"));
-        if (sub && IMSG_SENDING.has(sub) && !args.some((a) => HELP.has(a))) found.push({ route: `imsg ${sub}`, asWritten: asWritten(inv) });
+        // `--help` passes only when nothing to send is given (a body of "--help" is still a send).
+        const helpOnly = args.some((a) => HELP.has(a)) && !args.some((a) => /^--(?:text|file|to|chat-id|chat-guid|chat-identifier)(?:=|$)/.test(a));
+        if (sub && IMSG_SENDING.has(sub) && !helpOnly) found.push({ route: `imsg ${sub}`, asWritten: asWritten(inv) });
         return;
       }
       case "imessage-reply": {

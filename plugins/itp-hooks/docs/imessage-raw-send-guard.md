@@ -10,7 +10,7 @@ Every agent-sent iMessage ends with the provenance footer `via … · cc:<8 hex>
 
 ## What it denies
 
-- `imsg send`, `send-rich`, `send-multipart`, `send-attachment`, `send-sticker`, `send-balloon`, `poll` (not with `--help`).
+- `imsg send`, `send-rich`, `send-multipart`, `send-attachment`, `send-sticker`, `send-balloon`, `poll` (not `--help` alone; `--help` next to `--to` or `--text` is still a send).
 - `imessage-reply` without `--dry-run` (it presses Return in Messages).
 - `osascript` whose AppleScript or JXA addresses Messages (by name, `com.apple.iChat` or `com.apple.MobileSMS`) and says `send`: from `-e`, from a script file named on the command line (read, up to 256 KB), or from stdin (a pipe or a heredoc).
 - `shortcuts run` of a shortcut whose name says message, iMessage, SMS or text.
@@ -45,4 +45,4 @@ Add the marker (`IMSG-RAW-SEND` plus `-OK`), a colon and a reason of 10+ charact
 
 ## Tests
 
-`hooks/pretooluse-imessage-raw-send-guard.test.ts` spawns the real hook over a table of 50 commands (26 deny, 24 allow: raw sends, quoted and escaped variants, `bash -c`, env-prefixed, piped, heredocs, ssh, inline code; reading, the sender, mentions), the escape with and without a reason, and the detector's route names.
+`hooks/pretooluse-imessage-raw-send-guard.test.ts` spawns the real hook over a table of 51 commands (27 deny, 24 allow: raw sends, quoted and escaped variants, `bash -c`, env-prefixed, piped, heredocs, ssh, inline code; reading, the sender, mentions), the escape with and without a reason, and the detector's route names.
