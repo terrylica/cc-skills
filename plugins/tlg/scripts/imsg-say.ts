@@ -19,9 +19,11 @@
 // not be written. A send is NEVER retried automatically.
 //
 // Crash safety: an intent line goes into the ledger BEFORE the tool runs. A run that is killed (a Bash timeout, say)
-// leaves it pending; the next run looks the ref up in chat.db and records what happened. Re-running the same text to the
-// same handle within 10 minutes of a confirmed send is a no-op (exit 0, outcome already_sent); after an interrupted or
-// unconfirmed attempt (24 hours) it is refused until --resend-after-check. Worst case runtime is --timeout-s (default
+// leaves it pending; the next run looks the ref up in chat.db and records what happened (settled_by: reconcile). A request
+// RETRIES an earlier attempt when it names its ref (--retry-ref) or, within 24 hours, repeats a stopped attempt's
+// handle, body and reply target: if that attempt went out, the retry is a no-op (exit 0, already_sent); if it is
+// interrupted or unconfirmed, the retry is refused until --resend-after-check. A send that finished normally told its
+// caller so; the same text again is a new message and is sent. Worst case runtime is --timeout-s (default
 // 100 s, under Claude Code's 120 s Bash default): a caller that sets a longer --timeout-s sets its Bash timeout above it.
 
 import { accessSync, constants, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -36,6 +38,7 @@ import {
   fromLegacy,
   isoWithOffset,
   latestByRef,
+  lineOfRef,
   type LedgerLine,
   type LegacyLine,
   ledgerPath,
@@ -45,14 +48,19 @@ import {
   pendingAttempts,
   pendingResult,
   priorAttempt,
+  replyKey,
   readLedger,
+  sameMessage,
   sha256Hex,
   takeLock,
   usedRefs,
 } from "./imsg-ledger.ts";
 import { type BotIdentity, FooterError, footerLine, imessageBodyProblem, resolveBot } from "./session-footer.ts";
 
-export const VERSION = "1.1.0";
+export const VERSION = "1.2.0";
+
+/** `ledger reconcile`'s exit when the ledger cannot be written (a send's own path refuses with 2 instead). */
+export const LEDGER_UNWRITABLE = 5;
 
 const E164 = /^\+[1-9]\d{7,14}$/;
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -67,7 +75,8 @@ const MESSAGE_FLAGS = {
   "bot-name": { type: "string", help: "the Orca bot's name (else ORCA_BOT_NAME)" },
   "bot-id": { type: "string", help: "the Orca bot's id (else ORCA_BOT_ID)" },
   "dry-run": { type: "boolean", help: "print the final text (with a sample ref; the real send mints its own) and the ledger line; send nothing, write nothing" },
-  "resend-after-check": { type: "boolean", help: "send even when the same text to the same handle was sent, interrupted or unconfirmed recently" },
+  "resend-after-check": { type: "boolean", help: "send even when this request retries an interrupted or unconfirmed attempt (checked in chat.db first)" },
+  "retry-ref": { type: "string", help: "this request retries the attempt with this im: ref: already_sent if it went out, refused if uncertain" },
   "timeout-s": { type: "string", help: "worst-case runtime in seconds, lock wait included (default 100; 15 to 900); set the Bash timeout above it" },
   "confirm-timeout-s": { type: "string", help: "seconds to wait for the sent row in chat.db (default 20)" },
   "lock-wait-s": { type: "string", help: "seconds to wait for another imsg-say send to finish (default 30; capped so 45 s of --timeout-s remain)" },
@@ -87,9 +96,9 @@ export const SPEC = {
   version: VERSION,
   description: "The one sender for agent-sent iMessages: footer with an im: ref minted before the send, request ledger, chat.db confirmation.",
   exit_codes: {
-    "0": "sent and confirmed in chat.db (outgoing row marked sent, text ends with the footer; for reply, thread_originator_guid set), or already_sent: the same text went to the same handle within 10 minutes",
+    "0": "sent and confirmed in chat.db (outgoing row marked sent, text ends with the footer; for reply, thread_originator_guid set), or already_sent: this request retries an attempt that went out (named by --retry-ref, or a stopped run's attempt with the same handle, body and reply target, settled from chat.db)",
     "1": "the send failed (the tool failed and chat.db holds no such message, or the row carries an error)",
-    "2": "refused before sending: nothing was sent (bad flags, a footer or im: ref in the body, an incomplete bot identity, a missing tool, a busy lock, an unwritable ledger, an earlier uncertain attempt with the same text)",
+    "2": "refused before sending: nothing was sent (bad flags, a footer or im: ref in the body, an incomplete bot identity, a missing tool, a busy lock, an unwritable ledger, a retry of an interrupted or unconfirmed attempt)",
     "3": "sent or possibly sent, but not confirmed in chat.db; never retry blindly, look for the ref first",
     "4": "sent and confirmed, but the ledger's final line could not be written; `imsg-say ledger reconcile` records it from chat.db",
   },
@@ -118,6 +127,7 @@ export const SPEC = {
     ledger: {
       usage:
         "imsg-say ledger show [--ref im:x] [--since 24h|7d|ISO] [--limit N] [--all] [--json] | ledger path | ledger reconcile | ledger migrate --from <f> [--dry-run]",
+      exit_codes: { "0": "done", "2": "usage error or busy lock", "5": "reconcile: the ledger could not be written (JSON: ok false, error)" },
       flags: {
         all: { type: "boolean", help: "show: every line, intent lines included (default: the newest line per ref)" },
         ref: { type: "string", help: "one ref, with or without im:" },
@@ -402,12 +412,18 @@ function rowForRef(db: ChatDb, handle: string, ref: string, sinceMs: number): Me
 
 /**
  * Settle every attempt whose sender stopped after its intent line (call under the lock): look its ref up in chat.db and
- * append what happened. Found and marked sent: `sent_confirmed`; found otherwise: `sent_unconfirmed`; not found:
- * `interrupted`. Returns the appended lines; a ledger that cannot be written is left as it is.
+ * append what happened, marked `settled_by: reconcile`. Found and marked sent: `sent_confirmed`; found otherwise:
+ * `sent_unconfirmed`; not found: `interrupted`. Never throws on a ledger it cannot write: it stops there and returns the
+ * error, leaving the rest pending.
  */
-export function reconcile(ledger: string, chatDbPath: string): LedgerLine[] {
-  const pending = pendingAttempts(readLedger(ledger).lines);
-  if (pending.length === 0) return [];
+export function reconcile(ledger: string, chatDbPath: string): { settled: LedgerLine[]; error: string | null } {
+  let pending: LedgerLine[];
+  try {
+    pending = pendingAttempts(readLedger(ledger).lines);
+  } catch (e) {
+    return { settled: [], error: `cannot read ${ledger}: ${e instanceof Error ? e.message : e}` };
+  }
+  if (pending.length === 0) return { settled: [], error: null };
   let db: ChatDb | null = null;
   try {
     db = new ChatDb(chatDbPath);
@@ -419,7 +435,7 @@ export function reconcile(ledger: string, chatDbPath: string): LedgerLine[] {
     for (const p of pending) {
       const row = db && p.handle && p.ref ? rowForRef(db, p.handle, p.ref, Date.parse(p.at) - 60_000) : null;
       const line: LedgerLine = { ...p, at: isoWithOffset(), channel: channelOf(row?.service) };
-      const base = { ...p.result, tool_exit: null, tool_stderr: null };
+      const base = { ...p.result, tool_exit: null, tool_stderr: null, settled_by: "reconcile" as const };
       if (row && row.isSent && row.error === 0) {
         line.result = {
           ...base,
@@ -456,13 +472,17 @@ export function reconcile(ledger: string, chatDbPath: string): LedgerLine[] {
             : "the sender stopped after its intent line; chat.db could not be read to check",
         };
       }
-      appendLine(ledger, line);
+      try {
+        appendLine(ledger, line);
+      } catch (e) {
+        return { settled: out, error: `cannot write ${ledger}: ${e instanceof Error ? e.message : e}` };
+      }
       out.push(line);
     }
   } finally {
     db?.close();
   }
-  return out;
+  return { settled: out, error: null };
 }
 
 function seconds(v: unknown, flag: string, dflt: number): number {
@@ -484,6 +504,7 @@ const SEND_OPTIONS = {
   "bot-id": { type: "string" },
   "dry-run": { type: "boolean" },
   "resend-after-check": { type: "boolean" },
+  "retry-ref": { type: "string" },
   "timeout-s": { type: "string" },
   "confirm-timeout-s": { type: "string" },
   "lock-wait-s": { type: "string" },
@@ -548,8 +569,9 @@ async function sendOrReply(mode: "send" | "reply", argv: string[], io: Io): Prom
       dry_run: dryRun,
       text_sha256: null,
       text_length: null,
-      body_sha256: sha256Hex(body),
-      body_length: body.length,
+      // The body as sent: trailing whitespace is dropped before the footer, so "Yes" and "Yes\n" are one message.
+      body_sha256: sha256Hex(body.replace(/\s+$/, "")),
+      body_length: body.replace(/\s+$/, "").length,
     },
     result: pendingResult(),
     tools: { "imsg-say": VERSION, imsg: null, "imessage-reply": null },
@@ -567,7 +589,7 @@ async function sendOrReply(mode: "send" | "reply", argv: string[], io: Io): Prom
 
   const finish = (verdict: Verdict, extra: Partial<LedgerLine["result"]> = {}, text?: string): number => {
     line.at = isoWithOffset();
-    line.result = { ...line.result, ...extra, exit: verdict.exit, outcome: verdict.outcome, reason: verdict.reason };
+    line.result = { ...line.result, ...extra, exit: verdict.exit, outcome: verdict.outcome, reason: verdict.reason, settled_by: "sender" };
     const ledgerError = dryRun ? null : append(line);
     let exit = verdict.exit;
     if (ledgerError) {
@@ -680,28 +702,38 @@ async function sendOrReply(mode: "send" | "reply", argv: string[], io: Io): Prom
   let tmpDir: string | null = null;
   try {
     // Attempts whose sender stopped: settle them from chat.db before anything else.
-    for (const r of reconcile(ledger, b.chatDb)) {
+    const rec = reconcile(ledger, b.chatDb);
+    for (const r of rec.settled) {
       console.error(`imsg-say: an earlier attempt ${r.ref} had stopped; recorded as ${r.result.outcome}${r.result.rowid ? ` (row ${r.result.rowid})` : ""}`);
     }
+    if (rec.error) return refuse(`earlier stopped attempts could not be settled (${rec.error}), so this send would leave no record`);
     const lines = readLedger(ledger).lines;
-    if (v["resend-after-check"] !== true) {
-      const prior = priorAttempt(lines, handle, line.request.body_sha256 ?? "");
-      if (prior?.kind === "confirmed") {
-        const p = prior.line.result;
-        return finish(
-          {
-            exit: 0,
-            outcome: "already_sent",
-            reason: `the same text already went to ${handle} as ${prior.line.ref} (row ${p.rowid}) at ${prior.line.at}; nothing was sent again (--resend-after-check sends it anyway)`,
-          },
-          { rowid: p.rowid, guid: p.guid, service: p.service, delivered: p.delivered, thread_originator_guid: p.thread_originator_guid, error: p.error },
-        );
-      }
-      if (prior?.kind === "uncertain") {
-        return refuse(
-          `an earlier attempt with the same text to ${handle}, ${prior.line.ref}, ended ${prior.line.result.outcome} at ${prior.line.at}; check chat.db for that ref, then pass --resend-after-check to send again`,
-        );
-      }
+    const key = { handle, bodySha: line.request.body_sha256 ?? "", replyTo: replyKey(line.in_reply_to) };
+    let prior: { line: LedgerLine; kind: "confirmed" | "uncertain" } | null = null;
+    if (v["retry-ref"] !== undefined) {
+      const named = lineOfRef(lines, v["retry-ref"]);
+      if (!named) return refuse(`--retry-ref ${v["retry-ref"]} is not in the ledger`);
+      if (!sameMessage(named, key)) return refuse(`--retry-ref ${named.ref} is a different message (handle, body or reply target differ)`);
+      if (named.result.outcome === "sent_confirmed") prior = { line: named, kind: "confirmed" };
+      else if (named.result.outcome !== "refused" && named.result.outcome !== "send_failed") prior = { line: named, kind: "uncertain" };
+    } else {
+      prior = priorAttempt(lines, key);
+    }
+    if (prior?.kind === "confirmed") {
+      const p = prior.line.result;
+      return finish(
+        {
+          exit: 0,
+          outcome: "already_sent",
+          reason: `this retries ${prior.line.ref}, which went out (row ${p.rowid}, ${p.settled_by === "reconcile" ? "settled from chat.db after its run stopped" : "confirmed"}) at ${prior.line.at}; nothing was sent again`,
+        },
+        { rowid: p.rowid, guid: p.guid, service: p.service, delivered: p.delivered, thread_originator_guid: p.thread_originator_guid, error: p.error },
+      );
+    }
+    if (prior?.kind === "uncertain" && v["resend-after-check"] !== true) {
+      return refuse(
+        `this retries ${prior.line.ref} (the same text to ${handle}${key.replyTo ? `, replying to ${key.replyTo}` : ""}), which ended ${prior.line.result.outcome} at ${prior.line.at}; check chat.db for that ref, then pass --resend-after-check to send again`,
+      );
     }
 
     const { footer, text } = compose(mintRef(usedRefs(lines)));
@@ -809,13 +841,17 @@ async function ledgerCmd(argv: string[], io: Io): Promise<number> {
     const release = await takeLock(lockPath(io.env), 30_000);
     if (!release) throw new UsageError("another imsg-say send holds the lock; try again");
     try {
-      const done = reconcile(path, bins(v, io.env).chatDb);
-      for (const l of done) console.log(v.json ? JSON.stringify(l) : `${l.ref}  ${l.result.outcome}  row=${l.result.rowid ?? "-"}  ${l.result.reason}`);
-      if (!v.json) console.error(`imsg-say: ${done.length} stopped attempt(s) settled; ${pendingAttempts(readLedger(path).lines).length} still pending`);
+      const { settled, error } = reconcile(path, bins(v, io.env).chatDb);
+      const still = pendingAttempts(readLedger(path).lines).length;
+      if (v.json) console.log(JSON.stringify({ ok: error === null, exit: error ? LEDGER_UNWRITABLE : 0, error, settled, pending: still }));
+      else {
+        for (const l of settled) console.log(`${l.ref}  ${l.result.outcome}  row=${l.result.rowid ?? "-"}  ${l.result.reason}`);
+        console.error(`imsg-say: ${settled.length} stopped attempt(s) settled; ${still} still pending${error ? `; ${error}` : ""}`);
+      }
+      return error ? LEDGER_UNWRITABLE : 0;
     } finally {
       release();
     }
-    return 0;
   }
   if (sub === "show") {
     const { lines, bad } = readLedger(path);

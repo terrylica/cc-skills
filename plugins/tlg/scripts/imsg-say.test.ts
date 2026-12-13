@@ -102,8 +102,9 @@ function fresh(): Case {
   const old = appleNs(Date.now() - 3_600_000).toString();
   d.run(`INSERT INTO message (ROWID, guid, is_from_me, text, service, is_sent, is_delivered, error, date) VALUES
          (10, 'TARGET-0001', 0, 'Can you check the schedule?', 'iMessage', 0, 1, 0, ${old}),
-         (11, 'GROUP-0001', 0, 'Group hello', 'iMessage', 0, 1, 0, ${old})`);
-  d.run("INSERT INTO chat_message_join VALUES (1, 10), (2, 11)");
+         (11, 'GROUP-0001', 0, 'Group hello', 'iMessage', 0, 1, 0, ${old}),
+         (12, 'TARGET-0002', 0, 'And can you also check the room?', 'iMessage', 0, 1, 0, ${old})`);
+  d.run("INSERT INTO chat_message_join VALUES (1, 10), (2, 11), (1, 12)");
   d.close();
   const bin = join(dir, "fake-tool");
   writeFileSync(bin, FAKE);
@@ -623,5 +624,95 @@ describe("review 9: the stale-lock takeover lets exactly one holder in", () => {
       }),
     );
     expect(most).toBe(1);
+  });
+});
+
+// ── Regressions for the re-review of PR 61 ─────────────────────────────────────────────────────────────────────────
+
+describe("re-review 1: already_sent only for a retry, never for a new message with the same text", () => {
+  test("'Yes' to two different messages in the same chat: both replies are sent", { timeout: 20_000 }, () => {
+    const c = fresh();
+    const a = run(c, ["reply", "--to-guid", "TARGET-0001", "--text-file", "@body"], { body: "Yes" });
+    const b = run(c, ["reply", "--to-guid", "TARGET-0002", "--text-file", "@body"], { body: "Yes" });
+    expect([a.code, b.code]).toEqual([0, 0]);
+    expect([a.json.outcome, b.json.outcome]).toEqual(["sent_confirmed", "sent_confirmed"]);
+    expect(b.json.ledger.result.thread_originator_guid).toBe("TARGET-0002");
+    expect(sentRows(c)).toBe(2);
+  });
+
+  test("the same text again after a send that finished normally is a new message, and is sent", { timeout: 20_000 }, () => {
+    const c = fresh();
+    const a = run(c, ["send", "--to", ME, "--text-file", "@body"], { body: "Done." });
+    rmSync(c.called, { force: true });
+    const b = run(c, ["send", "--to", ME, "--text-file", "@body"], { body: "Done." });
+    expect([a.json.outcome, b.json.outcome]).toEqual(["sent_confirmed", "sent_confirmed"]);
+    expect(b.called).toBe(true);
+    expect(b.json.ref).not.toBe(a.json.ref);
+    expect(sentRows(c)).toBe(2);
+  });
+
+  test("--retry-ref names the attempt being retried: already_sent if it went out; a different message is refused", { timeout: 20_000 }, () => {
+    const c = fresh();
+    const a = run(c, ["send", "--to", ME, "--text-file", "@body"], { body: "Done." });
+    rmSync(c.called, { force: true });
+    const again = run(c, ["send", "--to", ME, "--text-file", "@body", "--retry-ref", a.json.ref], { body: "Done." });
+    expect(again.code).toBe(0);
+    expect(again.json.outcome).toBe("already_sent");
+    expect(again.called).toBe(false);
+    const other = run(c, ["send", "--to", ME, "--text-file", "@body", "--retry-ref", a.json.ref], { body: "Something else." });
+    expect(other.code).toBe(2);
+    expect(other.json.reason).toContain("different message");
+    expect(run(c, ["send", "--to", ME, "--text-file", "@body", "--retry-ref", "im:000000"], { body: "Done." }).code).toBe(2);
+    expect(sentRows(c)).toBe(1);
+  });
+
+  test("a stopped reply is retried only by the same reply target", { timeout: 30_000 }, async () => {
+    const c = fresh();
+    const pidFile = join(c.dir, "fake.pid");
+    writeFileSync(join(c.dir, "body.txt"), "Yes\n");
+    const p = Bun.spawn(["bun", CLI, "reply", "--to-guid", "TARGET-0001", "--text-file", join(c.dir, "body.txt"), "--json", "--confirm-timeout-s", "1"], {
+      env: envFor(c, { FAKE_MODE: "ok-then-sleep", FAKE_PID: pidFile }),
+      stdout: "ignore",
+      stderr: "ignore",
+    });
+    const until = Date.now() + 10_000;
+    while (Date.now() < until && sentRows(c) < 1) await Bun.sleep(100);
+    p.kill("SIGKILL");
+    await p.exited;
+    try {
+      process.kill(Number(readFileSync(pidFile, "utf8")), "SIGKILL");
+    } catch {
+      // gone
+    }
+    rmSync(c.called, { force: true });
+    const other = run(c, ["reply", "--to-guid", "TARGET-0002", "--text-file", "@body"], { body: "Yes" });
+    expect(other.json.outcome).toBe("sent_confirmed");
+    rmSync(c.called, { force: true });
+    const same = run(c, ["reply", "--to-guid", "TARGET-0001", "--text-file", "@body"], { body: "Yes" });
+    expect(same.json.outcome).toBe("already_sent");
+    expect(same.called).toBe(false);
+    expect(sentRows(c)).toBe(2);
+    for (const l of readLedger(c.ledger).lines) expect(schemaErrors(l)).toEqual([]);
+  });
+});
+
+describe("re-review 3: an unwritable ledger during reconcile is a clean error", () => {
+  test("ledger reconcile exits 5 with JSON; a send refuses with exit 2 and JSON; no stack trace", { timeout: 30_000 }, async () => {
+    const c = fresh();
+    await killMidSend(c, "ok-then-sleep");
+    chmodSync(c.ledger, 0o400);
+    const rec = Bun.spawnSync(["bun", CLI, "ledger", "reconcile", "--json"], { env: envFor(c) });
+    expect(rec.exitCode).toBe(5);
+    const out = JSON.parse(rec.stdout.toString());
+    expect(out).toMatchObject({ ok: false, exit: 5 });
+    expect(out.error).toContain("cannot write");
+    expect(rec.stderr.toString()).not.toMatch(/^\s+at /m);
+    const r = run(c, ["send", "--to", ME, "--text-file", "@body"], { body: "A different message." });
+    expect(r.code).toBe(2);
+    expect(r.json.outcome).toBe("refused");
+    expect(r.json.reason).toContain("could not be settled");
+    expect(r.stderr).not.toMatch(/^\s+at /m);
+    expect(r.called).toBe(false);
+    chmodSync(c.ledger, 0o600);
   });
 });

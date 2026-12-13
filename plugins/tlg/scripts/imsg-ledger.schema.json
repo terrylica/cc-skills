@@ -67,7 +67,7 @@
         "dry_run": { "type": "boolean" },
         "text_sha256": { "description": "SHA-256 of the final text, footer included.", "type": ["string", "null"], "pattern": "^[0-9a-f]{64}$" },
         "text_length": { "type": ["integer", "null"], "minimum": 0 },
-        "body_sha256": { "description": "SHA-256 of the body as handed in, before the footer.", "type": ["string", "null"], "pattern": "^[0-9a-f]{64}$" },
+        "body_sha256": { "description": "SHA-256 of the body as sent (trailing whitespace dropped), before the footer.", "type": ["string", "null"], "pattern": "^[0-9a-f]{64}$" },
         "body_length": { "type": ["integer", "null"], "minimum": 0 }
       }
     },
@@ -86,7 +86,8 @@
         "thread_originator_guid": { "type": ["string", "null"] },
         "error": { "description": "chat.db message.error of the sent row (0 is none).", "type": ["integer", "null"] },
         "tool_exit": { "description": "Exit code of the wrapped tool (imsg or imessage-reply); null when it did not run or was killed.", "type": ["integer", "null"] },
-        "tool_stderr": { "description": "The wrapped tool's stderr, cut to 300 characters, with every line of the text redacted.", "type": ["string", "null"] }
+        "tool_stderr": { "description": "The wrapped tool's stderr, cut to 300 characters, with every stretch of 8+ characters shared with the text replaced by [text].", "type": ["string", "null"] },
+        "settled_by": { "description": "Who wrote this result: the attempt's own run (sender) or a later run settling a stopped attempt from chat.db (reconcile). Absent before 1.2.0.", "enum": ["sender", "reconcile"] }
       }
     },
     "tools": {

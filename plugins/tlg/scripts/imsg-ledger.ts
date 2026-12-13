@@ -43,6 +43,11 @@ export interface LedgerResult {
   error: number | null;
   tool_exit: number | null;
   tool_stderr: string | null;
+  /**
+   * Who wrote this result: `sender`, the run that made the attempt and reported it to its caller, or `reconcile`, a later
+   * run that settled an attempt whose sender stopped before reporting. Absent on lines written before 1.2.0 (= sender).
+   */
+  settled_by?: "sender" | "reconcile";
 }
 
 export interface LedgerLine {
@@ -253,25 +258,45 @@ export function pendingAttempts(lines: readonly LedgerLine[]): LedgerLine[] {
 
 /** Outcomes after which the same message must not simply be sent again. */
 export const UNCERTAIN: ReadonlySet<Outcome> = new Set(["interrupted", "sent_unconfirmed"]);
-/** An uncertain attempt blocks the same handle and body for this long (unless --resend-after-check). */
-export const UNCERTAIN_WINDOW_MS = 24 * 3_600_000;
-/** A confirmed attempt makes the same handle and body a no-op for this long: a re-run of a killed or timed-out command. */
-export const REPEAT_WINDOW_MS = 10 * 60_000;
+/** How long an unresolved attempt (settled by reconcile, or uncertain) is matched against a new request. */
+export const RETRY_WINDOW_MS = 24 * 3_600_000;
 
-/** The earlier attempt that a new send of `body_sha256` to `handle` would repeat, and how. */
-export function priorAttempt(
-  lines: readonly LedgerLine[],
-  handle: string,
-  bodySha: string,
-  now = Date.now(),
-): { line: LedgerLine; kind: "confirmed" | "uncertain" } | null {
+/** What makes two requests the same message: the handle, the body, and for a reply the message it answers. */
+export interface MessageKey {
+  readonly handle: string;
+  readonly bodySha: string;
+  /** The reply target's GUID (else `rowid:<n>`); null for a plain send. */
+  readonly replyTo: string | null;
+}
+
+export function replyKey(inReplyTo: LedgerLine["in_reply_to"]): string | null {
+  if (!inReplyTo) return null;
+  return inReplyTo.guid ?? (inReplyTo.rowid === null ? null : `rowid:${inReplyTo.rowid}`);
+}
+
+export function sameMessage(l: LedgerLine, k: MessageKey): boolean {
+  return l.handle === k.handle && l.request.body_sha256 === k.bodySha && replyKey(l.in_reply_to) === k.replyTo && !l.request.dry_run;
+}
+
+/**
+ * The earlier attempt that a new request would RETRY, and how; null when the new request is a message of its own.
+ * Only attempts whose sender never reported a result count as retried: a `sent_confirmed` settled by reconcile (the
+ * killed run's message did go out: `confirmed`), or an `interrupted`/`sent_unconfirmed` attempt (`uncertain`). A send
+ * that finished normally told its caller so, and the same text again is a deliberate repeat, which is sent.
+ */
+export function priorAttempt(lines: readonly LedgerLine[], key: MessageKey, now = Date.now()): { line: LedgerLine; kind: "confirmed" | "uncertain" } | null {
   for (const l of latestByRef(lines).toReversed()) {
-    if (l.handle !== handle || l.request.body_sha256 !== bodySha || l.request.dry_run) continue;
-    const age = now - Date.parse(l.at);
-    if (l.result.outcome === "sent_confirmed" && age <= REPEAT_WINDOW_MS) return { line: l, kind: "confirmed" };
-    if (UNCERTAIN.has(l.result.outcome) && age <= UNCERTAIN_WINDOW_MS) return { line: l, kind: "uncertain" };
+    if (!sameMessage(l, key) || now - Date.parse(l.at) > RETRY_WINDOW_MS) continue;
+    if (l.result.outcome === "sent_confirmed" && l.result.settled_by === "reconcile") return { line: l, kind: "confirmed" };
+    if (UNCERTAIN.has(l.result.outcome)) return { line: l, kind: "uncertain" };
   }
   return null;
+}
+
+/** The newest line of one ref, or null. */
+export function lineOfRef(lines: readonly LedgerLine[], ref: string): LedgerLine | null {
+  const want = ref.startsWith("im:") ? ref : `im:${ref}`;
+  return latestByRef(lines).find((l) => l.ref === want) ?? null;
 }
 
 // ── The first ledger (2026-12-13, kept by an earlier sender) ────────────────────────────────────────────────────────────────
