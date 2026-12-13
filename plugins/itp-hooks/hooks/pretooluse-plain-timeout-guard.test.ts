@@ -36,6 +36,10 @@ describe("denies a plain timeout", () => {
     "bash -c 'timeout 5 sleep 9'",
     "echo $(timeout 5 sleep 9)",
     "timeout 5 sleep 9 | tee out.log",
+    // The shared walker no longer takes a reserved word as the program (review of terrylica/cc-skills#61).
+    "while true; do timeout 5 sleep 9; done",
+    "if true; then timeout 5 sleep 9; fi",
+    "{ timeout 5 sleep 9; }",
     "/usr/bin/timeout 5 sleep 9",
     "nice -n 5 timeout 5 sleep 9",
   ];

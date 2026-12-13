@@ -931,7 +931,7 @@
     },
     {
       "name": "tlg",
-      "description": "Telegram user-account messaging via MTProto (GramJS, Bun TypeScript) - send messages as yourself, list dialogs, 1Password credentials",
+      "description": "Telegram user-account messaging via MTProto (GramJS, Bun TypeScript) - send messages as yourself, list dialogs, 1Password credentials; plus imsg-say, the one iMessage sender (provenance footer with an im: ref, request ledger, chat.db confirmation)",
       "version": "35.9.0",
       "source": "./plugins/tlg",
       "category": "productivity",

@@ -1,0 +1,111 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:cc-skills:tlg:imsg-ledger:1",
+  "title": "imsg-say ledger line, schema 1",
+  "description": "One line of the imsg-say request ledger (JSONL, append-only): an intent line (outcome pending) before each send and a result line after it, sharing the ref; one line for a refusal. It records who asked, what was asked (flags, the text's SHA-256 and length, NEVER the text) and what chat.db shows afterwards.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "at", "ref", "mode", "channel", "handle", "bot", "cc_session", "context", "in_reply_to", "request", "result", "tools"],
+  "properties": {
+    "schema": { "const": 1 },
+    "at": {
+      "description": "When the attempt finished, ISO 8601 in BC time with its offset (America/Vancouver, PCT = UTC-7).",
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{3})?[+-]\\d{2}:\\d{2}$"
+    },
+    "ref": {
+      "description": "The im: reference minted before sending and printed at the end of the footer; null when the attempt was refused before one was minted.",
+      "type": ["string", "null"],
+      "pattern": "^im:[0-9a-f]{6}$"
+    },
+    "mode": { "enum": ["send", "reply"] },
+    "channel": {
+      "description": "The service chat.db recorded for the sent row (lowercased); null when no row was found.",
+      "enum": ["imessage", "sms", "rcs", null]
+    },
+    "handle": { "description": "The recipient: an E.164 number or an email address (the chat identifier for a reply); null when a reply's target could not be resolved.", "type": ["string", "null"], "minLength": 1 },
+    "bot": {
+      "anyOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["name", "id"],
+          "properties": { "name": { "type": "string", "minLength": 1 }, "id": { "type": "string", "minLength": 1 } }
+        }
+      ]
+    },
+    "cc_session": { "type": ["string", "null"] },
+    "context": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["item", "label", "orca_session"],
+      "properties": {
+        "item": { "description": "The Orca chat or work item the message belongs to (--item).", "type": ["string", "null"] },
+        "label": { "description": "A free label for the request (--context).", "type": ["string", "null"] },
+        "orca_session": { "description": "ORCA_AGENT_SESSION_ID of the sending session, when set.", "type": ["string", "null"] }
+      }
+    },
+    "in_reply_to": {
+      "anyOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["guid", "rowid"],
+          "properties": { "guid": { "type": ["string", "null"] }, "rowid": { "type": ["integer", "null"] } }
+        }
+      ]
+    },
+    "request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["argv", "service", "dry_run", "text_sha256", "text_length", "body_sha256", "body_length"],
+      "properties": {
+        "argv": { "description": "The sender's own arguments (flags and file paths; the text is never on the command line).", "type": "array", "items": { "type": "string" } },
+        "service": { "enum": ["imessage", "sms", "auto", null] },
+        "dry_run": { "type": "boolean" },
+        "text_sha256": { "description": "SHA-256 of the final text, footer included.", "type": ["string", "null"], "pattern": "^[0-9a-f]{64}$" },
+        "text_length": { "type": ["integer", "null"], "minimum": 0 },
+        "body_sha256": { "description": "SHA-256 of the body as sent (trailing whitespace dropped), before the footer.", "type": ["string", "null"], "pattern": "^[0-9a-f]{64}$" },
+        "body_length": { "type": ["integer", "null"], "minimum": 0 }
+      }
+    },
+    "result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["exit", "outcome", "reason", "rowid", "guid", "service", "delivered", "thread_originator_guid", "error", "tool_exit", "tool_stderr"],
+      "properties": {
+        "exit": { "description": "The sender's exit code: 0 sent and confirmed (or already sent), 1 send failed, 2 refused before sending, 3 sent but unconfirmed, 4 sent and confirmed but the ledger line could not be written; null when unknown or pending.", "enum": [0, 1, 2, 3, 4, null] },
+        "outcome": { "description": "pending marks the intent line written before the tool runs; a later line with the same ref gives the result.", "enum": ["pending", "sent_confirmed", "already_sent", "send_failed", "refused", "sent_unconfirmed", "interrupted", "dry_run", "migrated"] },
+        "reason": { "type": ["string", "null"] },
+        "rowid": { "type": ["integer", "null"] },
+        "guid": { "type": ["string", "null"] },
+        "service": { "description": "chat.db message.service as stored (iMessage, SMS, RCS).", "type": ["string", "null"] },
+        "delivered": { "type": ["boolean", "null"] },
+        "thread_originator_guid": { "type": ["string", "null"] },
+        "error": { "description": "chat.db message.error of the sent row (0 is none).", "type": ["integer", "null"] },
+        "tool_exit": { "description": "Exit code of the wrapped tool (imsg or imessage-reply); null when it did not run or was killed.", "type": ["integer", "null"] },
+        "tool_stderr": { "description": "The wrapped tool's stderr, cut to 300 characters, with every stretch of 8+ characters shared with the text replaced by [text].", "type": ["string", "null"] },
+        "settled_by": { "description": "Who wrote this result: the attempt's own run (sender) or a later run settling a stopped attempt from chat.db (reconcile). Absent before 1.2.0.", "enum": ["sender", "reconcile"] }
+      }
+    },
+    "tools": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["imsg-say", "imsg", "imessage-reply"],
+      "properties": {
+        "imsg-say": { "type": "string" },
+        "imsg": { "type": ["string", "null"] },
+        "imessage-reply": { "type": ["string", "null"] }
+      }
+    },
+    "migrated": {
+      "description": "Present only on a line converted from an older ledger: the file and the original line (which held no text).",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["from", "original"],
+      "properties": { "from": { "type": "string" }, "original": { "type": "object" } }
+    }
+  }
+}

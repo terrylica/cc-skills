@@ -11,9 +11,9 @@
 
 ## Quick navigation
 
-Jump directly to any of the 59 registered markers below. Markers are listed alphabetically within each lifecycle layer.
+Jump directly to any of the 60 registered markers below. Markers are listed alphabetically within each lifecycle layer.
 
-**Runtime-hook markers** (52; consumed by Pre/PostToolUse hooks via iter-107 helper on every Write/Edit/Bash invocation):
+**Runtime-hook markers** (53; consumed by Pre/PostToolUse hooks via iter-107 helper on every Write/Edit/Bash invocation):
 
 - [`ALLOW-LEGACY-TS`](#allow-legacy-ts)
 - [`ASK-OPTION-NEWLINE-OK`](#ask-option-newline-ok)
@@ -35,6 +35,7 @@ Jump directly to any of the 59 registered markers below. Markers are listed alph
 - [`HAIKU-MONITOR-SKIP`](#haiku-monitor-skip)
 - [`HEADLESS-P-OK`](#headless-p-ok)
 - [`HTML-MEASURE-OK`](#html-measure-ok)
+- [`IMSG-RAW-SEND-OK`](#imsg-raw-send-ok)
 - [`INIT-MONOLITH-OK`](#init-monolith-ok)
 - [`INLINE-IGNORE-OK`](#inline-ignore-ok)
 - [`INVENTED-FALLBACK-OK`](#invented-fallback-ok)
@@ -95,7 +96,7 @@ The marketplace honors two FAMILIES of escape-hatch markers — RUNTIME-HOOK mar
 - **iter-111 informational** (release preflight Check 4t): every producer-side marker token written in any marketplace file must appear in the canonical registry. Unregistered tokens are flagged as POTENTIAL TYPOS.
 - **iter-113 informational** (release preflight Check 4u): the on-disk `docs/marketplace-escape-hatch-marker-reference.md` (this file) must be in sync with the canonical registry source. Drift is reported via the iter-113 doc-drift detector.
 
-## Runtime-hook marker catalog (52 registered markers consumed by iter-107 shared helper)
+## Runtime-hook marker catalog (53 registered markers consumed by iter-107 shared helper)
 
 These markers are honored by PreToolUse/PostToolUse hooks at runtime — they suppress a specific hook's enforcement for a specific file or command. Detection runs on EVERY matching tool invocation.
 
@@ -437,6 +438,23 @@ These markers are honored by PreToolUse/PostToolUse hooks at runtime — they su
 
 ```
 # HTML-MEASURE-OK
+```
+
+## `IMSG-RAW-SEND-OK`
+
+| Field | Value |
+| ----- | ----- |
+| **Consumer hook** | `plugins/itp-hooks/hooks/pretooluse-imessage-raw-send-guard.ts` |
+| **Case-sensitivity mode** | `CASE_SENSITIVE` |
+| **Window-semantics mode** | `FILE_WIDE` |
+| **Reason policy** | Reason required after colon — minimum 10 characters |
+
+**What it does**: Suppress the iMessage raw-send guard (pretooluse-imessage-raw-send-guard.ts), which DENIES a Bash command that sends an iMessage or SMS around tlg's imsg-say: `imsg send` and its other outgoing subcommands (edit, react, tapback, typing, unsend included), `imessage-reply` without --dry-run, `osascript` telling Messages to send, `shortcuts run` of a messaging shortcut, or interpreter code running one of those, also behind uv run, npx, find -exec, eval, a pipe into a shell, $(which imsg) or an alias. Every agent-sent iMessage carries the provenance footer with its im: reference, a ledger line and a chat.db confirmation, and only imsg-say does all three (owner, 2026-12-13). Write `# IMSG-RAW-SEND-OK: <reason of 10+ characters>` anywhere in the command; the use and the reason are logged. Prefer `bun "$(cc-plugin-root tlg)/scripts/imsg-say.ts" send|reply ...`.
+
+**Example usage**:
+
+```
+# IMSG-RAW-SEND-OK: explain the deliberate exception here in at least 10 characters
 ```
 
 ## `INIT-MONOLITH-OK`
