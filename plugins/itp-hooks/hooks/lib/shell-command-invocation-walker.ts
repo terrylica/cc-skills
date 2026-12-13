@@ -41,12 +41,20 @@ export function basename(word: string): string {
 
 const isAssignment = (w: string): boolean => /^[A-Za-z_][A-Za-z0-9_]*=/.test(w);
 
-/** Index of the real program word after assignments and wrapper commands, or -1. */
+/**
+ * Shell reserved words that can start a simple command in the lexer's output and are never the program: the lexer splits
+ * at `;` and newlines, so `for x in a; do cmd; done` yields the command `do cmd`, `if c; then cmd; fi` yields `if c` and
+ * `then cmd`, and `{ cmd; }` yields `{ cmd`. `!` negates a pipeline. (Review of PR 61: these hid `imsg send` in a loop
+ * body from every guard built on this walker.)
+ */
+const LEADING_RESERVED_WORDS: ReadonlySet<string> = new Set(["do", "then", "else", "elif", "if", "while", "until", "{", "!"]);
+
+/** Index of the real program word after reserved words, assignments and wrapper commands, or -1. */
 export function skipAssignmentsAndWrappers(words: Word[]): number {
   let k = 0;
   const len = words.length;
   const isOpt = (idx: number): boolean => idx < len && words[idx].value.startsWith("-");
-  while (k < len && isAssignment(words[k].value)) k++;
+  while (k < len && (LEADING_RESERVED_WORDS.has(words[k].value) || isAssignment(words[k].value))) k++;
   for (;;) {
     if (k >= len) return -1;
     const prog = basename(words[k].value);

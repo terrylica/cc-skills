@@ -15,7 +15,8 @@ Every agent-sent iMessage ends with the provenance footer `via … · cc:<8 hex>
 - `osascript` whose AppleScript or JXA addresses Messages (`tell app` or `tell application`, optionally `id`, `"Messages"`, `com.apple.iChat` or `com.apple.MobileSMS`, in any quoting or escaping; `Application('Messages')`) and says `send`: from `-e`, from a regular script file named on the command line (read, up to 256 KB), or else from the command's own text (stdin from a pipe or a heredoc, or a script written earlier in the same command).
 - `shortcuts run` of a shortcut whose name reads as messaging (contains message, iMessage, SMS or MMS, or starts with "Send", or with "Text" followed by anything but a text-tool word such as Expander or Replace), with `-i`/`-o` options before the name allowed for.
 - Interpreter code that starts a process and sends: `python -c`, `node -e`, `bun -e`, `deno`, `ruby -e`, `perl -e`, `tsx -e`, or a heredoc or pipe fed to one. "Starts a process" means a spawn API in the code (`subprocess`, `child_process`, `spawn`, `exec…(`, `Bun.$`, `system(`, backticks); `print('… imsg send …')` is a mention and passes.
-- All of the above behind a runner or an indirection: `uv run`, `uv tool run`, `uvx`, `npx`, `bunx`, `pnpm|yarn dlx|exec`, `pipx|poetry|pdm|hatch run`, `watch`, `find -exec|-execdir|-ok`, `eval`, `echo … | bash` (any shell reading stdin), `$(which imsg)` or backticks, `$VAR` assigned in the same command, an `alias` set in the same command. The shared walker already looks through assignments, `env`, `sudo`, `nice`, `timeout`, `xargs`, `bash|sh -c`, `$(…)`, `ssh host '…'`, `pueue add` and heredocs fed to a shell.
+- All of the above behind a runner or an indirection: `uv run`, `uv tool run`, `uvx`, `npx`, `bunx`, `pnpm|yarn dlx|exec`, `pipx|poetry|pdm|hatch run`, `watch`, `find -exec|-execdir|-ok`, `script`, `parallel`, `eval`, `deno eval`, `echo … | bash` (any shell reading stdin), `echo send … | xargs imsg` (the subcommand on stdin), `$(which imsg)`, `$(command -v imsg)` or backticks (quoted or not), `$VAR` or `"$VAR"` assigned in the same command (to a path or to such a lookup), an `alias` set in the same command, and names split by quotes or backslashes (`'im'sg`, `i\msg`), which the shell joins back.
+- Inside compound commands: `for`/`while`/`until` bodies, `if`/`then`/`else` branches, `case` arms, `{ …; }` groups, `( … )` subshells and `!` pipelines. The shared walker used to report the reserved word (`do`, `then`, `{`) as the program, which hid the command from this and every other guard built on it; it now skips them (review of PR 61). The shared walker already looks through assignments, `env`, `sudo`, `nice`, `timeout`, `xargs`, `bash|sh -c`, `$(…)`, `ssh host '…'`, `pueue add` and heredocs fed to a shell.
 
 ## What it allows
 
@@ -29,7 +30,7 @@ Every agent-sent iMessage ends with the provenance footer `via … · cc:<8 hex>
 It reads the command, so anything not visible in the command's text passes:
 
 - a script file that sends and is run later (`bun sender.ts`, `bash send.sh`, `python job.py`); a repository-level audit test that lists every sender is the control for those;
-- a value built at run time (`p=$(echo aW1zZw== | base64 -d); $p send …`), or a program name assembled from pieces;
+- a value built at run time (`p=$(echo aW1zZw== | base64 -d); $p send …`), or a program name assembled from pieces (`a=im; b=sg; $a$b send`);
 - `imsg rpc` requests on stdin, and other programs that drive Messages' private frameworks or the Messages window (keystrokes through System Events);
 - a shortcut whose name says nothing about messaging;
 - a command run outside Claude Code's Bash tool (a launchd job, a terminal, another agent without these hooks).
@@ -52,4 +53,4 @@ The only file the detector opens is an AppleScript file named on the command lin
 
 ## Tests
 
-`hooks/pretooluse-imessage-raw-send-guard.test.ts` spawns the real hook over a table of 86 commands (56 deny, 30 allow: raw sends, quoted and escaped variants, `bash -c`, env-prefixed, piped, heredocs, ssh, runners, indirections, inline code; reading, the sender, mentions), the escape with and without a reason, a FIFO and `/dev/zero` as script files, and the detector's route names.
+`hooks/pretooluse-imessage-raw-send-guard.test.ts` spawns the real hook over a table of 111 commands (74 deny, 37 allow: raw sends, quoted and escaped variants, `bash -c`, env-prefixed, piped, heredocs, ssh, runners, indirections, inline code, loop and branch bodies; reading, the sender, mentions), the escape with and without a reason, a FIFO and `/dev/zero` as script files, and the detector's route names.

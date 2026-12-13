@@ -64,9 +64,11 @@ const MESSAGES_APP = /(?:tell\s+(?:application|app)\s+(?:id\s+)?|Application\s*\
 const SAYS_SEND = /\bsend\b/i;
 const OUTGOING_ALT = [...IMSG_OUTGOING].map((s) => s.replace(/-/g, "\\-")).join("|");
 /** `imsg send` (or a sibling) in shell text or an argv list: imsg, quotes/commas/brackets, the subcommand. */
-const TEXT_SEND = new RegExp(`\\bimsg["'\`]?[\\s,[]*["'\`]?\\s*(?:${OUTGOING_ALT})\\b|\\bimessage-reply\\b(?![^\\n]*--dry-run)`);
+const TEXT_SEND = new RegExp(
+  `\\bimsg["'\`]?[\\s,[]*(?:\\{\\s*args\\s*:\\s*\\[\\s*)?["'\`]?\\s*(?:${OUTGOING_ALT})\\b|\\bimessage-reply\\b(?![^\\n]*--dry-run)`,
+);
 /** Code that starts a process: only then can inline code send (a print() that mentions imsg send cannot). */
-const SPAWN_API = /subprocess|os\.system|popen|spawn|\bexec(?:File|Sync|FileSync|vp?|lp?)?\s*\(|child_process|Bun\.\$|\$`|\bsystem\s*\(|Open3|qx|`[^`]*\bimsg\b|`[^`]*osascript/i;
+const SPAWN_API = /subprocess|os\.system|popen|spawn|Deno\.Command|Deno\.run|\bexec(?:File|Sync|FileSync|vp?|lp?)?\s*\(|child_process|Bun\.\$|\$`|\bsystem\s*\(|Open3|qx|`[^`]*\bimsg\b|`[^`]*osascript/i;
 const INTERPRETERS = new Set(["python", "node", "bun", "deno", "ruby", "perl", "tsx", "ts-node", "pypy"]);
 const SHELLS = new Set(["bash", "sh", "zsh", "dash", "ksh", "fish"]);
 const SHORTCUT_VALUE_FLAGS = new Set(["-i", "--input-path", "-o", "--output-path", "--output-type"]);
@@ -96,15 +98,22 @@ function quote(v: string): string {
   return /^[\w@%+=:,./-]+$/.test(v) ? v : `'${v.replace(/'/g, `'\\''`)}'`;
 }
 
-/** The program a word names, looking through `$(which imsg)`, `$VAR` set in the command, and an alias set in it. */
+/** `$(which imsg)`, `` `command -v imsg` ``, `"$(type -p imsg)"` and the like → the program they look up; else null. */
+function lookedUp(text: string): string | null {
+  const m = /^["']?(?:\$\(|`)\s*(?:which|command\s+-v|type\s+-p|whence\s+-p)\s+["']?([^\s)`"']+)["']?\s*(?:\)|`)["']?$/.exec(text.trim());
+  return m ? basename(m[1]!) : null;
+}
+
+/** The program a word names, looking through `$(which imsg)` (quoted or not), `$VAR`/`"$VAR"` set in the command, and an alias. */
 function resolveProgram(inv: ShellInvocation, whole: string): string {
-  const raw = inv.programWord.raw.trim();
-  const sub = /^(?:\$\(|`)\s*(?:which|command\s+-v|type\s+-p|whence\s+-p)\s+["']?([^\s)`"']+)["']?\s*(?:\)|`)$/.exec(raw);
-  if (sub) return basename(sub[1]!);
+  const sub = lookedUp(inv.programWord.raw);
+  if (sub) return sub;
   if (inv.program.startsWith("$")) {
     const name = inv.program.replace(/^\$\{?|\}$/g, "");
-    const set = new RegExp(`(?:^|[\\s;&|(])${name}=["']?([^\\s;"'&|)]+)`).exec(whole);
-    if (set) return basename(set[1]!);
+    if (/^\w+$/.test(name)) {
+      const set = new RegExp(`(?:^|[\\s;&|(])${name}=("\\$\\([^)]*\\)"|\\$\\([^)]*\\)|\`[^\`]*\`|["']?[^\\s;"'&|)]+["']?)`).exec(whole);
+      if (set) return lookedUp(set[1]!) ?? basename(set[1]!.replace(/^["']|["']$/g, ""));
+    }
   }
   for (const m of whole.matchAll(/\balias\s+([\w.-]+)=["']?([^\s"';&|]+)/g)) {
     if (m[1] === inv.program) return basename(m[2]!);
@@ -182,6 +191,19 @@ function runnerInner(program: string, args: readonly string[]): string | null {
       return after(0, new Set(["-n", "--interval", "-c"]));
     case "eval":
       return args.join(" ");
+    case "script": {
+      // script [-adeFkpqr] [-t time] [file [command ...]]: the first positional is the typescript file.
+      let i = 0;
+      while (i < args.length && args[i]!.startsWith("-")) i += args[i] === "-t" || args[i] === "-T" ? 2 : 1;
+      return i + 1 < args.length ? args.slice(i + 1).map(quote).join(" ") : null;
+    }
+    case "parallel": {
+      const cmd: string[] = [];
+      let i = 0;
+      while (i < args.length && args[i]!.startsWith("-")) i += /^(?:-j|--jobs|-S|--sshlogin|--joblog|--delay|--timeout)$/.test(args[i]!) ? 2 : 1;
+      for (; i < args.length && !/^:::+$/.test(args[i]!); i++) cmd.push(args[i]!);
+      return cmd.length ? cmd.map(quote).join(" ") : null;
+    }
     case "find": {
       const out: string[] = [];
       for (let i = 0; i < args.length; i++) {
@@ -209,6 +231,10 @@ function check(inv: ShellInvocation, whole: string, depth: number, found: RawSen
 
   if (program === "imsg") {
     const sub = args.find((a) => !a.startsWith("-"));
+    if (sub === undefined && inv.commandWords.some((w) => basename(w.value) === "xargs")) {
+      add("imsg via xargs (the subcommand arrives on stdin)");
+      return;
+    }
     const helpOnly = args.some((a) => HELP.has(a)) && !args.some((a) => IMSG_TARGET_FLAG.test(a));
     if (sub && IMSG_OUTGOING.has(sub) && !helpOnly) add(`imsg ${sub}`);
     return;
@@ -257,6 +283,10 @@ function check(inv: ShellInvocation, whole: string, depth: number, found: RawSen
     return;
   }
   if (INTERPRETERS.has(interpreter)) {
+    if (interpreter === "deno" && args[0] === "eval") {
+      if (codeSends(args.slice(1).join(" "))) add("inline deno code");
+      return;
+    }
     const flag = args.findIndex((a) => a === "-c" || a === "-e" || a === "--eval" || a === "-p" || a === "--print" || a === "-");
     const positional = args.findIndex((a) => !a.startsWith("-"));
     let code: string | null = null;
@@ -269,7 +299,8 @@ function check(inv: ShellInvocation, whole: string, depth: number, found: RawSen
 
 function scan(command: string, depth: number): RawSendFinding[] {
   const found: RawSendFinding[] = [];
-  if (!CHEAP.test(command)) return found;
+  // Quotes and backslashes split a name without changing it to the shell ('im'sg, i\msg are imsg).
+  if (!CHEAP.test(command) && !CHEAP.test(command.replace(/['"\\]/g, ""))) return found;
   walkShellInvocations(command, /[\s\S]/, (inv) => check(inv, command, depth, found));
   return found;
 }
