@@ -130,8 +130,12 @@ fi
 # Check 7: no stale skill copies shadow the plugin skills
 echo "→ Verifying no cc-skills skill copies remain in ~/.claude/commands/..."
 COMMANDS_DIR="$HOME/.claude/commands"
-CC_SKILLS_CMDS=$(grep -l "^# cc-skills-marketplace: " "$COMMANDS_DIR"/*.md 2>/dev/null | wc -l | tr -d ' ')
-if [[ "$CC_SKILLS_CMDS" -eq 0 ]]; then
+# shellcheck source=../lib/stale-command-copies.sh
+source "$(dirname "${BASH_SOURCE[0]}")/../lib/stale-command-copies.sh"
+# A count of 0 is the normal state; the old `grep -l | wc -l` under pipefail ended this phase there (v35.10.0).
+if ! CC_SKILLS_CMDS=$(count_stale_command_copies "$COMMANDS_DIR"); then
+    echo "  ⚠ Could not read $COMMANDS_DIR to count stale cc-skills copies"
+elif [[ "$CC_SKILLS_CMDS" -eq 0 ]]; then
     echo "  ✓ No cc-skills skill copies in ~/.claude/commands/"
 else
     echo "  ⚠ $CC_SKILLS_CMDS stale cc-skills copy file(s) in $COMMANDS_DIR — run scripts/cleanup-copied-commands.sh"
