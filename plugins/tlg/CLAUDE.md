@@ -12,6 +12,7 @@ Single function/enum-driven **Bun TypeScript** CLI using **GramJS** (MTProto cli
 | -------------- | ----------------------------------------- | --------------------------------------------------------------------------------------- |
 | CLI Script     | `scripts/tg-cli.ts`                       | Bun TS, invoked via `bun`; `telegram` is vendored in `scripts/vendor/`, no install      |
 | Session footer | `scripts/session-footer.ts`               | SSoT for the provenance footer appended to every send (tests: `session-footer.test.ts`) |
+| iMessage       | `scripts/imsg-say.ts`                     | The one iMessage sender: footer with `im:` ref, ledger, chat.db check (below)           |
 | Message ID     | `scripts/msg-id.ts`                       | Send-then-edit: each footer ends with its message's own ` · #<id>` (tests: `msg-id.test.ts`) |
 | Splitting      | `scripts/split-message.ts`                | Long text → chunks, each with its own footer and room for the ID                        |
 | Exact links    | `scripts/safe-links.ts`                   | Dependency-free: `exactLinks` (bare links → exact `<a>`), `badLinks` (read-back check)  |
@@ -38,6 +39,17 @@ Profile names and their 1Password item IDs are machine-local, never committed: `
 
 - **Linked text, not bare links** (2026-11-28). A link reads as its title with the URL in the `href`: `<a href="https://github.com/example/repo/issues/36">Title (#36)</a>`. `send`, `draft`, `edit` and `send-file` captions refuse (exit 2, nothing sent) a text whose visible part, outside `<a>`, `<code>` and `<pre>`, shows a `github.com` URL (a label equal to the URL counts) or a bare `#N`, `repo#N` or `owner/repo#N`; `--show-url` sends it anyway. Bare links to other hosts get an `Advice:` line on stderr. The check is `bareLinks(text, { html })` → `BareLink[]` plus `linkedTextVerdict(bare, { showUrl })` in `scripts/safe-links.ts`, the one source other senders import. Plain text has no link syntax in GramJS, so linked text needs `--html` (now on `send-file` captions too). Detail: [send-message](./skills/send-message/SKILL.md#linked-text-not-bare-links--tlg-refuses-bare-github-links).
 
+## iMessage (imsg-say)
+
+The SSoT for every agent-sent iMessage (owner, 2026-12-13: "an idiomatic and hard convention ... thoroughly hardened and anti-fragile ... with full request telemetry"). One sender, `scripts/imsg-say.ts`; one footer module shared with Telegram; one local ledger; one guard against the doors around it. Procedure: [imessage-send](./skills/imessage-send/SKILL.md).
+
+- **Footer.** The last line, one newline after the body, plain text (iMessage has no italics): `via Claude Code · cc:<8 hex> · im:<6 hex>` for a person's session, `via <bot name> · bot:<8 hex> · cc:<8 hex> · im:<6 hex>` for an Orca bot. It is Telegram's line with `· im:<ref>` in place of Telegram's `· #<id>`: `footerLine(bot, "plain", { kind: "imessage", ref })` in `scripts/session-footer.ts`. No name signature (instant messages carry none). The body may carry no footer of any form, no hand-typed `… · bot:<8 hex>` line and no `im:` reference (`imessageBodyProblem`); a bot session missing its name, id or session id is refused. All refusals exit 2 with nothing sent.
+- **The `im:` reference.** Telegram's footer ends with the message's own ID, added by an edit after the send. iMessage can do neither (no ID before sending; no edit with SIP on), so `imsg-say` mints the reference BEFORE the send: 6 lowercase hex from the CSPRNG, unique against every ref in the ledger. Because it is unique and in the text, it also finds the sent row in chat.db when `imsg` reports no GUID.
+- **Send, then confirm.** `send` wraps `imsg send --json`; `reply --to-guid|--to-rowid` wraps `imessage-reply` (Messages' own threaded "Reply…" through the accessibility tree, SIP on; one-to-one chats only). Afterwards chat.db (read-only) must hold an outgoing row, by the reported GUID or by the footer, whose text ends with the footer, with no error, and for a reply with `thread_originator_guid` set to the target. Exit codes: `0` sent and confirmed, `1` failed, `2` refused before sending, `3` sent or possibly sent but unconfirmed. A send is never retried automatically. One send at a time (a lock beside the ledger, taken over only from a dead owner); an attempt interrupted mid-send is recorded as `interrupted` by the next run.
+- **Ledger.** `${XDG_DATA_HOME:-~/.local/share}/imsg-say/sent.jsonl` (`--ledger` or `IMSG_SAY_LEDGER` overrides it), local only, append-only, mode 600, one line per attempt (refusals included, dry runs not): BC time with offset, ref, mode, channel, handle, bot name and id, Claude Code session, Orca item and label, in-reply-to GUID and ROWID, the request (argv, service, SHA-256 and length of body and final text, NEVER the text) and the result (exit, outcome, reason, ROWID, GUID, service, delivered, `thread_originator_guid`, error, the tool's exit and redacted stderr), plus tool versions. Schema: `scripts/imsg-ledger.schema.json`. `ledger show`, `ledger path`, `ledger migrate --from` (the first ledger's lines, 2026-12-13).
+- **Guard.** itp-hooks' [imessage-raw-send-guard](../itp-hooks/docs/imessage-raw-send-guard.md) denies `imsg send` and its siblings, `imessage-reply` without `--dry-run`, `osascript` telling Messages to send, messaging shortcuts and inline code doing the same; reading passes.
+- **Interface.** `bun scripts/imsg-say.ts spec` prints every command, flag, environment variable and exit code as JSON. Tests: `imsg-say.test.ts` (fake `imsg`/`imessage-reply` and a fixture chat.db; nothing is sent), `imsg-footer.test.ts`.
+
 ## Skills by area
 
 ### Messaging
@@ -48,6 +60,7 @@ Profile names and their 1Password item IDs are machine-local, never committed: `
 | [send-media](./skills/send-media/SKILL.md)           | Send files, photos, videos, voice notes |
 | [forward-message](./skills/forward-message/SKILL.md) | Forward messages between chats          |
 | [pin-message](./skills/pin-message/SKILL.md)         | Pin/unpin messages                      |
+| [imessage-send](./skills/imessage-send/SKILL.md)     | iMessage/SMS through imsg-say           |
 | [delete-messages](./skills/delete-messages/SKILL.md) | Delete messages                         |
 | [mark-read](./skills/mark-read/SKILL.md)             | Mark chats as read                      |
 

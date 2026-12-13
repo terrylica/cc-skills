@@ -22,6 +22,11 @@
 // that chat (per chat in supergroups and channels, per account in DMs and basic groups). The text a caller hands in never
 // carries it: tg-cli sends, takes the ID from the read-back, and edits the message once (msg-id.ts); `--no-msg-id` skips it.
 //
+// iMessage (2026-12-13): the same line, plain text (iMessage has no italics), ending with ` · im:<6 hex>`, a reference the
+// sender (imsg-say.ts) mints BEFORE sending, because iMessage has no message ID before the send and, with SIP on, no edit
+// after it. The sender's ledger maps the ref to chat.db's ROWID and GUID afterwards. Pass the channel to footerLine; the
+// Telegram line is the default and does not change. imessageBodyProblem is the iMessage refusal check.
+//
 // Idempotent: content that already ends with this footer line — or, for a person, with a Claude Code footer of the old form
 // such as the "Parked by Claude Code …" marker of a draft tool — is NOT re-stamped, so its own marker survives.
 
@@ -139,16 +144,42 @@ export type FooterMode = "html" | "markdown" | "plain";
 
 const escapeHtml = (t: string): string => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
-/** The footer line: `via <bot name> · bot:<8 hex> · cc:<8 hex>` for a bot, `via Claude Code · cc:<8 hex>` for a person's session. */
-export function footerLine(bot: BotIdentity | null = null, mode: FooterMode = "html"): string {
+/**
+ * Which messenger a footer line is for. Telegram's (the default) is unchanged. iMessage's is plain text and ends with
+ * ` · im:<6 hex>`, the reference the sender mints before sending (see the header).
+ */
+export type FooterChannel = { readonly kind: "telegram" } | { readonly kind: "imessage"; readonly ref: string };
+export const TELEGRAM: FooterChannel = { kind: "telegram" };
+
+/** An iMessage reference: 6 lowercase hex characters, written `im:<ref>` in the footer. */
+export const IM_REF_RE = /^[0-9a-f]{6}$/;
+/** The suffix that ends an iMessage footer line: ` · im:<ref>`. */
+export function imRefSuffix(ref: string): string {
+  if (!IM_REF_RE.test(ref)) {
+    throw new FooterError(`an iMessage reference is 6 lowercase hex characters, not '${ref}'. Nothing was sent.`);
+  }
+  return ` · im:${ref}`;
+}
+
+/**
+ * The footer line: `via <bot name> · bot:<8 hex> · cc:<8 hex>` for a bot, `via Claude Code · cc:<8 hex>` for a person's
+ * session; on iMessage the same, plain, followed by ` · im:<6 hex>`.
+ */
+export function footerLine(bot: BotIdentity | null = null, mode: FooterMode = "html", channel: FooterChannel = TELEGRAM): string {
   const sid = bot ? bot.session : process.env.CLAUDE_CODE_SESSION_ID?.trim();
   const s8 = short8(sid);
   const cc = s8 ? ` · cc:${s8}` : "";
   if (bot && /[_*~`[\]\\]/.test(bot.name) && mode === "markdown") {
     throw new FooterError("a bot name has none of _ * ~ ` [ ] \\ in a markdown send (use --html). Nothing was sent.");
   }
+  if (channel.kind === "imessage" && mode !== "plain") {
+    throw new FooterError("an iMessage footer is plain text (iMessage has no italics). Nothing was sent.");
+  }
   const who = bot ? (mode === "html" ? escapeHtml(botSegment(bot)) : botSegment(bot)) : "Claude Code";
   const body = `via ${who}${cc}`;
+  if (channel.kind === "imessage") {
+    return `${body}${imRefSuffix(channel.ref)}`;
+  }
   return mode === "html" ? `<i>${body}</i>` : mode === "markdown" ? `__${body}__` : body;
 }
 
@@ -249,4 +280,42 @@ export function applyFooter(message: string, opts: FooterOptions = {}): string {
     return message;
   }
   return `${message.replace(/\s+$/, "")}\n${mine}`;
+}
+
+// Any line that reads as a provenance footer of either messenger: `via …` carrying a `bot:`, `cc:` or `im:` tag, in any wrapping.
+const ANY_PROVENANCE_LINE = /(^|\n)[ \t]*(?:<i>|__)?via [^\n]*\b(?:bot:[0-9a-f]{8}|cc:[0-9a-f]{8}|im:[0-9a-f]{6})\b/i;
+// A person's footer with no tags at all (`via Claude Code` alone) as the last line.
+const BARE_PERSON_LINE = /(^|\n)[ \t]*(?:<i>|__)?via Claude Code(?:<\/i>|__)?[ \t]*$/;
+
+/**
+ * Why an iMessage body may not be sent as given, or null. The sender alone writes the footer, so the body may carry none:
+ * no footer line of any form (Telegram's, iMessage's, the old two-line block), no hand-typed `… · bot:<8 hex>` line, and no
+ * `im:<6 hex>` reference anywhere (only the sender mints one, and a copied ref would point the ledger at the wrong message).
+ */
+export function imessageBodyProblem(body: string): string | null {
+  if (!body.trim()) {
+    return "the message is empty";
+  }
+  if (/\bim:[0-9a-f]{6}\b/i.test(body)) {
+    return "the text carries an 'im:<6 hex>' reference, which only the sender mints (one per message); leave it out";
+  }
+  if (endsWithFooter(body) || BARE_PERSON_LINE.test(body.replace(/\s+$/, ""))) {
+    return "the text already ends with a footer line; the sender adds the one footer line";
+  }
+  if (ANY_PROVENANCE_LINE.test(body) || FOOTER_RE.test(`\n${body}`)) {
+    return "the text carries a footer line; the sender adds the one footer line";
+  }
+  if (HAND_BOT_LINE.test(body)) {
+    return "the bot's name and id are in the one footer line the sender adds (via <name> · bot:<8 hex> · cc:<8 hex> · im:<6 hex>), never a line of the text; leave out the '— <name> · bot:' line";
+  }
+  return null;
+}
+
+/** The final iMessage text: the body (trailing whitespace dropped), one newline, the footer line. Throws FooterError. */
+export function applyImessageFooter(body: string, ref: string, bot: BotIdentity | null): string {
+  const problem = imessageBodyProblem(body);
+  if (problem) {
+    throw new FooterError(`${problem}. Nothing was sent.`);
+  }
+  return `${body.replace(/\s+$/, "")}\n${footerLine(bot, "plain", { kind: "imessage", ref })}`;
 }
