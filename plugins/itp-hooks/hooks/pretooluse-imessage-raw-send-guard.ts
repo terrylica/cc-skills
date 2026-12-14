@@ -40,7 +40,10 @@ export function explainRawImessageSend(findings: readonly RawSendFinding[]): str
       "and is confirmed in chat.db. Only imsg-say does all three; a raw send leaves a message nobody can trace.",
     "Fix: write the body to a file (no footer, no im: ref; the sender adds them) and run\n" +
       '  bun "$(cc-plugin-root tlg)/scripts/imsg-say.ts" send --to <E.164|email> --text-file body.txt [--item <ref>] --dry-run\n' +
-      "then the same without --dry-run. A threaded reply: `imsg-say reply --to-guid <guid>` (or --to-rowid).",
+      "then the same without --dry-run. imsg-say does everything imsg send did for an agent:\n" +
+      "  an attachment: --file <path> (one per send; with or without --text-file)\n" +
+      "  a group chat:  --chat-guid <guid> | --chat-id <rowid> | --chat-identifier <chat…> instead of --to\n" +
+      "  a threaded reply: `imsg-say reply --to-guid <guid>` (or --to-rowid), one-to-one chats only.",
     `Spoke: plugins/itp-hooks/docs/imessage-raw-send-guard.md\nOverride with \`# ${MARKER}: <>=10-character reason>\` in the command (logged).`,
   ].join("\n\n");
 }

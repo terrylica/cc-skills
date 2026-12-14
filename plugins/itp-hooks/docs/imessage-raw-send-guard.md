@@ -6,7 +6,7 @@ Denies a Bash command that sends an iMessage or SMS around tlg's `imsg-say`, the
 
 ## Why
 
-Every agent-sent iMessage ends with the provenance footer `via … · cc:<8 hex> · im:<6 hex>`, has its lines in the request ledger, and is confirmed in chat.db. Only `imsg-say` does all three ([tlg CLAUDE.md](../../tlg/CLAUDE.md#imessage-imsg-say)). A raw `imsg send` produces a message with no reference, no ledger line and no confirmation, so nobody can tell later which agent sent it or why.
+Every agent-sent iMessage ends with the provenance footer `via … · cc:<8 hex> · im:<6 hex>`, has its lines in the request ledger, and is confirmed in chat.db. Only `imsg-say` does all three ([tlg CLAUDE.md](../../tlg/CLAUDE.md#imessage-imsg-say)). A raw `imsg send` produces a message with no reference, no ledger line and no confirmation, so nobody can tell later which agent sent it or why. Since imsg-say 1.3.0 (issue #64) nothing an agent did with `imsg send` needs it any more: `--file` sends an attachment and `--chat-guid | --chat-id | --chat-identifier` sends to a group chat, both confirmed in chat.db, so a raw send is never the only way.
 
 ## What it denies
 
@@ -42,6 +42,17 @@ printf '%s\n' "The body, no footer" > body.txt
 bun "$(cc-plugin-root tlg)/scripts/imsg-say.ts" send --to +15555550101 --text-file body.txt --item 42 --dry-run
 bun "$(cc-plugin-root tlg)/scripts/imsg-say.ts" send --to +15555550101 --text-file body.txt --item 42
 ```
+
+The doors the guard closes, and the imsg-say flag that replaces each:
+
+| Raw command                                               | Through imsg-say                                                                       |
+| --------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| `imsg send --to <handle> --text …`                        | `imsg-say send --to <handle> --text-file body.txt`                                     |
+| `imsg send … --file <path>` (or `send-attachment`)        | `imsg-say send --to <handle> --file <path> [--text-file body.txt]` (one file per send) |
+| `imsg send --chat-id / --chat-guid / --chat-identifier …` | `imsg-say send --chat-id <rowid> \| --chat-guid <guid> \| --chat-identifier <chat…> …` |
+| `imessage-reply --reply-to-guid <guid> …`                 | `imsg-say reply --to-guid <guid> --text-file body.txt` (one-to-one chats)              |
+
+A file sent alone gets a text part that is the footer line only, which carries its `im:` reference; the attachment row is confirmed in chat.db as well as the text row. `imsg edit`, `react`, `tapback`, `typing`, `unsend` and the `chat-*` writers have no imsg-say equivalent and still need the escape.
 
 ## Escape
 
