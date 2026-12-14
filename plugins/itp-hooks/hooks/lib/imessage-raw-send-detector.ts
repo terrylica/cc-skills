@@ -22,6 +22,9 @@
  *
  * Parsing goes through the shared invocation walker. Pure, bounded: the only I/O is reading an AppleScript file named on
  * the command line, and only when it is a regular file under 256 KB (never a FIFO, device or directory).
+ *
+ * The program resolution (runners, `$(which …)`, `$VAR`, aliases), the spawn-API and interpreter lists are exported for
+ * lark-raw-send-detector.ts, which guards Lark sends the same way.
  */
 
 import { existsSync, readFileSync, statSync } from "node:fs";
@@ -68,9 +71,9 @@ const TEXT_SEND = new RegExp(
   `\\bimsg["'\`]?[\\s,[]*(?:\\{\\s*args\\s*:\\s*\\[\\s*)?["'\`]?\\s*(?:${OUTGOING_ALT})\\b|\\bimessage-reply\\b(?![^\\n]*--dry-run)`,
 );
 /** Code that starts a process: only then can inline code send (a print() that mentions imsg send cannot). */
-const SPAWN_API = /subprocess|os\.system|popen|spawn|Deno\.Command|Deno\.run|\bexec(?:File|Sync|FileSync|vp?|lp?)?\s*\(|child_process|Bun\.\$|\$`|\bsystem\s*\(|Open3|qx|`[^`]*\bimsg\b|`[^`]*osascript/i;
-const INTERPRETERS = new Set(["python", "node", "bun", "deno", "ruby", "perl", "tsx", "ts-node", "pypy"]);
-const SHELLS = new Set(["bash", "sh", "zsh", "dash", "ksh", "fish"]);
+export const SPAWN_API = /subprocess|os\.system|popen|spawn|Deno\.Command|Deno\.run|\bexec(?:File|Sync|FileSync|vp?|lp?)?\s*\(|child_process|Bun\.\$|\$`|\bsystem\s*\(|Open3|qx|`[^`]*\bimsg\b|`[^`]*osascript/i;
+export const INTERPRETERS = new Set(["python", "node", "bun", "deno", "ruby", "perl", "tsx", "ts-node", "pypy"]);
+export const SHELLS = new Set(["bash", "sh", "zsh", "dash", "ksh", "fish"]);
 const SHORTCUT_VALUE_FLAGS = new Set(["-i", "--input-path", "-o", "--output-path", "--output-type"]);
 const SEND_SHORTCUT = [
   /\b(?:i?messages?|sms|mms)\b/i,
@@ -83,7 +86,7 @@ function trim(text: string): string {
   return text.length > 100 ? `${text.slice(0, 97)}...` : text;
 }
 
-function asWritten(inv: ShellInvocation): string {
+export function asWritten(inv: ShellInvocation): string {
   const programAt = inv.commandWords.length - inv.args.length - 1;
   return trim(
     inv.commandWords
@@ -105,7 +108,7 @@ function lookedUp(text: string): string | null {
 }
 
 /** The program a word names, looking through `$(which imsg)` (quoted or not), `$VAR`/`"$VAR"` set in the command, and an alias. */
-function resolveProgram(inv: ShellInvocation, whole: string): string {
+export function resolveProgram(inv: ShellInvocation, whole: string): string {
   const sub = lookedUp(inv.programWord.raw);
   if (sub) return sub;
   if (inv.program.startsWith("$")) {
@@ -155,7 +158,7 @@ function osascriptSource(args: readonly string[], whole: string): string {
 }
 
 /** The command a runner runs (uv run, npx, find -exec, …), re-quoted; null when this is not a runner. */
-function runnerInner(program: string, args: readonly string[]): string | null {
+export function runnerInner(program: string, args: readonly string[]): string | null {
   const after = (from: number, valueFlags: ReadonlySet<string>): string | null => {
     let i = from;
     while (i < args.length && args[i]!.startsWith("-")) {

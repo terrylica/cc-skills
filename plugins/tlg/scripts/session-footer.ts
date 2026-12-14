@@ -27,6 +27,10 @@
 // after it. The sender's ledger maps the ref to chat.db's ROWID and GUID afterwards. Pass the channel to footerLine; the
 // Telegram line is the default and does not change. imessageBodyProblem is the iMessage refusal check.
 //
+// Lark (2026-12-13): the same line ending with ` · lk:<6 hex>`, minted by lark-say.ts BEFORE the send for the same reason:
+// Lark's edit API refuses a user token, so the om_ id cannot be appended afterwards. The line is plain text here; lark-say
+// puts it in its own italic text element of a rich-text (post) message. larkBodyProblem is the Lark refusal check.
+//
 // Idempotent: content that already ends with this footer line — or, for a person, with a Claude Code footer of the old form
 // such as the "Parked by Claude Code …" marker of a draft tool — is NOT re-stamped, so its own marker survives.
 
@@ -148,7 +152,10 @@ const escapeHtml = (t: string): string => t.replace(/&/g, "&amp;").replace(/</g,
  * Which messenger a footer line is for. Telegram's (the default) is unchanged. iMessage's is plain text and ends with
  * ` · im:<6 hex>`, the reference the sender mints before sending (see the header).
  */
-export type FooterChannel = { readonly kind: "telegram" } | { readonly kind: "imessage"; readonly ref: string };
+export type FooterChannel =
+  | { readonly kind: "telegram" }
+  | { readonly kind: "imessage"; readonly ref: string }
+  | { readonly kind: "lark"; readonly ref: string };
 export const TELEGRAM: FooterChannel = { kind: "telegram" };
 
 /** An iMessage reference: 6 lowercase hex characters, written `im:<ref>` in the footer. */
@@ -161,9 +168,20 @@ export function imRefSuffix(ref: string): string {
   return ` · im:${ref}`;
 }
 
+/** A Lark reference: 6 lowercase hex characters, written `lk:<ref>` in the footer. */
+export const LK_REF_RE = /^[0-9a-f]{6}$/;
+/** The suffix that ends a Lark footer line: ` · lk:<ref>`. */
+export function lkRefSuffix(ref: string): string {
+  if (!LK_REF_RE.test(ref)) {
+    throw new FooterError(`a Lark reference is 6 lowercase hex characters, not '${ref}'. Nothing was sent.`);
+  }
+  return ` · lk:${ref}`;
+}
+
 /**
  * The footer line: `via <bot name> · bot:<8 hex> · cc:<8 hex>` for a bot, `via Claude Code · cc:<8 hex>` for a person's
- * session; on iMessage the same, plain, followed by ` · im:<6 hex>`.
+ * session; on iMessage the same, plain, followed by ` · im:<6 hex>`; on Lark the same, plain (the sender styles it
+ * italic), followed by ` · lk:<6 hex>`.
  */
 export function footerLine(bot: BotIdentity | null = null, mode: FooterMode = "html", channel: FooterChannel = TELEGRAM): string {
   const sid = bot ? bot.session : process.env.CLAUDE_CODE_SESSION_ID?.trim();
@@ -175,10 +193,16 @@ export function footerLine(bot: BotIdentity | null = null, mode: FooterMode = "h
   if (channel.kind === "imessage" && mode !== "plain") {
     throw new FooterError("an iMessage footer is plain text (iMessage has no italics). Nothing was sent.");
   }
+  if (channel.kind === "lark" && mode !== "plain") {
+    throw new FooterError("a Lark footer line is plain text; the sender makes it italic with a rich-text style. Nothing was sent.");
+  }
   const who = bot ? (mode === "html" ? escapeHtml(botSegment(bot)) : botSegment(bot)) : "Claude Code";
   const body = `via ${who}${cc}`;
   if (channel.kind === "imessage") {
     return `${body}${imRefSuffix(channel.ref)}`;
+  }
+  if (channel.kind === "lark") {
+    return `${body}${lkRefSuffix(channel.ref)}`;
   }
   return mode === "html" ? `<i>${body}</i>` : mode === "markdown" ? `__${body}__` : body;
 }
@@ -282,10 +306,11 @@ export function applyFooter(message: string, opts: FooterOptions = {}): string {
   return `${message.replace(/\s+$/, "")}\n${mine}`;
 }
 
-// Any line that reads as a provenance footer of either messenger: `via …` carrying a `bot:`, `cc:` or `im:` tag, in any wrapping.
-const ANY_PROVENANCE_LINE = /(^|\n)[ \t]*(?:<i>|__)?via [^\n]*\b(?:bot:[0-9a-f]{8}|cc:[0-9a-f]{8}|im:[0-9a-f]{6})\b/i;
+// Any line that reads as a provenance footer of any messenger: `via …` carrying a `bot:`, `cc:`, `im:` or `lk:` tag, in any
+// wrapping (HTML, Telegram markdown, or Lark/CommonMark `*…*` / `_…_` italics).
+const ANY_PROVENANCE_LINE = /(^|\n)[ \t]*(?:<i>|__|\*{1,2}|_)?via [^\n]*\b(?:bot:[0-9a-f]{8}|cc:[0-9a-f]{8}|im:[0-9a-f]{6}|lk:[0-9a-f]{6})(?![0-9a-f])/i;
 // A person's footer with no tags at all (`via Claude Code` alone) as the last line.
-const BARE_PERSON_LINE = /(^|\n)[ \t]*(?:<i>|__)?via Claude Code(?:<\/i>|__)?[ \t]*$/;
+const BARE_PERSON_LINE = /(^|\n)[ \t]*(?:<i>|__|\*{1,2}|_)?via Claude Code(?:<\/i>|__|\*{1,2}|_)?[ \t]*$/;
 
 /**
  * Why an iMessage body may not be sent as given, or null. The sender alone writes the footer, so the body may carry none:
@@ -298,6 +323,9 @@ export function imessageBodyProblem(body: string): string | null {
   }
   if (/\bim:[0-9a-f]{6}\b/i.test(body)) {
     return "the text carries an 'im:<6 hex>' reference, which only the sender mints (one per message); leave it out";
+  }
+  if (/\blk:[0-9a-f]{6}\b/i.test(body)) {
+    return "the text carries an 'lk:<6 hex>' reference, which only the Lark sender mints (one per message); leave it out";
   }
   if (endsWithFooter(body) || BARE_PERSON_LINE.test(body.replace(/\s+$/, ""))) {
     return "the text already ends with a footer line; the sender adds the one footer line";
@@ -318,4 +346,13 @@ export function applyImessageFooter(body: string, ref: string, bot: BotIdentity 
     throw new FooterError(`${problem}. Nothing was sent.`);
   }
   return `${body.replace(/\s+$/, "")}\n${footerLine(bot, "plain", { kind: "imessage", ref })}`;
+}
+
+/**
+ * Why a Lark body may not be sent as given, or null: the same rules as iMessage (no footer of any form, no hand-typed bot
+ * line, no `im:` or `lk:` reference), since lark-say alone writes the one footer line.
+ */
+export function larkBodyProblem(body: string): string | null {
+  const p = imessageBodyProblem(body);
+  return p === null ? null : p.replace("(via <name> · bot:<8 hex> · cc:<8 hex> · im:<6 hex>)", "(via <name> · bot:<8 hex> · cc:<8 hex> · lk:<6 hex>)");
 }

@@ -1,6 +1,6 @@
 # Telegram CLI Plugin
 
-> Send Telegram messages as your personal account via MTProto (GramJS) — not as a bot.
+> Send Telegram messages as your personal account via MTProto (GramJS) — not as a bot. Also the one sender for agent-sent iMessages (`imsg-say`) and for Lark messages posted as the owner (`lark-say`).
 
 **Hub**: [Root CLAUDE.md](../../CLAUDE.md) | **Sibling**: [gmail-commander CLAUDE.md](../gmail-commander/CLAUDE.md)
 
@@ -8,20 +8,21 @@
 
 Single function/enum-driven **Bun TypeScript** CLI using **GramJS** (MTProto client), run directly with `bun` (no build). Multi-profile support for multiple accounts.
 
-| Component      | Path                                      | Purpose                                                                                 |
-| -------------- | ----------------------------------------- | --------------------------------------------------------------------------------------- |
-| CLI Script     | `scripts/tg-cli.ts`                       | Bun TS, invoked via `bun`; `telegram` is vendored in `scripts/vendor/`, no install      |
-| Session footer | `scripts/session-footer.ts`               | SSoT for the provenance footer appended to every send (tests: `session-footer.test.ts`) |
-| iMessage       | `scripts/imsg-say.ts`                     | The one iMessage sender: footer with `im:` ref, ledger, chat.db check (below)           |
-| Message ID     | `scripts/msg-id.ts`                       | Send-then-edit: each footer ends with its message's own ` · #<id>` (tests: `msg-id.test.ts`) |
-| Splitting      | `scripts/split-message.ts`                | Long text → chunks, each with its own footer and room for the ID                        |
-| Exact links    | `scripts/safe-links.ts`                   | Dependency-free: `exactLinks` (bare links → exact `<a>`), `badLinks` (read-back check)  |
-| Linked text    | `scripts/safe-links.ts`                   | `bareLinks`/`bareGithubLinks`/`bareLinksInMessage` + `linkedTextVerdict` (`--show-url`) |
-| Link entities  | `scripts/link-entities.ts`                | The same cut as GramJS entities, `relink` fixes, mention entities for `EditMessage`     |
-| Mentions       | `scripts/mentions.ts`                     | `--attn` mentions, the bare-name check, id mentions made sendable and read back         |
-| Cleanup        | `scripts/cleanup_deleted.ts`              | Purge deleted/ghost accounts (reuses CLI helpers)                                       |
-| Sessions       | `~/.local/share/gramjs/<profile>.session` | Per-profile GramJS StringSession (one per account)                                      |
-| Credentials    | 1Password `Claude Automation` vault       | Per-profile Telegram API id/hash                                                        |
+| Component      | Path                                      | Purpose                                                                                      |
+| -------------- | ----------------------------------------- | -------------------------------------------------------------------------------------------- |
+| CLI Script     | `scripts/tg-cli.ts`                       | Bun TS, invoked via `bun`; `telegram` is vendored in `scripts/vendor/`, no install           |
+| Session footer | `scripts/session-footer.ts`               | SSoT for the provenance footer appended to every send (tests: `session-footer.test.ts`)      |
+| iMessage       | `scripts/imsg-say.ts`                     | The one iMessage sender: footer with `im:` ref, ledger, chat.db check (below)                |
+| Lark           | `scripts/lark-say.ts`                     | The one Lark sender as the owner: italic footer with `lk:` ref, ledger, read-back (below)    |
+| Message ID     | `scripts/msg-id.ts`                       | Send-then-edit: each footer ends with its message's own `· #<id>` (tests: `msg-id.test.ts`) |
+| Splitting      | `scripts/split-message.ts`                | Long text → chunks, each with its own footer and room for the ID                             |
+| Exact links    | `scripts/safe-links.ts`                   | Dependency-free: `exactLinks` (bare links → exact `<a>`), `badLinks` (read-back check)       |
+| Linked text    | `scripts/safe-links.ts`                   | `bareLinks`/`bareGithubLinks`/`bareLinksInMessage` + `linkedTextVerdict` (`--show-url`)      |
+| Link entities  | `scripts/link-entities.ts`                | The same cut as GramJS entities, `relink` fixes, mention entities for `EditMessage`          |
+| Mentions       | `scripts/mentions.ts`                     | `--attn` mentions, the bare-name check, id mentions made sendable and read back              |
+| Cleanup        | `scripts/cleanup_deleted.ts`              | Purge deleted/ghost accounts (reuses CLI helpers)                                            |
+| Sessions       | `~/.local/share/gramjs/<profile>.session` | Per-profile GramJS StringSession (one per account)                                           |
+| Credentials    | 1Password `Claude Automation` vault       | Per-profile Telegram API id/hash                                                             |
 
 ## Profiles
 
@@ -31,7 +32,7 @@ Profile names and their 1Password item IDs are machine-local, never committed: `
 
 - **Session-reference footer on every send.** Every composed send — `send`, a `send-file` caption, and a `draft` — ends with ONE short italic line right after the text (one newline: no `------` rule, no blank line), for all recipients, so the Telegram history doubles as a provenance trail: `<i>via Claude Code · cc:<8 hex></i>` for a person's session; for an Orca bot session (`ORCA_BOT_NAME` / `ORCA_BOT_ID`, or `--bot-name` / `--bot-id`) `<i>via <name> · bot:<8 hex> · cc:<8 hex></i>`, so the responsible bot is always in the footer. `<i>` in an `--html` send, `__…__` in the default markdown mode. No context label and no time (Telegram shows the time; `--context` is accepted and ignored). A hand-written bot line, a second footer and the old two-line form are refused for a bot, and `--no-footer` is refused for a bot. Use `--no-footer` for an external or sensitive chat where the session reference should not be disclosed. Logic + tests live in `scripts/session-footer.ts`; `forward` is exempt (it relays, composing no new text). A person's content already bearing a Claude Code footer (a draft tool's "Parked by" marker) is not re-stamped. Each chunk of a split message carries its own footer.
 
-- **The message's own ID in its footer** (owner, 2026-12-06). Every footered send — `send`, `send-file` captions, `draft` — ends its footer line with ` · #<id>`, Telegram's number for that message in that chat (per chat in supergroups and channels, per account in DMs and basic groups): `via Example Bot · bot:a1b2c3d4 · cc:00000000 · #12`. The ID exists only after the send, so tg-cli sends, reads each message back and edits it once (`scripts/msg-id.ts`): the stored text plus the suffix, every entity kept as stored (the footer's italic grows over it; mentions go out as `InputMessageEntityMentionName`), a text message's link preview kept. It reads back again and exits 1, naming the message, if the stored footer does not end with its ID or the text or entities changed; a message whose edit failed was sent and stays in the output. Each post shows Telegram's "edited" mark. `--no-msg-id` skips the ID; `--no-footer` sends carry none. The footer regexes accept the suffix, and a caller's text whose footer already names an ID is refused (`ownTextProblem`): only the sender knows it.
+- **The message's own ID in its footer** (owner, 2026-12-06). Every footered send — `send`, `send-file` captions, `draft` — ends its footer line with `· #<id>`, Telegram's number for that message in that chat (per chat in supergroups and channels, per account in DMs and basic groups): `via Example Bot · bot:a1b2c3d4 · cc:00000000 · #12`. The ID exists only after the send, so tg-cli sends, reads each message back and edits it once (`scripts/msg-id.ts`): the stored text plus the suffix, every entity kept as stored (the footer's italic grows over it; mentions go out as `InputMessageEntityMentionName`), a text message's link preview kept. It reads back again and exits 1, naming the message, if the stored footer does not end with its ID or the text or entities changed; a message whose edit failed was sent and stays in the output. Each post shows Telegram's "edited" mark. `--no-msg-id` skips the ID; `--no-footer` sends carry none. The footer regexes accept the suffix, and a caller's text whose footer already names an ID is refused (`ownTextProblem`): only the sender knows it.
 
 - **Exact links on every send.** Telegram's server extends a bare link over the full-width punctuation and CJK text after it, up to the next whitespace (measured 2026-11-22). `send`, `draft`, `send-file` captions and `edit` therefore give each bare link an explicit link that ends where its URL ends, read each message back, and exit 1 naming any stored link that covers more than its URL; `relink <chat> <ids>` fixes sent messages. Logic, tests and the measurement: `scripts/safe-links.ts` and [send-message](./skills/send-message/SKILL.md#exact-links-automatic--no-link-may-swallow-chinese-text). Other code imports `exactLinks`/`badLinks` from `"$(cc-plugin-root tlg)/scripts/safe-links.ts"`, as it already imports `tg-cli.ts` and `session-footer.ts`.
 
@@ -51,6 +52,19 @@ The SSoT for every agent-sent iMessage (owner, 2026-12-13: "an idiomatic and har
 - **Guard.** itp-hooks' [imessage-raw-send-guard](../itp-hooks/docs/imessage-raw-send-guard.md) denies `imsg send` and its siblings, `imessage-reply` without `--dry-run`, `osascript` telling Messages to send, messaging shortcuts and inline code doing the same; reading passes.
 - **Interface.** `bun scripts/imsg-say.ts spec` prints every command, flag, environment variable and exit code as JSON. Tests: `imsg-say.test.ts` (fake `imsg`/`imessage-reply` and a fixture chat.db; nothing is sent), `imsg-footer.test.ts`.
 
+## Lark (lark-say)
+
+The SSoT for every agent-sent Lark (Larksuite IM) message posted as the owner (2026-12-13), built on the iMessage pattern above: one sender, `scripts/lark-say.ts`; the same footer module; one local ledger; one guard. Procedure: [lark-send](./skills/lark-send/SKILL.md).
+
+- **Transport.** The official `lark-cli`, signed in as the owner: `im +messages-send --as user (--chat-id oc_… | --user-id ou_…)` and `im +messages-reply --as user --message-id om_… [--reply-in-thread]`, always `--msg-type post --content -` (the content on stdin, never argv) and `--idempotency-key lk-<ref>-<16 hex>` (Lark delivers at most one message per key per hour; the random part keeps two machines with their own ledgers apart). Not the Lark MCP server. `lark-cli` can exit 0 on an API error, so the sender reads its JSON envelope (`ok`, `data`, `error`), never its exit code alone.
+- **Footer.** The last paragraph of a rich-text (post) message, ONE text element styled `["italic"]`: `via Claude Code · cc:<8 hex> · lk:<6 hex>`, or `via <bot name> · bot:<8 hex> · cc:<8 hex> · lk:<6 hex>` for an Orca bot. It is Telegram's line with `· lk:<ref>` where Telegram has `· #<id>`: `footerLine(bot, "plain", { kind: "lark", ref })`. The body goes before it as one `md` element (Lark markdown), or with `--plain` as one literal text element per line. The footer is never markdown, so a bot name with `_` or `*` cannot break it. A bot session missing its name, id or session id is refused, and `--no-footer` is refused for everyone (lark-say has no unfootered mode). The body may carry no footer of any form, no hand-typed bot line and no `im:` or `lk:` reference (`larkBodyProblem`). All refusals exit 2 with nothing sent.
+- **The `lk:` reference.** Lark's edit API refuses a user token (lark-cli 1.0.101's own help for `im +messages-edit`: "bot only (the edit API does not accept user tokens)"), so the om_ id cannot be appended after the send as Telegram's is. lark-say mints the reference BEFORE the send: 6 lowercase hex from the CSPRNG, unique against every ref in the ledger.
+- **Confirm.** `lark-cli api GET /open-apis/im/v1/messages/<om_id> --as user` (not `+messages-mget` or `+chat-messages-list`: they need a scope the app lacks). The read-back must show the same om_id, not deleted, in the target chat (for a chat send), its stored text ending with this footer, and for a reply `parent_id` (or `root_id`) set to the target and, with `--reply-in-thread`, a `thread_id`. Whether the footer element reads back italic is recorded (`footer_italic`) and noted, not required. Exit codes are imsg-say's: `0` confirmed (or `already_sent`), `1` Lark rejected the request (an API error: nothing sent), `2` refused before sending, `3` sent or possibly sent but unconfirmed, `4` confirmed but the ledger's final line could not be written (the JSON output still has the om_ id).
+- **Crash safety.** An intent line (outcome `pending`) goes into the ledger before lark-cli runs. Lark gives a user no way to find a message by its text without a chat-history scope, so a stopped attempt is settled as `interrupted` by the next run or `ledger reconcile`, and the same text to the same target (or `--retry-ref lk:<ref>`) is refused until `--resend-after-check`. A resend within 55 minutes of the stopped attempt reuses its ref and idempotency key, so if the first did go out Lark delivers no second copy. A send that finished normally is never a retry. One send at a time per user (`~/.local/state/lark-say/send.lock`, `LARK_SAY_LOCK`); `--timeout-s` (default 100, 15 to 900) bounds the run.
+- **Ledger.** `${XDG_DATA_HOME:-~/.local/share}/lark-say/sent.jsonl` (`--ledger` or `LARK_SAY_LEDGER`), local only, append-only, mode 600. Fields: BC time with offset, ref, mode, target, `message_id` and `chat_id` once known, bot, Claude Code session, Orca item and label, the request (argv, format, thread flag, idempotency key, SHA-256 and length of the body and of the post content, NEVER the text) and the result (exit, outcome, reason, msg_type, `footer_italic`, parent/root/thread ids, lark-cli's error with every stretch shared with the text replaced by `[text]`). Schema: `scripts/lark-ledger.schema.json`. `ledger show [--since|--ref|--json|--all]`, `ledger path`, `ledger reconcile`.
+- **Guard.** itp-hooks' [lark-raw-send-guard](../itp-hooks/docs/lark-raw-send-guard.md) denies `lark-cli im +messages-send|+messages-reply` and `api POST …/im/v1/messages` as the user (or with no `--as`), and the owner's local `lark-send.mjs` / `lark-msg.mjs send|reply|quote|thread` / `mcp-call.mjs call im.v1.message.create|reply`; `--as bot`, `--dry-run` and reads pass.
+- **Interface.** `bun scripts/lark-say.ts spec` prints every command, flag, environment variable, exit code and the exact lark-cli calls as JSON. Tests: `lark-say.test.ts` (a fake `lark-cli` that stores and reads back; nothing is sent), `lark-footer.test.ts`.
+
 ## Skills by area
 
 ### Messaging
@@ -62,6 +76,7 @@ The SSoT for every agent-sent iMessage (owner, 2026-12-13: "an idiomatic and har
 | [forward-message](./skills/forward-message/SKILL.md) | Forward messages between chats          |
 | [pin-message](./skills/pin-message/SKILL.md)         | Pin/unpin messages                      |
 | [imessage-send](./skills/imessage-send/SKILL.md)     | iMessage/SMS through imsg-say           |
+| [lark-send](./skills/lark-send/SKILL.md)             | Lark messages as the owner via lark-say |
 | [delete-messages](./skills/delete-messages/SKILL.md) | Delete messages                         |
 | [mark-read](./skills/mark-read/SKILL.md)             | Mark chats as read                      |
 
