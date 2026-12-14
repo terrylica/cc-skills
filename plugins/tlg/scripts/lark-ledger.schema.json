@@ -1,0 +1,101 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:cc-skills:tlg:lark-ledger:1",
+  "title": "lark-say ledger line, schema 1",
+  "description": "One line of the lark-say request ledger (JSONL, append-only): an intent line (outcome pending) before each send and a result line after it, sharing the ref; one line for a refusal. It records who asked, what was asked (flags, the SHA-256 and length of the body and of the post content, NEVER the text) and what the read-back shows afterwards.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "at", "ref", "mode", "target", "message_id", "chat_id", "bot", "cc_session", "context", "request", "result", "tools"],
+  "properties": {
+    "schema": { "const": 1 },
+    "at": {
+      "description": "When the line was written, ISO 8601 in BC time with its offset (America/Vancouver, PCT = UTC-7).",
+      "type": "string",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d{3})?[+-]\\d{2}:\\d{2}$"
+    },
+    "ref": {
+      "description": "The lk: reference minted before sending and printed at the end of the footer; null when the attempt was refused before one was minted.",
+      "type": ["string", "null"],
+      "pattern": "^lk:[0-9a-f]{6}$"
+    },
+    "mode": { "enum": ["send", "reply"] },
+    "target": {
+      "description": "Where the message goes: a chat (oc_), a person by open_id (ou_), or the message a reply answers (om_).",
+      "anyOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "id"],
+          "properties": { "kind": { "enum": ["chat_id", "user_id", "message_id"] }, "id": { "type": "string", "minLength": 1 } }
+        }
+      ]
+    },
+    "message_id": { "description": "Lark's id of the sent message (om_…), once lark-cli reported it.", "type": ["string", "null"] },
+    "chat_id": { "description": "The chat (oc_…) the message went to, from the target, lark-cli or the read-back.", "type": ["string", "null"] },
+    "bot": {
+      "anyOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["name", "id"],
+          "properties": { "name": { "type": "string", "minLength": 1 }, "id": { "type": "string", "minLength": 1 } }
+        }
+      ]
+    },
+    "cc_session": { "type": ["string", "null"] },
+    "context": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["item", "label", "orca_session"],
+      "properties": {
+        "item": { "description": "The Orca chat or work item the message belongs to (--item).", "type": ["string", "null"] },
+        "label": { "description": "A free label for the request (--context).", "type": ["string", "null"] },
+        "orca_session": { "description": "ORCA_AGENT_SESSION_ID of the sending session, when set.", "type": ["string", "null"] }
+      }
+    },
+    "request": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["argv", "format", "reply_in_thread", "idempotency_key", "dry_run", "body_sha256", "body_length", "content_sha256", "content_length"],
+      "properties": {
+        "argv": { "description": "The sender's own arguments (flags and file paths; the text is never on the command line).", "type": "array", "items": { "type": "string" } },
+        "format": { "description": "How the body was sent: an md element (markdown) or literal text elements (plain).", "enum": ["markdown", "plain"] },
+        "reply_in_thread": { "type": "boolean" },
+        "idempotency_key": { "description": "lk-<ref>-<16 hex>, passed as --idempotency-key; Lark delivers at most one message per key per hour.", "type": ["string", "null"], "pattern": "^lk-[0-9a-f]{6}-[0-9a-f]{16}$" },
+        "dry_run": { "type": "boolean" },
+        "body_sha256": { "type": ["string", "null"], "pattern": "^[0-9a-f]{64}$" },
+        "body_length": { "type": ["integer", "null"], "minimum": 0 },
+        "content_sha256": { "description": "SHA-256 of the post content JSON given to lark-cli (body and footer).", "type": ["string", "null"], "pattern": "^[0-9a-f]{64}$" },
+        "content_length": { "description": "Its length in UTF-8 bytes.", "type": ["integer", "null"], "minimum": 0 }
+      }
+    },
+    "result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["exit", "outcome", "reason", "message_id", "chat_id", "msg_type", "footer_italic", "parent_id", "root_id", "thread_id", "tool_exit", "tool_error"],
+      "properties": {
+        "exit": { "enum": [0, 1, 2, 3, 4, null] },
+        "outcome": { "enum": ["pending", "sent_confirmed", "already_sent", "send_failed", "refused", "sent_unconfirmed", "interrupted", "dry_run"] },
+        "reason": { "type": ["string", "null"] },
+        "message_id": { "type": ["string", "null"] },
+        "chat_id": { "type": ["string", "null"] },
+        "msg_type": { "description": "msg_type as read back (post).", "type": ["string", "null"] },
+        "footer_italic": { "description": "Whether the read-back shows the footer element styled italic.", "type": ["boolean", "null"] },
+        "parent_id": { "type": ["string", "null"] },
+        "root_id": { "type": ["string", "null"] },
+        "thread_id": { "type": ["string", "null"] },
+        "tool_exit": { "type": ["integer", "null"] },
+        "tool_error": { "description": "lark-cli's error type, code and message and its stderr, with every stretch of 8+ characters shared with the text replaced by [text], at most 300 characters (enforced by the sender).", "type": ["string", "null"] },
+        "settled_by": { "description": "sender: the run that made the attempt; reconcile: a later run that settled an attempt whose sender stopped.", "enum": ["sender", "reconcile"] }
+      }
+    },
+    "tools": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["lark-say", "lark-cli"],
+      "properties": { "lark-say": { "type": "string" }, "lark-cli": { "type": ["string", "null"] } }
+    }
+  }
+}

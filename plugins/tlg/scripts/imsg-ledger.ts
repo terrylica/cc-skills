@@ -10,6 +10,9 @@
 // Also here: minting the `im:` reference (6 hex from a CSPRNG, unique against every ref already in the ledger), BC time
 // with its offset, the one-send-at-a-time lock (machine-wide: Messages is), and the conversion of the first ledger's
 // lines (2026-12-13, kept by an earlier sender) into this format.
+//
+// lark-ledger.ts (the Lark sender's ledger) reuses the channel-free helpers: isoWithOffset, sha256Hex, mintRef, appendLine,
+// takeLock, latestByRef and pendingAttempts.
 
 import { createHash, getRandomValues } from "node:crypto";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -169,7 +172,7 @@ export function mintRef(used: ReadonlySet<string>, random: (n: number) => Uint8A
 }
 
 /** Append one line (the directory is created mode 700, the file kept mode 600). */
-export function appendLine(path: string, line: LedgerLine): void {
+export function appendLine(path: string, line: LedgerLine | object): void {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   appendFileSync(path, `${JSON.stringify(line)}\n`, { mode: 0o600 });
   chmodSync(path, 0o600);
@@ -243,7 +246,7 @@ export async function takeLock(dir: string, waitMs: number, sleep = (ms: number)
 // ── Crash safety: intent lines ─────────────────────────────────────────────────────────────────────────────────────
 
 /** The newest line per ref, in ledger order (refused lines, which have no ref, are kept as they are). */
-export function latestByRef(lines: readonly LedgerLine[]): LedgerLine[] {
+export function latestByRef<T extends { readonly ref: string | null }>(lines: readonly T[]): T[] {
   const last = new Map<string, number>();
   lines.forEach((l, i) => {
     if (l.ref) last.set(l.ref, i);
@@ -252,7 +255,7 @@ export function latestByRef(lines: readonly LedgerLine[]): LedgerLine[] {
 }
 
 /** Attempts whose newest line is still the intent line: their sender stopped between the intent and the result. */
-export function pendingAttempts(lines: readonly LedgerLine[]): LedgerLine[] {
+export function pendingAttempts<T extends { readonly ref: string | null; readonly result: { readonly outcome: string } }>(lines: readonly T[]): T[] {
   return latestByRef(lines).filter((l) => l.result.outcome === "pending");
 }
 

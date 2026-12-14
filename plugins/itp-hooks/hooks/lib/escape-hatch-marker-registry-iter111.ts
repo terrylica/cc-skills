@@ -388,6 +388,16 @@ export const MARKETPLACE_WIDE_ESCAPE_HATCH_PRODUCER_MARKER_CANONICAL_REGISTRY: R
         "Suppress the iMessage raw-send guard (pretooluse-imessage-raw-send-guard.ts), which DENIES a Bash command that sends an iMessage or SMS around tlg's imsg-say: `imsg send` and its other outgoing subcommands (edit, react, tapback, typing, unsend included), `imessage-reply` without --dry-run, `osascript` telling Messages to send, `shortcuts run` of a messaging shortcut, or interpreter code running one of those, also behind uv run, npx, find -exec, eval, a pipe into a shell, $(which imsg) or an alias. Every agent-sent iMessage carries the provenance footer with its im: reference, a ledger line and a chat.db confirmation, and only imsg-say does all three (owner, 2026-12-13). Write `# IMSG-RAW-SEND-OK: <reason of 10+ characters>` anywhere in the command; the use and the reason are logged. Prefer `bun \"$(cc-plugin-root tlg)/scripts/imsg-say.ts\" send|reply ...`.",
     },
     {
+      markerNameTokenIncludingSuffix: "LARK-RAW-SEND-OK",
+      consumerHookSourceFileRelativePath:
+        "plugins/itp-hooks/hooks/pretooluse-lark-raw-send-guard.ts",
+      caseSensitivityModeDeclaredAtConsumerCallSite: "CASE_SENSITIVE",
+      windowSemanticsModeDeclaredAtConsumerCallSite: "FILE_WIDE",
+      minimumReasonCharacterCountRequiredAfterColonOrZeroForOptional: 10,
+      humanReadableEscapeHatchDescriptionForOperatorDocumentation:
+        "Suppress the Lark raw-send guard (pretooluse-lark-raw-send-guard.ts), which DENIES a Bash command that posts a Lark message as the owner around tlg's lark-say: `lark-cli im +messages-send` or `+messages-reply` as the user or with no --as, `lark-cli api POST /open-apis/im/v1/messages...` the same way, the owner's local lark-send.mjs, lark-msg.mjs send|reply|quote|thread and mcp-call.mjs call im.v1.message.create|reply, or interpreter code running one of those, also behind runners, a pipe into a shell, $(which lark-cli) or an alias. Every agent-sent Lark message posted as the owner carries the italic provenance footer with its lk: reference, a ledger line and a read-back confirmation, and only lark-say does all three (owner, 2026-12-13). `--as bot` and `--dry-run` pass without it. Write `# LARK-RAW-SEND-OK: <reason of 10+ characters>` anywhere in the command; the use and the reason are logged. Prefer `bun \"$(cc-plugin-root tlg)/scripts/lark-say.ts\" send|reply ...`.",
+    },
+    {
       markerNameTokenIncludingSuffix: "LONG-JOB-OK",
       consumerHookSourceFileRelativePath:
         "plugins/itp-hooks/hooks/pretooluse-long-job-pueue-guard.ts",
