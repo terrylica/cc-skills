@@ -1,3 +1,28 @@
+# [35.11.0](https://github.com/terrylica/cc-skills/compare/v35.10.1...v35.11.0) (2026-12-14)
+
+
+### Features
+
+* **tlg:** imsg-say sends files and posts to group chats ([#65](https://github.com/terrylica/cc-skills/issues/65)) ([874a3be](https://github.com/terrylica/cc-skills/commit/874a3be35392d3558c3ac9d66da029be6b47516b)), closes [#64](https://github.com/terrylica/cc-skills/issues/64)
+
+Since 35.10.0 imsg-say is the only allowed sender for agent-sent iMessages, and the itp-hooks guard denies raw `imsg send`. But imsg-say could only send one-to-one text, so an agent on a guarded machine had no way to send a photo or a PDF, or to post in a group chat. imsg-say 1.3.0 takes over both capabilities, with the same footer, ledger and chat.db confirmation as a text message, so nothing an agent did with `imsg send` needs it any more (owner, 2026-12-14: "migrate features capability from imsg send to imsg-say and retire and prune imsg send globally"). The design follows imsg 0.22.0's own source: it accepts one --file per call and sends the text and then the file as two separate Messages sends, so chat.db gets a text row and then an attachment row with no caption. The footer and its im: reference therefore ride on the text row (a file sent alone gets a text part that is the footer line only), and the attachment row is confirmed separately. Nothing was sent to anyone while building this: the tests use a fake imsg and a fixture chat.db, and the live check on this Mac used --dry-run.
+
+Added:
+- `imsg-say send --file <path>`, once per send, with or without --text-file. A second --file is refused (imsg would silently keep only the last), as is a missing, unreadable, empty or directory path (exit 2, nothing sent). The path is resolved with realpath(3) (symlinks, then ..), copied into a private snapshot that is hashed and handed to imsg, and removed afterwards, so the file sent is exactly the one the ledger describes.
+- Confirmation of the attachment row: outgoing, in the text row's own chat (by chat ROWID), inserted after the text row and within 60 s of it, attachment.transfer_name equal to the file's name, marked sent with no error. Two such rows are ambiguous, never guessed. Anything short of exactly one good row is exit 3 (the text went out), so the same request is refused as a retry until --resend-after-check.
+- `imsg-say send --chat-guid | --chat-id | --chat-identifier` instead of --to (exactly one target). The chat is resolved in chat.db before the send (an unknown chat, or a chat identifier naming two chats, is refused), imsg gets the resolved GUID, rows are confirmed in that chat, and the ledger records it under `chat`. --service goes with --to only. `reply` stays one-to-one and text-only, because imessage-reply takes a one-to-one handle.
+- Ledger (schema 1, new fields optional so older lines stay valid): `chat`, `request.files` (name, size, SHA-256, never the content), `result.attachments` (the attachment row per file, with a candidates count). The ledger argv keeps a --file value as its file name only. Retry matching includes the files and the chat. Reconcile settles a stopped file send only when its attachment row is there too, and never credits one row to two attempts.
+- `ledger show` lists the chat and the files; `spec` lists the new flags and says what each exit code means for a file send.
+
+Changed:
+- imsg-say.ts is split: imsg-confirm.ts holds the chat.db confirmation and reconcile (re-exported from imsg-say.ts), imsg-attach.ts the file checks and attachment matching. The tests share imsg-say.fixture.ts; the 1.3.0 cases are in imsg-say-files.test.ts (24 new tests: text plus file, file alone, a group by each of the three flags, a file to a group, missing, unreadable, empty and directory paths, an unknown or ambiguous chat, a missing, unsent, failed and duplicated attachment row, an attachment in a sibling chat, a symlinked path with .., reconcile of a stopped file send, and no file content in the ledger).
+- classify checks that a row is this message (outgoing, its footer, its chat) before reading its error, so a row imsg reported for some other message can no longer turn a possible send into "failed".
+- The guard's deny message and its spoke name the new flags, with a table of each raw command and the imsg-say flag that replaces it; the tlg:imessage-send skill and the tlg CLAUDE.md describe files and group chats.
+
+Reviewed by OpenAI Codex (read-only, two passes). Its findings were fixed: attachment attribution (chat anchoring, ROWID order, time window, exact name, ambiguity), a file hashed differently from the file sent, an attachment lookup error that could end in exit 0, a partial send reported as exit 1 that let a retry resend the text, paths kept in the ledger argv, a deadline check that was too strict for short --timeout-s, and snapshot cleanup. One limit remains and is documented: imsg reports no identifier for the attachment row, so a single file of the same name sent into the same chat from another device within 60 s, while this send's own attachment never appears, would be credited to this send.
+
+* **tlg:** lark-say sender for Lark, request ledger and raw-send guard ([#63](https://github.com/terrylica/cc-skills/issues/63)) ([40f1a79](https://github.com/terrylica/cc-skills/commit/40f1a79a99e945195fb4e62b4195c3da66ad6694)), closes [#id](https://github.com/terrylica/cc-skills/issues/id)
+
 ## [35.10.1](https://github.com/terrylica/cc-skills/compare/v35.10.0...v35.10.1) (2026-12-14)
 
 
