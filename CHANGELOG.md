@@ -1,3 +1,17 @@
+## [35.10.1](https://github.com/terrylica/cc-skills/compare/v35.10.0...v35.10.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* **release:** verify counts stale command copies without dying on none ([#62](https://github.com/terrylica/cc-skills/issues/62)) ([e263774](https://github.com/terrylica/cc-skills/commit/e263774707217fc946c8d6799fd4207e1aaacbbc))
+
+The v35.10.0 release stopped in Phase 4 after its tag and GitHub release were already published. tasks/release/verify counted stale skill copies in ~/.claude/commands/ with `grep -l … | wc -l` inside a command substitution under `set -euo pipefail`. grep exits 1 when nothing matches, which is the normal state since cleanup-copied-commands.sh removed the copies, so pipefail failed the assignment and set -e ended the phase with no message. The count now lives in a small function that treats "no match" as 0 and only a real grep error as a failure.
+
+- tasks/lib/stale-command-copies.sh: count_stale_command_copies DIR prints 0 for a missing directory, no .md files or no marker, the number of marked files otherwise, and returns non-zero only when grep fails with status 2 (an unreadable file); the caller's nullglob setting is restored.
+- tasks/release/verify sources it; a read error now prints a warning instead of ending the phase.
+- tasks/tests/test-release-verify-stale-command-copies.sh (picked up by repo:test-hooks) runs under set -euo pipefail: a witness that the old line exits non-zero on no match, none found (0), some found (2 of 3), a marker inside a line (0), no .md files, a missing directory, nullglob left off, an unreadable file (status 2), and that verify calls the function.
+- Reproduced on this Mac against the live v35.10.0 install: the old verify exits 1 at that check; the new one prints "Release v35.10.0 verified" and exits 0.
+
 # [35.10.0](https://github.com/terrylica/cc-skills/compare/v35.9.0...v35.10.0) (2026-12-13)
 
 
