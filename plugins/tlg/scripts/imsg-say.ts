@@ -2,7 +2,8 @@
 // imsg-say — the one sender for every agent-sent iMessage (owner, 2026-12-13): the provenance footer, a request ledger,
 // and a chat.db read-back, around `imsg send` (a plain message) and `imessage-reply` (a native threaded reply, SIP on).
 //
-//   imsg-say send  --to <E.164|email> --text-file <f|-> [--service imessage|sms|auto] [--item <ref>] [--context <label>]
+//   imsg-say send  (--to <E.164|email> | --chat-guid <guid> | --chat-id <rowid> | --chat-identifier <id>)
+//                  [--text-file <f|->] [--file <path>] [--service imessage|sms|auto] [--item <ref>] [--context <label>]
 //   imsg-say reply (--to-guid <guid> | --to-rowid <n>) --text-file <f|-> [--to <handle>] [--item ...] [--context ...]
 //   imsg-say ledger show [--ref im:xxxxxx] [--since 24h|ISO] [--limit N] [--json]
 //   imsg-say ledger path | ledger migrate --from <old.jsonl> [--dry-run]
@@ -13,6 +14,18 @@
 //   an Orca bot         via <bot name> · bot:<8 hex> · cc:<8 hex> · im:<6 hex>
 // `im:<ref>` is minted here BEFORE the send (6 hex, CSPRNG, unique in the ledger): iMessage has no message ID before the
 // send and, with SIP on, no edit after it, so the ref is what ties the bubble to its ledger line, ROWID and GUID.
+//
+// Attachments (1.3.0): `--file <path>` sends one file, with or without --text-file. imsg 0.22.0 takes one --file per send
+// (its parser keeps the last value) and sends the text and then the file as two separate Messages sends, so chat.db gets
+// two rows: the text row and, after it, an attachment row whose text is empty. An attachment carries no caption, so the
+// footer (and its im: ref) always goes on the text part; a file sent alone gets a text part that is the footer line only.
+// Both rows are confirmed: the text row as before, and exactly one attachment row after it in its chat (imsg-attach.ts
+// says how it is attributed) marked sent with no error; anything less is a partial send, exit 3. The file sent is a
+// private snapshot of the resolved path, hashed as sent. The ledger records each file's name, size and SHA-256.
+//
+// Chat targets (1.3.0): `--chat-guid | --chat-id | --chat-identifier` instead of --to, for a group chat (or any chat by
+// its chat.db identity). The chat is resolved in chat.db before the send (refused if unknown or ambiguous), the send goes
+// to its GUID, the rows are confirmed in that chat by ROWID, and the ledger records it under `chat`.
 //
 // Exit codes: 0 sent and confirmed in chat.db (or already sent: see below) · 1 the send failed · 2 refused before sending
 // (nothing sent) · 3 sent (or possibly sent) but not confirmed · 4 sent and confirmed, but the ledger's final line could
@@ -26,15 +39,19 @@
 // caller so; the same text again is a new message and is sent. Worst case runtime is --timeout-s (default
 // 100 s, under Claude Code's 120 s Bash default): a caller that sets a longer --timeout-s sets its Bash timeout above it.
 
-import { accessSync, constants, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { accessSync, constants, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { ChatDb, DEFAULT_CHAT_DB, appleNs, type MessageRow } from "./imsg-chatdb.ts";
+import { argvForLedger, attachmentResult, checkFile, classifyFiles, type Verdict } from "./imsg-attach.ts";
+import { ChatDb, type ChatInfo, DEFAULT_CHAT_DB, appleNs, type MessageRow, type Where } from "./imsg-chatdb.ts";
+import { classify, reconcile, waitForAttachments, waitForRow } from "./imsg-confirm.ts";
 import {
+  type AttachmentResult,
   appendLine,
+  type FileRef,
   channelOf,
-  type ExitCode,
+  filesKey,
   fromLegacy,
   isoWithOffset,
   latestByRef,
@@ -44,7 +61,6 @@ import {
   ledgerPath,
   lockPath,
   mintRef,
-  type Outcome,
   pendingAttempts,
   pendingResult,
   priorAttempt,
@@ -57,7 +73,7 @@ import {
 } from "./imsg-ledger.ts";
 import { type BotIdentity, FooterError, footerLine, imessageBodyProblem, resolveBot } from "./session-footer.ts";
 
-export const VERSION = "1.2.0";
+export const VERSION = "1.3.0";
 
 /** `ledger reconcile`'s exit when the ledger cannot be written (a send's own path refuses with 2 instead). */
 export const LEDGER_UNWRITABLE = 5;
@@ -96,19 +112,29 @@ export const SPEC = {
   version: VERSION,
   description: "The one sender for agent-sent iMessages: footer with an im: ref minted before the send, request ledger, chat.db confirmation.",
   exit_codes: {
-    "0": "sent and confirmed in chat.db (outgoing row marked sent, text ends with the footer; for reply, thread_originator_guid set), or already_sent: this request retries an attempt that went out (named by --retry-ref, or a stopped run's attempt with the same handle, body and reply target, settled from chat.db)",
+    "0": "sent and confirmed in chat.db (outgoing row marked sent, text ends with the footer; with --file, exactly one outgoing attachment row of that name right after it in the same chat, marked sent, no error; for reply, thread_originator_guid set), or already_sent: this request retries an attempt that went out (named by --retry-ref, or a stopped run's attempt with the same handle, body and reply target, settled from chat.db)",
     "1": "the send failed (the tool failed and chat.db holds no such message, or the row carries an error)",
-    "2": "refused before sending: nothing was sent (bad flags, a footer or im: ref in the body, an incomplete bot identity, a missing tool, a busy lock, an unwritable ledger, a retry of an interrupted or unconfirmed attempt)",
-    "3": "sent or possibly sent, but not confirmed in chat.db; never retry blindly, look for the ref first",
+    "2": "refused before sending: nothing was sent (bad flags, a footer or im: ref in the body, a missing, unreadable, empty or directory --file, an unknown or ambiguous chat target, an incomplete bot identity, a missing tool, a busy lock, an unwritable ledger, a retry of an interrupted or unconfirmed attempt)",
+    "3": "sent or possibly sent, but not confirmed in chat.db (with --file also: the text went out but the attachment row is missing, unsent, failed or ambiguous); never retry blindly, look for the ref first",
     "4": "sent and confirmed, but the ledger's final line could not be written; `imsg-say ledger reconcile` records it from chat.db",
   },
   commands: {
     send: {
-      usage: "imsg-say send --to <E.164|email> --text-file <f|-> [--service imessage|sms|auto]",
-      wraps: "imsg send --json",
+      usage:
+        "imsg-say send (--to <E.164|email> | --chat-guid <guid> | --chat-id <rowid> | --chat-identifier <id>) [--text-file <f|->] [--file <path>] [--service imessage|sms|auto]",
+      wraps: "imsg send --json (--to=… | --chat-guid=…) --text=<body + footer> [--file=…]",
+      target: "exactly one of --to, --chat-guid, --chat-id, --chat-identifier",
+      content: "--text-file, --file, or both; a file sent alone gets a text part that is the footer line only",
       flags: {
-        to: { type: "string", required: true, help: "the recipient: an E.164 number or an email address (no contact names)" },
-        service: { type: "string", enum: ["imessage", "sms", "auto"], help: "default auto: iMessage first, imsg's narrow SMS fallback" },
+        to: { type: "string", help: "the recipient: an E.164 number or an email address (no contact names); or use a chat target" },
+        "chat-guid": { type: "string", help: "a chat by chat.db chat.guid (a group chat, say: any;+;chat…); resolved in chat.db before sending" },
+        "chat-id": { type: "string", help: "a chat by chat.db chat.ROWID; resolved in chat.db before sending" },
+        "chat-identifier": { type: "string", help: "a chat by chat.db chat.chat_identifier (chat… for a group); refused when it names more than one chat" },
+        file: {
+          type: "string",
+          help: "one attachment (a photo, a PDF); with or without --text-file. Once per send: imsg 0.22.0 sends one file per call. Refused before sending when missing, unreadable, empty or a directory",
+        },
+        service: { type: "string", enum: ["imessage", "sms", "auto"], help: "--to only; default auto: iMessage first, imsg's narrow SMS fallback (none for a file)" },
         ...MESSAGE_FLAGS,
         ...COMMON_FLAGS,
       },
@@ -215,69 +241,9 @@ export function redact(s: string, text: string): string | null {
   return out ? out.slice(0, 300) : null;
 }
 
-export interface Verdict {
-  exit: ExitCode;
-  outcome: Outcome;
-  reason: string | null;
-}
-
-/** Same chat identifier: case-insensitive, and E.164 vs email kept apart. */
-export function sameHandle(a: string | null, b: string | null): boolean {
-  return a !== null && b !== null && a.toLowerCase() === b.toLowerCase();
-}
-
-/** What one attempt came to, from the tool's exit and what chat.db shows. Never "sent" without the row. */
-export function classify(i: {
-  mode: "send" | "reply";
-  handle: string;
-  toolExit: number | null;
-  disposition: string | null;
-  row: MessageRow | null;
-  footer: string;
-  target: MessageRow | null;
-  waitedS: number;
-}): Verdict {
-  const { row } = i;
-  if (row) {
-    if (!row.isFromMe) return { exit: 3, outcome: "sent_unconfirmed", reason: `chat.db row ${row.rowid} is not an outgoing message` };
-    if (row.error !== 0) return { exit: 1, outcome: "send_failed", reason: `chat.db row ${row.rowid} carries error ${row.error}` };
-    if (!row.text.trimEnd().endsWith(i.footer)) {
-      return { exit: 3, outcome: "sent_unconfirmed", reason: `chat.db row ${row.rowid} does not end with this message's footer` };
-    }
-    if (!sameHandle(row.chatIdentifier, i.handle)) {
-      return { exit: 3, outcome: "sent_unconfirmed", reason: `chat.db row ${row.rowid} is in chat ${row.chatIdentifier}, not ${i.handle}` };
-    }
-    if (!row.isSent) return { exit: 3, outcome: "sent_unconfirmed", reason: `chat.db row ${row.rowid} is not marked sent (is_sent=0) within ${i.waitedS} s` };
-    if (i.mode === "reply") {
-      if (!row.threadOriginatorGuid) {
-        return { exit: 3, outcome: "sent_unconfirmed", reason: `sent as row ${row.rowid}, but not threaded (no thread_originator_guid)` };
-      }
-      const ok = [i.target?.guid, i.target?.threadOriginatorGuid].filter(Boolean);
-      if (ok.length && !ok.includes(row.threadOriginatorGuid)) {
-        return { exit: 3, outcome: "sent_unconfirmed", reason: `sent as row ${row.rowid}, threaded under ${row.threadOriginatorGuid}, not the target` };
-      }
-    }
-    const note = i.toolExit === 0 ? null : `the tool exited ${i.toolExit === null ? "by a signal" : i.toolExit}, but chat.db holds the message with its footer`;
-    return { exit: 0, outcome: "sent_confirmed", reason: note };
-  }
-  if (i.toolExit === 0) {
-    return { exit: 3, outcome: "sent_unconfirmed", reason: `the tool reported a send, but chat.db shows no outgoing message with this footer within ${i.waitedS} s` };
-  }
-  if (i.toolExit === null) return { exit: 3, outcome: "sent_unconfirmed", reason: "the tool was stopped before it answered; the outcome is uncertain" };
-  if (i.disposition === "may_have_completed" || i.disposition === "still_in_flight") {
-    return { exit: 3, outcome: "sent_unconfirmed", reason: `imsg reported ${i.disposition}; do not retry before checking chat.db` };
-  }
-  if (i.mode === "reply" && i.toolExit === 3) return { exit: 3, outcome: "sent_unconfirmed", reason: "imessage-reply pressed send but could not confirm it" };
-  return { exit: 1, outcome: "send_failed", reason: `the tool exited ${i.toolExit} and chat.db shows no such message` };
-}
-
-/** Pick the sent row among what chat.db shows: the reported GUID's row if it IS this message, else the row carrying the footer. */
-export function pickRow(byGuid: MessageRow | null, candidates: readonly MessageRow[], handle: string, footer: string): MessageRow | null {
-  const ours = (r: MessageRow | null): r is MessageRow =>
-    r !== null && r.isFromMe && sameHandle(r.chatIdentifier, handle) && r.text.trimEnd().endsWith(footer);
-  if (ours(byGuid)) return byGuid;
-  return candidates.find(ours) ?? byGuid;
-}
+export type { Verdict };
+// The confirmation's pure parts live in imsg-confirm.ts; re-exported for the tests and older importers.
+export { classify, inChat, pickRow, reconcile, sameHandle } from "./imsg-confirm.ts";
 
 /** `90m`, `24h`, `7d` or an ISO time → epoch ms. */
 export function parseSince(s: string, now = Date.now()): number {
@@ -374,117 +340,6 @@ export function lastJson(out: string): Record<string, unknown> | null {
   return null;
 }
 
-/**
- * The sent row (see pickRow), polled until it is marked sent or carries an error, or `waitMs` runs out; then up to
- * `deliveredMs` more for the delivery receipt (recorded, not required). Returns the last row seen, which may be unsent.
- */
-async function waitForRow(
-  db: ChatDb,
-  handle: string,
-  footer: string,
-  guid: string | null,
-  sinceNs: bigint,
-  waitMs: number,
-  deliveredMs: number,
-): Promise<MessageRow | null> {
-  const deadline = Date.now() + waitMs;
-  let row: MessageRow | null = null;
-  while (true) {
-    row = pickRow(guid ? db.byGuid(guid) : null, db.outgoingSince(handle, sinceNs), handle, footer);
-    const settled = row !== null && row.text.trimEnd().endsWith(footer) && (row.isSent || row.error !== 0);
-    if (settled || Date.now() >= deadline) break;
-    await Bun.sleep(400);
-  }
-  if (row === null) return null;
-  const until = Date.now() + deliveredMs;
-  while (row.isSent && !row.isDelivered && row.error === 0 && Date.now() < until) {
-    await Bun.sleep(500);
-    row = db.byGuid(row.guid) ?? row;
-  }
-  return row;
-}
-
-/** The outgoing row whose footer ends with this ref, sent to `handle` at or after `sinceMs`; null when there is none. */
-function rowForRef(db: ChatDb, handle: string, ref: string, sinceMs: number): MessageRow | null {
-  const tail = ` · ${ref}`;
-  return db.outgoingSince(handle, appleNs(sinceMs)).find((r) => r.text.trimEnd().endsWith(tail)) ?? null;
-}
-
-/**
- * Settle every attempt whose sender stopped after its intent line (call under the lock): look its ref up in chat.db and
- * append what happened, marked `settled_by: reconcile`. Found and marked sent: `sent_confirmed`; found otherwise:
- * `sent_unconfirmed`; not found: `interrupted`. Never throws on a ledger it cannot write: it stops there and returns the
- * error, leaving the rest pending.
- */
-export function reconcile(ledger: string, chatDbPath: string): { settled: LedgerLine[]; error: string | null } {
-  let pending: LedgerLine[];
-  try {
-    pending = pendingAttempts(readLedger(ledger).lines);
-  } catch (e) {
-    return { settled: [], error: `cannot read ${ledger}: ${e instanceof Error ? e.message : e}` };
-  }
-  if (pending.length === 0) return { settled: [], error: null };
-  let db: ChatDb | null = null;
-  try {
-    db = new ChatDb(chatDbPath);
-  } catch {
-    db = null;
-  }
-  const out: LedgerLine[] = [];
-  try {
-    for (const p of pending) {
-      const row = db && p.handle && p.ref ? rowForRef(db, p.handle, p.ref, Date.parse(p.at) - 60_000) : null;
-      const line: LedgerLine = { ...p, at: isoWithOffset(), channel: channelOf(row?.service) };
-      const base = { ...p.result, tool_exit: null, tool_stderr: null, settled_by: "reconcile" as const };
-      if (row && row.isSent && row.error === 0) {
-        line.result = {
-          ...base,
-          exit: 0,
-          outcome: "sent_confirmed",
-          reason: "recovered: the sender stopped after its intent line, and chat.db holds the message with its footer",
-          rowid: row.rowid,
-          guid: row.guid,
-          service: row.service,
-          delivered: row.isDelivered,
-          thread_originator_guid: row.threadOriginatorGuid,
-          error: row.error,
-        };
-      } else if (row) {
-        line.result = {
-          ...base,
-          exit: 3,
-          outcome: "sent_unconfirmed",
-          reason: `recovered: the sender stopped; chat.db row ${row.rowid} carries the ref but is_sent=${row.isSent ? 1 : 0}, error=${row.error}`,
-          rowid: row.rowid,
-          guid: row.guid,
-          service: row.service,
-          delivered: row.isDelivered,
-          thread_originator_guid: row.threadOriginatorGuid,
-          error: row.error,
-        };
-      } else {
-        line.result = {
-          ...base,
-          exit: null,
-          outcome: "interrupted",
-          reason: db
-            ? "the sender stopped after its intent line, and chat.db shows no message with this ref"
-            : "the sender stopped after its intent line; chat.db could not be read to check",
-        };
-      }
-      try {
-        appendLine(ledger, line);
-      } catch (e) {
-        return { settled: out, error: `cannot write ${ledger}: ${e instanceof Error ? e.message : e}` };
-      }
-      out.push(line);
-    }
-  } finally {
-    db?.close();
-  }
-  return { settled: out, error: null };
-}
-
 function seconds(v: unknown, flag: string, dflt: number): number {
   if (v === undefined) return dflt;
   const n = Number(v);
@@ -494,6 +349,11 @@ function seconds(v: unknown, flag: string, dflt: number): number {
 
 const SEND_OPTIONS = {
   to: { type: "string" },
+  "chat-guid": { type: "string" },
+  "chat-id": { type: "string" },
+  "chat-identifier": { type: "string" },
+  // multiple: a second --file must be refused, not silently replace the first (imsg keeps only the last one).
+  file: { type: "string", multiple: true },
   "to-guid": { type: "string" },
   "to-rowid": { type: "string" },
   service: { type: "string" },
@@ -518,8 +378,10 @@ const SEND_OPTIONS = {
 
 export const DEFAULT_TIMEOUT_S = 100;
 const MIN_TIMEOUT_S = 15;
+/** Seconds that must remain when the send is about to start (checked before the intent line). */
+const MIN_SEND_LEFT_S = 10;
 
-async function sendOrReply(mode: "send" | "reply", argv: string[], io: Io): Promise<number> {
+async function sendOrReplyIn(mode: "send" | "reply", argv: string[], io: Io, scratch: string[]): Promise<number> {
   const started = Date.now();
   const { values: v } = parseArgs({ args: argv, strict: true, allowPositionals: false, options: SEND_OPTIONS });
   if (v.help) {
@@ -535,21 +397,39 @@ async function sendOrReply(mode: "send" | "reply", argv: string[], io: Io): Prom
   const lockS = seconds(v["lock-wait-s"], "lock-wait-s", 30);
   const ledger = ledgerPath(v.ledger, io.env);
   const b = bins(v, io.env);
-  if (v["text-file"] === undefined) throw new UsageError("--text-file <file|-> is required (the body; the sender adds the footer)");
+  const filePaths = v.file ?? [];
+  const chatFlags = (["chat-guid", "chat-id", "chat-identifier"] as const).filter((f) => v[f] !== undefined);
   if (mode === "send") {
-    if (v["to-guid"] !== undefined || v["to-rowid"] !== undefined) throw new UsageError("send takes --to; --to-guid and --to-rowid belong to reply");
-    if (v.to === undefined) throw new UsageError("send needs --to <E.164|email>");
+    if (v["to-guid"] !== undefined || v["to-rowid"] !== undefined) throw new UsageError("send takes --to or a chat target; --to-guid and --to-rowid belong to reply");
+    if ((v.to === undefined ? 0 : 1) + chatFlags.length !== 1) {
+      throw new UsageError("send needs exactly one target: --to <E.164|email>, --chat-guid <guid>, --chat-id <rowid> or --chat-identifier <id>");
+    }
+    if (chatFlags.length > 0 && v.service !== undefined) throw new UsageError("--service goes with --to only: a chat target sends on the chat's own service");
+    if (v["text-file"] === undefined && filePaths.length === 0) {
+      throw new UsageError("send needs --text-file <file|-> (the body; the sender adds the footer), --file <path>, or both");
+    }
+    if (filePaths.length > 1) {
+      throw new UsageError("--file once per send: imsg 0.22.0 sends one file per call (a second --file would silently replace the first); send each file on its own");
+    }
   } else {
     if ((v["to-guid"] === undefined) === (v["to-rowid"] === undefined)) throw new UsageError("reply needs exactly one of --to-guid, --to-rowid");
     if (v.service !== undefined) throw new UsageError("reply takes no --service: a threaded reply goes in the target's own chat");
+    if (v["text-file"] === undefined) throw new UsageError("--text-file <file|-> is required (the body; the sender adds the footer)");
+    if (filePaths.length > 0 || chatFlags.length > 0) {
+      throw new UsageError("reply takes no --file or chat target: imessage-reply sends text in one-to-one chats only; use send for a file or a group");
+    }
   }
-  const service = mode === "send" ? (v.service ?? "auto") : null;
+  const chatId = v["chat-id"] === undefined ? null : Number(v["chat-id"]);
+  if (chatId !== null && (!Number.isInteger(chatId) || chatId <= 0)) throw new UsageError(`--chat-id: expected a chat ROWID (a positive integer), not '${v["chat-id"]}'`);
+  const service = mode === "send" && chatFlags.length === 0 ? (v.service ?? "auto") : null;
   if (service !== null && !["imessage", "sms", "auto"].includes(service)) throw new UsageError("--service: imessage, sms or auto");
-  let body: string;
-  try {
-    body = v["text-file"] === "-" ? io.stdin() : readFileSync(v["text-file"], "utf8");
-  } catch (e) {
-    throw new UsageError(`--text-file: cannot read ${v["text-file"]}: ${e instanceof Error ? e.message : e}`);
+  let body = "";
+  if (v["text-file"] !== undefined) {
+    try {
+      body = v["text-file"] === "-" ? io.stdin() : readFileSync(v["text-file"], "utf8");
+    } catch (e) {
+      throw new UsageError(`--text-file: cannot read ${v["text-file"]}: ${e instanceof Error ? e.message : e}`);
+    }
   }
 
   const line: LedgerLine = {
@@ -559,12 +439,13 @@ async function sendOrReply(mode: "send" | "reply", argv: string[], io: Io): Prom
     mode,
     channel: null,
     handle: v.to ?? null,
+    chat: null,
     bot: null,
     cc_session: io.env.CLAUDE_CODE_SESSION_ID?.trim() || null,
     context: { item: v.item ?? null, label: v.context ?? null, orca_session: io.env.ORCA_AGENT_SESSION_ID?.trim() || null },
     in_reply_to: null,
     request: {
-      argv: [...io.argv],
+      argv: argvForLedger(io.argv),
       service: service as LedgerLine["request"]["service"],
       dry_run: dryRun,
       text_sha256: null,
@@ -572,6 +453,7 @@ async function sendOrReply(mode: "send" | "reply", argv: string[], io: Io): Prom
       // The body as sent: trailing whitespace is dropped before the footer, so "Yes" and "Yes\n" are one message.
       body_sha256: sha256Hex(body.replace(/\s+$/, "")),
       body_length: body.replace(/\s+$/, "").length,
+      files: null,
     },
     result: pendingResult(),
     tools: { "imsg-say": VERSION, imsg: null, "imessage-reply": null },
@@ -613,7 +495,9 @@ async function sendOrReply(mode: "send" | "reply", argv: string[], io: Io): Prom
     } else if (exit === 0) {
       const r = line.result;
       const thread = r.thread_originator_guid ? ` threaded under ${r.thread_originator_guid}` : "";
-      human = `sent ${line.ref} → row ${r.rowid} guid ${r.guid} (${r.service}, delivered ${r.delivered})${thread}`;
+      const inChatLabel = line.chat ? ` in ${line.chat.display_name ?? line.chat.identifier}` : "";
+      const atts = (r.attachments ?? []).map((a) => ` + ${a.name} → row ${a.rowid}`).join("");
+      human = `sent ${line.ref}${inChatLabel} → row ${r.rowid} guid ${r.guid} (${r.service}, delivered ${r.delivered})${thread}${atts}`;
     } else {
       human = `imsg-say: ${line.result.outcome} (exit ${exit})${line.ref ? ` ${line.ref}` : ""}: ${line.result.reason}`;
     }
@@ -640,7 +524,31 @@ async function sendOrReply(mode: "send" | "reply", argv: string[], io: Io): Prom
   // Where it goes.
   let target: MessageRow | null = null;
   let handle: string;
-  if (mode === "send") {
+  let chat: ChatInfo | null = null;
+  if (mode === "send" && chatFlags.length > 0) {
+    const flag = chatFlags[0]!;
+    let found: ChatInfo[];
+    try {
+      const db = new ChatDb(b.chatDb);
+      try {
+        found =
+          flag === "chat-id" ? db.chats({ rowid: chatId ?? 0 }) : flag === "chat-guid" ? db.chats({ guid: v["chat-guid"] ?? "" }) : db.chats({ identifier: v["chat-identifier"] ?? "" });
+      } finally {
+        db.close();
+      }
+    } catch (e) {
+      return refuse(`cannot read chat.db (${b.chatDb}) to resolve --${flag}: ${e instanceof Error ? e.message : e}`);
+    }
+    if (found.length === 0) return refuse(`--${flag} '${v[flag]}' names no chat in chat.db`);
+    if (found.length > 1) {
+      return refuse(`--chat-identifier '${v[flag]}' names ${found.length} chats (${found.map((c) => c.guid).join(", ")}); use --chat-guid to pick one`);
+    }
+    chat = found[0]!;
+    if (!chat.guid || !chat.identifier) return refuse(`chat ${chat.rowid} has no GUID or identifier in chat.db`);
+    handle = chat.identifier;
+    line.handle = handle;
+    line.chat = { rowid: chat.rowid, guid: chat.guid, identifier: chat.identifier, style: chat.style, display_name: chat.displayName };
+  } else if (mode === "send") {
     const h = normaliseHandle(v.to ?? "");
     if (!h) return refuse(`--to '${v.to}' is neither an E.164 number (+15555550123) nor an email address`);
     handle = h;
@@ -670,14 +578,27 @@ async function sendOrReply(mode: "send" | "reply", argv: string[], io: Io): Prom
     }
   }
 
-  // What it says: the body may carry no footer of its own.
-  const problem = imessageBodyProblem(body);
+  // What it says: the body may carry no footer of its own. A file sent alone has no body; its text part is the footer.
+  const where: Where = { handle, chatRowid: chat?.rowid ?? null };
+  const fileOnly = filePaths.length > 0 && !body.trim();
+  const problem = fileOnly ? null : imessageBodyProblem(body);
   if (problem) return refuse(problem);
+  // Each file is copied into a private snapshot (mode 700, removed when the run ends) and the copy is hashed and sent,
+  // so the file imsg sends is exactly the one the ledger describes. A dry run hashes the file in place.
+  const files: Array<FileRef & { path: string }> = [];
+  const snapshotDir = filePaths.length > 0 && !dryRun ? mkdtempSync(join(tmpdir(), "imsg-say-file-")) : null;
+  if (snapshotDir) scratch.push(snapshotDir);
+  for (const p of filePaths) {
+    const r = checkFile(p, snapshotDir);
+    if ("problem" in r) return refuse(r.problem);
+    files.push(r.ok);
+  }
+  if (files.length > 0) line.request.files = files.map(({ name, size, sha256 }) => ({ name, size, sha256 }));
 
   const toolBin = mode === "send" ? b.imsg : b.reply;
   const compose = (ref: string) => {
     const footer = footerLine(bot, "plain", { kind: "imessage", ref });
-    const text = `${body.replace(/\s+$/, "")}\n${footer}`;
+    const text = fileOnly ? footer : `${body.replace(/\s+$/, "")}\n${footer}`;
     line.ref = `im:${ref}`;
     line.request.text_sha256 = sha256Hex(text);
     line.request.text_length = text.length;
@@ -699,7 +620,6 @@ async function sendOrReply(mode: "send" | "reply", argv: string[], io: Io): Prom
   const lockWaitMs = Math.max(0, Math.min(lockS * 1000, deadline - Date.now() - 45_000));
   const release = await takeLock(lockPath(io.env), lockWaitMs);
   if (!release) return refuse(`another imsg-say send held the lock for ${Math.round(lockWaitMs / 1000)} s`);
-  let tmpDir: string | null = null;
   try {
     // Attempts whose sender stopped: settle them from chat.db before anything else.
     const rec = reconcile(ledger, b.chatDb);
@@ -708,12 +628,18 @@ async function sendOrReply(mode: "send" | "reply", argv: string[], io: Io): Prom
     }
     if (rec.error) return refuse(`earlier stopped attempts could not be settled (${rec.error}), so this send would leave no record`);
     const lines = readLedger(ledger).lines;
-    const key = { handle, bodySha: line.request.body_sha256 ?? "", replyTo: replyKey(line.in_reply_to) };
+    const key = {
+      handle,
+      bodySha: line.request.body_sha256 ?? "",
+      replyTo: replyKey(line.in_reply_to),
+      files: filesKey(line.request.files),
+      chatGuid: chat?.guid ?? null,
+    };
     let prior: { line: LedgerLine; kind: "confirmed" | "uncertain" } | null = null;
     if (v["retry-ref"] !== undefined) {
       const named = lineOfRef(lines, v["retry-ref"]);
       if (!named) return refuse(`--retry-ref ${v["retry-ref"]} is not in the ledger`);
-      if (!sameMessage(named, key)) return refuse(`--retry-ref ${named.ref} is a different message (handle, body or reply target differ)`);
+      if (!sameMessage(named, key)) return refuse(`--retry-ref ${named.ref} is a different message (handle, chat, body, files or reply target differ)`);
       if (named.result.outcome === "sent_confirmed") prior = { line: named, kind: "confirmed" };
       else if (named.result.outcome !== "refused" && named.result.outcome !== "send_failed") prior = { line: named, kind: "uncertain" };
     } else {
@@ -727,15 +653,29 @@ async function sendOrReply(mode: "send" | "reply", argv: string[], io: Io): Prom
           outcome: "already_sent",
           reason: `this retries ${prior.line.ref}, which went out (row ${p.rowid}, ${p.settled_by === "reconcile" ? "settled from chat.db after its run stopped" : "confirmed"}) at ${prior.line.at}; nothing was sent again`,
         },
-        { rowid: p.rowid, guid: p.guid, service: p.service, delivered: p.delivered, thread_originator_guid: p.thread_originator_guid, error: p.error },
+        {
+          rowid: p.rowid,
+          guid: p.guid,
+          service: p.service,
+          delivered: p.delivered,
+          thread_originator_guid: p.thread_originator_guid,
+          error: p.error,
+          ...(p.attachments ? { attachments: p.attachments } : {}),
+        },
       );
     }
     if (prior?.kind === "uncertain" && v["resend-after-check"] !== true) {
       return refuse(
-        `this retries ${prior.line.ref} (the same text to ${handle}${key.replyTo ? `, replying to ${key.replyTo}` : ""}), which ended ${prior.line.result.outcome} at ${prior.line.at}; check chat.db for that ref, then pass --resend-after-check to send again`,
+        `this retries ${prior.line.ref} (the same ${files.length > 0 ? "text and file" : "text"} to ${handle}${key.replyTo ? `, replying to ${key.replyTo}` : ""}), which ended ${prior.line.result.outcome} at ${prior.line.at}; check chat.db for that ref, then pass --resend-after-check to send again`,
       );
     }
 
+    // Copying and hashing a large file, the lock and the reconcile all spend the budget: refuse now, while nothing is
+    // promised, if less than MIN_SEND_LEFT_S is left (the tool's 5 s minimum plus a few seconds to confirm). Above
+    // that, the tool and confirmation waits are each capped by what remains.
+    if (deadline - Date.now() < MIN_SEND_LEFT_S * 1000) {
+      return refuse(`only ${Math.max(0, Math.floor((deadline - Date.now()) / 1000))} s of --timeout-s remain after preparing the send (under ${MIN_SEND_LEFT_S} s); raise --timeout-s`);
+    }
     const { footer, text } = compose(mintRef(usedRefs(lines)));
     const sinceNs = appleNs(Date.now() - 5000);
     // The intent line comes BEFORE the send: a run killed from here on is settled by the next one, never resent blindly.
@@ -748,9 +688,14 @@ async function sendOrReply(mode: "send" | "reply", argv: string[], io: Io): Prom
     let cmd: string[];
     if (mode === "send") {
       // One argv segment: imsg's parser reads a separate value that starts with "-" as an option (a "- milk" list).
-      cmd = [tool, "send", `--to=${handle}`, `--text=${text}`, `--service=${service ?? "auto"}`, "--json"];
+      // A chat target goes to the GUID resolved above, so imsg sends to exactly the chat confirmed below.
+      cmd = [tool, "send", chat ? `--chat-guid=${chat.guid}` : `--to=${handle}`, `--text=${text}`];
+      if (service !== null) cmd.push(`--service=${service}`);
+      for (const f of files) cmd.push(`--file=${f.path}`);
+      cmd.push("--json");
     } else {
-      tmpDir = mkdtempSync(join(tmpdir(), "imsg-say-"));
+      const tmpDir = mkdtempSync(join(tmpdir(), "imsg-say-"));
+      scratch.push(tmpDir);
       const f = join(tmpDir, "body.txt");
       writeFileSync(f, text, { mode: 0o600 });
       const targetGuid = target?.guid ?? "";
@@ -758,7 +703,8 @@ async function sendOrReply(mode: "send" | "reply", argv: string[], io: Io): Prom
     }
     let spawned = false;
     try {
-      const toolMs = Math.max(5_000, deadline - Date.now() - (confirmS + 6) * 1000);
+      // Leave time to confirm the text row and, with files, their attachment rows.
+      const toolMs = Math.max(5_000, deadline - Date.now() - (confirmS * (files.length > 0 ? 2 : 1) + 6) * 1000);
       const run = await runTool(cmd, toolMs);
       if (run.startError !== null) {
         return finish({ exit: 1, outcome: "send_failed", reason: `the tool could not be started (${run.startError}); nothing was sent` });
@@ -772,21 +718,30 @@ async function sendOrReply(mode: "send" | "reply", argv: string[], io: Io): Prom
       const waitS = Math.max(1, Math.min(failedEarly ? 3 : confirmS, (deadline - Date.now()) / 1000 - 2));
 
       let row: MessageRow | null = null;
+      let found: AttachmentResult[] = [];
+      let fileWaitS = 0;
       let dbProblem: string | null = null;
       try {
         const db = new ChatDb(b.chatDb);
         try {
-          row = await waitForRow(db, handle, footer, reported, sinceNs, waitS * 1000, Math.max(0, Math.min(5000, deadline - Date.now() - 1000)));
+          row = await waitForRow(db, where, footer, reported, sinceNs, waitS * 1000, Math.max(0, Math.min(5000, deadline - Date.now() - 1000)));
+          if (files.length > 0 && row !== null && row.isFromMe && row.text.trimEnd().endsWith(footer)) {
+            // imsg sends the file after the text: its row follows this send's own text row, in the same chat.
+            fileWaitS = Math.max(1, Math.min(confirmS, (deadline - Date.now()) / 1000 - 2));
+            found = await waitForAttachments(db, where, row, files, fileWaitS * 1000);
+          }
         } finally {
           db.close();
         }
       } catch (e) {
         dbProblem = `chat.db could not be read: ${e instanceof Error ? e.message : e}`;
       }
-      let verdict = classify({ mode, handle, toolExit: run.exit, disposition, row, footer, target, waitedS: Math.round(waitS) });
+      let verdict = classify({ mode, handle, chatRowid: where.chatRowid, toolExit: run.exit, disposition, row, footer, target, waitedS: Math.round(waitS) });
+      verdict = classifyFiles(verdict, row, found, Math.round(fileWaitS), files.length);
       if (dbProblem && verdict.exit !== 0) verdict = { exit: 3, outcome: "sent_unconfirmed", reason: dbProblem };
       line.channel = channelOf(row?.service);
       return finish(verdict, {
+        ...(files.length > 0 ? { attachments: found.length > 0 ? found : files.map((f) => attachmentResult(f.name, null)) } : {}),
         rowid: row?.rowid ?? (typeof out?.id === "number" ? out.id : null),
         guid: row?.guid ?? reported,
         service: row?.service ?? null,
@@ -806,8 +761,47 @@ async function sendOrReply(mode: "send" | "reply", argv: string[], io: Io): Prom
       );
     }
   } finally {
-    if (tmpDir) rmSync(tmpDir, { recursive: true, force: true });
     release();
+  }
+}
+
+/** Prefixes of imsg-say's scratch directories under the temp directory: file snapshots and a reply's body file. */
+const SCRATCH_PREFIXES = ["imsg-say-file-", "imsg-say-"];
+const SCRATCH_STALE_MS = 3_600_000;
+
+/** Remove scratch directories older than an hour that a killed run (SIGKILL skips `finally`) left behind. Best effort. */
+function reapStaleScratch(now = Date.now()): void {
+  try {
+    const dir = tmpdir();
+    for (const name of readdirSync(dir)) {
+      if (!SCRATCH_PREFIXES.some((p) => name.startsWith(p))) continue;
+      const path = join(dir, name);
+      try {
+        const st = statSync(path);
+        if (st.isDirectory() && now - st.mtimeMs > SCRATCH_STALE_MS) rmSync(path, { recursive: true, force: true });
+      } catch {
+        // gone, or not ours to remove
+      }
+    }
+  } catch {
+    // the temp directory is unreadable: nothing to reap
+  }
+}
+
+/** sendOrReplyIn, with every scratch directory it made removed however it ends; a failed removal never changes the exit. */
+async function sendOrReply(mode: "send" | "reply", argv: string[], io: Io): Promise<number> {
+  reapStaleScratch();
+  const scratch: string[] = [];
+  try {
+    return await sendOrReplyIn(mode, argv, io, scratch);
+  } finally {
+    for (const d of scratch) {
+      try {
+        rmSync(d, { recursive: true, force: true });
+      } catch (e) {
+        console.error(`imsg-say: could not remove ${d}: ${e instanceof Error ? e.message : e}`);
+      }
+    }
   }
 }
 
@@ -875,6 +869,8 @@ async function ledgerCmd(argv: string[], io: Io): Promise<number> {
       }
       const r = l.result;
       const cols = [l.at, l.ref ?? "-", l.mode, r.outcome, `exit=${r.exit ?? "-"}`, `row=${r.rowid ?? "-"}`, l.channel ?? "-", l.handle, l.bot ? `bot=${l.bot.name}` : "person"];
+      if (l.chat) cols.push(`chat=${l.chat.display_name ?? l.chat.identifier}`);
+      if (l.request.files?.length) cols.push(`files=${l.request.files.map((f) => f.name).join(",")}`);
       if (l.context.item) cols.push(`item=${l.context.item}`);
       console.log(cols.join("  "));
     }

@@ -1,6 +1,6 @@
 ---
 name: imessage-send
-description: Use when an agent must send an iMessage or SMS, or reply to one in its thread, from this Mac: the one sender, imsg-say, adds the provenance footer with its im: reference, writes the request ledger and confirms the message in chat.db. Raw imsg send, imessage-reply and osascript sends are denied by a guard.
+description: Use when an agent must send an iMessage or SMS from this Mac (text, a photo or other file, to a person or a group chat) or reply to one in its thread: the one sender, imsg-say, adds the provenance footer with its im: reference, writes the request ledger and confirms the message (and any attachment) in chat.db. Raw imsg send, imessage-reply and osascript sends are denied by a guard; imsg-say covers everything they did.
 allowed-tools: Bash, Read, Write
 ---
 
@@ -25,6 +25,26 @@ Every agent-sent iMessage goes through `imsg-say` (owner, 2026-12-13). The conve
 
 A run takes at most `--timeout-s` seconds (default 100), lock wait included, which fits the Bash tool's default 120 s timeout. With a larger `--timeout-s`, set the Bash call's `timeout` above it (milliseconds), or run it in the background. If a run is cut off anyway, run the same command again: it settles the stopped attempt from chat.db first, and does not send that message twice; if you know the ref, `--retry-ref im:<ref>` says so explicitly. After an interrupted or unconfirmed attempt it refuses the same text until you have checked chat.db and pass `--resend-after-check`. A send that finished normally is never treated as a retry: sending the same text again sends it again.
 
+## A file (photo, PDF)
+
+```bash
+bun "$SAY" send --to +15555550101 --file ~/Desktop/plan.pdf --text-file body.txt --dry-run
+bun "$SAY" send --to +15555550101 --file ~/Desktop/plan.pdf --text-file body.txt
+bun "$SAY" send --to +15555550101 --file ~/Desktop/photo.jpg        # a file alone
+```
+
+One `--file` per send (imsg sends one file per call; send several files one after another). The text goes first and the file after it, as its own bubble. A file sent alone still gets a text bubble: the footer line by itself, which carries the `im:` reference. A missing, unreadable, empty or directory path is refused before anything is sent (exit 2). The file sent is a private snapshot of the path as the filesystem resolves it, so editing the original during the send changes nothing. Exit 0 needs both rows in chat.db: the text row and, right after it in the same chat, exactly one attachment row with the file's name, marked sent. Anything less (no such row, an unsent one, one with an error, or two candidates because the same file was also sent from another device) is exit 3: the text went out, so **do not send again**; the same command is refused until you have checked chat.db and pass `--resend-after-check`. The ledger records the file's name, size and SHA-256, never its content or folder.
+
+## A group chat
+
+```bash
+sqlite3 -readonly ~/Library/Messages/chat.db "SELECT ROWID, guid, display_name FROM chat WHERE style = 43"   # find the chat
+bun "$SAY" send --chat-id 42 --text-file body.txt --dry-run      # or --chat-guid 'any;+;chat…' or --chat-identifier chat…
+bun "$SAY" send --chat-id 42 --text-file body.txt [--file …]
+```
+
+Exactly one target per send: `--to` or one of `--chat-guid`, `--chat-id`, `--chat-identifier`. The chat is looked up in chat.db first (an unknown chat, or a `--chat-identifier` naming two chats, is refused), the message goes to its GUID and is confirmed in that chat, and the ledger records it under `chat`. `--service` goes with `--to` only.
+
 ## A threaded reply
 
 ```bash
@@ -32,7 +52,7 @@ bun "$SAY" reply --to-rowid 12345 --text-file body.txt --dry-run   # or --to-gui
 bun "$SAY" reply --to-rowid 12345 --text-file body.txt
 ```
 
-It drives Messages' own "Reply…" through `imessage-reply` (Messages comes to the front for a few seconds), works in one-to-one chats only, and confirms `thread_originator_guid` in chat.db.
+It drives Messages' own "Reply…" through `imessage-reply` (Messages comes to the front for a few seconds), works in one-to-one chats only (imessage-reply takes a one-to-one handle), carries text only, and confirms `thread_originator_guid` in chat.db. In a group, or with a file, use `send`.
 
 ## The ledger
 
@@ -45,7 +65,7 @@ bun "$SAY" ledger reconcile                # settle attempts whose sender was st
 
 ## Recipients
 
-`--to` takes an E.164 number or an email address, never a contact name. Never message a person the task did not name.
+`--to` takes an E.164 number or an email address, never a contact name; a group is named by its chat.db chat (above). Never message a person or a group the task did not name.
 
 ## Post-Execution Reflection
 

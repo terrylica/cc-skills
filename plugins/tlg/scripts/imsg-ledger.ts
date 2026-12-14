@@ -51,6 +51,38 @@ export interface LedgerResult {
    * run that settled an attempt whose sender stopped before reporting. Absent on lines written before 1.2.0 (= sender).
    */
   settled_by?: "sender" | "reconcile";
+  /** One entry per --file, in order: the attachment row chat.db shows for it (null fields when none was found). Since 1.3.0. */
+  attachments?: AttachmentResult[] | null;
+}
+
+/** A file a send carried, as the ledger records it: its name, size and SHA-256, never its content. Since 1.3.0. */
+export interface FileRef {
+  name: string;
+  size: number;
+  sha256: string;
+}
+
+/** What chat.db shows for one sent file. */
+export interface AttachmentResult {
+  name: string;
+  rowid: number | null;
+  guid: string | null;
+  attachment_guid: string | null;
+  total_bytes: number | null;
+  transfer_state: number | null;
+  is_sent: boolean | null;
+  error: number | null;
+  /** How many attachment rows qualified (1 = this one; 0 = none; 2+ = ambiguous, so none is claimed). */
+  candidates?: number;
+}
+
+/** The chat a chat target (--chat-guid | --chat-id | --chat-identifier) resolved to in chat.db. Since 1.3.0. */
+export interface ChatRef {
+  rowid: number;
+  guid: string;
+  identifier: string;
+  style: number | null;
+  display_name: string | null;
 }
 
 export interface LedgerLine {
@@ -60,6 +92,8 @@ export interface LedgerLine {
   mode: "send" | "reply";
   channel: "imessage" | "sms" | "rcs" | null;
   handle: string | null;
+  /** Set for a chat target (a group chat, say): the chat it resolved to; null or absent for --to and reply. */
+  chat?: ChatRef | null;
   bot: { name: string; id: string } | null;
   cc_session: string | null;
   context: { item: string | null; label: string | null; orca_session: string | null };
@@ -72,6 +106,8 @@ export interface LedgerLine {
     text_length: number | null;
     body_sha256: string | null;
     body_length: number | null;
+    /** The files sent (--file), in order; null or absent for a text-only message. */
+    files?: FileRef[] | null;
   };
   result: LedgerResult;
   tools: { "imsg-say": string; imsg: string | null; "imessage-reply": string | null };
@@ -264,12 +300,16 @@ export const UNCERTAIN: ReadonlySet<Outcome> = new Set(["interrupted", "sent_unc
 /** How long an unresolved attempt (settled by reconcile, or uncertain) is matched against a new request. */
 export const RETRY_WINDOW_MS = 24 * 3_600_000;
 
-/** What makes two requests the same message: the handle, the body, and for a reply the message it answers. */
+/** What makes two requests the same message: the handle (or chat), the body, the files, and for a reply its target. */
 export interface MessageKey {
   readonly handle: string;
   readonly bodySha: string;
   /** The reply target's GUID (else `rowid:<n>`); null for a plain send. */
   readonly replyTo: string | null;
+  /** The files' SHA-256s in order (filesKey); null or absent for a text-only message. */
+  readonly files?: string | null;
+  /** The chat target's GUID; null or absent for --to and reply. */
+  readonly chatGuid?: string | null;
 }
 
 export function replyKey(inReplyTo: LedgerLine["in_reply_to"]): string | null {
@@ -277,8 +317,20 @@ export function replyKey(inReplyTo: LedgerLine["in_reply_to"]): string | null {
   return inReplyTo.guid ?? (inReplyTo.rowid === null ? null : `rowid:${inReplyTo.rowid}`);
 }
 
+/** The files of a request as one comparable string (their SHA-256s, in order); null for none. */
+export function filesKey(files: readonly FileRef[] | null | undefined): string | null {
+  return files && files.length > 0 ? files.map((f) => f.sha256).join(",") : null;
+}
+
 export function sameMessage(l: LedgerLine, k: MessageKey): boolean {
-  return l.handle === k.handle && l.request.body_sha256 === k.bodySha && replyKey(l.in_reply_to) === k.replyTo && !l.request.dry_run;
+  return (
+    l.handle === k.handle &&
+    l.request.body_sha256 === k.bodySha &&
+    replyKey(l.in_reply_to) === k.replyTo &&
+    filesKey(l.request.files) === (k.files ?? null) &&
+    (l.chat?.guid ?? null) === (k.chatGuid ?? null) &&
+    !l.request.dry_run
+  );
 }
 
 /**
