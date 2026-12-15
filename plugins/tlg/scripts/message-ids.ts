@@ -95,6 +95,7 @@ export function forwardReport(asked: readonly number[], forwarded: number, head:
   const lines = [`${head}: forwarded ${forwarded} of ${asked.length} message(s) asked`];
   if (forwarded !== asked.length) {
     lines.push(`  asked ids: ${asked.join(", ")} (a missing or protected message is not forwarded)`);
+    lines.push("  read the destination before forwarding again: a second forward duplicates what did arrive");
   }
   return { text: lines.join("\n"), ok: forwarded === asked.length };
 }

@@ -88,6 +88,7 @@ describe("forwardReport", () => {
     const short = forwardReport([1, 2, 3], 2, "[p] a → b");
     expect(short.ok).toBe(false);
     expect(short.text).toContain("forwarded 2 of 3 message(s) asked");
+    expect(short.text).toContain("read the destination before forwarding again");
   });
 });
 
