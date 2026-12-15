@@ -50,6 +50,14 @@ import { climb, formatLine, type LineOptions, recordOf, viewOf } from "./message
 import { editableEntities, inputUserFromPeer, relinkedEntities, withExactLinkEntities } from "./link-entities.ts";
 import { describeStampFailures, stampMessageIds } from "./msg-id.ts";
 import {
+  deleteReport,
+  forwardReport,
+  MessageIdError,
+  parseMessageIds,
+  parseOptionalId,
+  splitForwardArgs,
+} from "./message-ids.ts";
+import {
   bareNameAddresses,
   describeBareNames,
   type Member,
@@ -601,6 +609,17 @@ function countFlag(flags: Flags, name: string, fallback: number): number {
   return n;
 }
 
+/** The ids among `ids` that read back as messages in `chat` (a deleted or foreign id reads back empty). */
+async function readableIds(client: TelegramClient, chat: string | number, ids: readonly number[]): Promise<Set<number>> {
+  if (ids.length === 0) {
+    return new Set();
+  }
+  const msgs: any[] = await client.getMessages(chat as any, { ids: [...ids] });
+  return new Set(
+    msgs.filter((m) => m && m.className !== "MessageEmpty" && typeof m.id === "number").map((m) => Number(m.id)),
+  );
+}
+
 /** One message by id, or undefined when it is deleted or not in this chat. */
 async function fetchMessage(client: TelegramClient, chat: string | number, id: number): Promise<any | undefined> {
   const r: any = await client.getMessages(chat as any, { ids: id });
@@ -840,13 +859,17 @@ async function handleSendFile({ profile, pos, flags }: Ctx): Promise<RunResult> 
 }
 
 async function handleForward({ profile, pos }: Ctx): Promise<RunResult> {
-  const fromChat = parseEntity(requirePos(pos, 0, "from_chat"));
-  const ids = requirePos(pos, 1, "message_ids").split(",").map((x) => Number(x.trim()));
-  const toChat = parseEntity(requirePos(pos, 2, "to_chat"));
+  const args = splitForwardArgs(pos);
+  const fromChat = parseEntity(args.from);
+  const { ids } = args;
+  const toChat = parseEntity(args.to);
   const client = await connectAuthed(profile);
   try {
-    await client.forwardMessages(toChat as any, { messages: ids, fromPeer: fromChat as any });
-    return { text: `[${profile}] Forwarded ${ids.length} message(s) → ${toChat}` };
+    const sent: unknown[] = await client.forwardMessages(toChat as any, { messages: ids, fromPeer: fromChat as any });
+    // One entry per source chat, each a message or a list with a hole for every id Telegram did not forward.
+    const forwarded = sent.flat(2).filter((m: any) => m && typeof m.id === "number" && m.className !== "MessageEmpty");
+    const report = forwardReport(ids, forwarded.length, `[${profile}] ${fromChat} → ${toChat}`);
+    return { text: report.text, exitCode: report.ok ? ExitCode.Ok : ExitCode.Failure };
   } finally {
     await client.disconnect();
   }
@@ -881,7 +904,7 @@ async function handleEdit({ profile, pos, flags }: Ctx): Promise<RunResult> {
 /** Re-edit sent messages so each link covers exactly its URL; the text and other entities stay. */
 async function handleRelink({ profile, pos }: Ctx): Promise<RunResult> {
   const chat = parseEntity(requirePos(pos, 0, "chat"));
-  const ids = requirePos(pos, 1, "message_ids").split(",").map((x) => Number(x.trim()));
+  const ids = parseMessageIds(pos.slice(1));
   const client = await connectAuthed(profile);
   try {
     const msgs: any[] = await client.getMessages(chat as any, { ids });
@@ -917,12 +940,19 @@ async function handleRelink({ profile, pos }: Ctx): Promise<RunResult> {
 
 async function handleDelete({ profile, pos, flags }: Ctx): Promise<RunResult> {
   const chat = parseEntity(requirePos(pos, 0, "chat"));
-  const ids = requirePos(pos, 1, "message_ids").split(",").map((x) => Number(x.trim()));
+  const ids = parseMessageIds(pos.slice(1));
   const revoke = !flags.has("--self-only");
   const client = await connectAuthed(profile);
   try {
-    await client.deleteMessages(chat as any, ids, { revoke });
-    return { text: `[${profile}] Deleted ${ids.length} message(s) from ${chat} (for ${revoke ? "everyone" : "self"})` };
+    // Telegram skips an id it cannot delete without an error, so the count comes from reading the messages back.
+    const present = await readableIds(client, chat, ids);
+    if (present.size > 0) {
+      await client.deleteMessages(chat as any, [...present], { revoke });
+    }
+    const remaining = await readableIds(client, chat, [...present]);
+    const head = `[${profile}] ${chat} (for ${revoke ? "everyone" : "self"})`;
+    const report = deleteReport(ids, present, remaining, head);
+    return { text: report.text, exitCode: report.ok ? ExitCode.Ok : ExitCode.Failure };
   } finally {
     await client.disconnect();
   }
@@ -930,7 +960,7 @@ async function handleDelete({ profile, pos, flags }: Ctx): Promise<RunResult> {
 
 async function handlePin({ profile, pos, flags }: Ctx): Promise<RunResult> {
   const chat = parseEntity(requirePos(pos, 0, "chat"));
-  const msgId = pos[1] ? Number(pos[1]) : 0;
+  const msgId = parseOptionalId(pos.slice(1), "pin");
   const client = await connectAuthed(profile);
   try {
     if (flags.has("--unpin")) {
@@ -1587,8 +1617,8 @@ Profiles: ${Object.keys(PROFILES).join(", ")} (default: ${DEFAULT_PROFILE})
 Messaging:   send <to> <text> [--html] [--reply-to ID] | draft <to> <text> [--html]
              [--bot-name N --bot-id ID]  an Orca bot's send (or ORCA_BOT_NAME / ORCA_BOT_ID): name and id are in the one italic footer line
              send-file <to> <path> [-c CAP] [--html] [--voice|--video-note|--document]
-             forward <from> <ids> <to> | edit <chat> <id> <text> [--html]
-             relink <chat> <ids>   (make every link in sent messages cover exactly its URL)
+             forward <from> <ids...> <to> | edit <chat> <id> <text> [--html]
+             relink <chat> <ids...>   (make every link in sent messages cover exactly its URL)
              --attn @user|ID|ID=Name[,…]  send and draft only: adds the mentions IN FRONT of the text (a mention
              notifies, a plain name does not; a user without a username needs --html). For a name inside the
              text, and for every edit, write <a href="tg://user?id=ID">Name</a> with --html (or @username)
@@ -1597,7 +1627,10 @@ Messaging:   send <to> <text> [--html] [--reply-to ID] | draft <to> <text> [--ht
              mention of them; --allow-bare-name sends it anyway
              send, draft, edit and send-file captions refuse a bare GitHub URL or #N outside a link label:
              write <a href="https://github.com/o/r/issues/36">Title (#36)</a>; --show-url sends it anyway
-             delete <chat> <ids> [--self-only] | pin <chat> [id] [--unpin] [--silent]
+             delete <chat> <ids...> [--self-only] | pin <chat> [id] [--unpin] [--silent]
+             <ids...> = message ids as separate arguments, comma-separated, or both (1 2 3 = 1,2,3); a bad or
+             repeated id stops the command before anything is done (exit 2). delete and forward print the count
+             done against the count asked and exit 1 when they differ
 Reading:     read <chat> [-n N] [--preview C] [--around ID | --after ID | --before ID] [--topic ID] [--json] [--utc]
              thread <chat> <id> [--depth N] [--replies] [--scan N] [--preview C] [--json] [--utc]
              search <q> [--chat C] [--from U] [-n N] [--preview C] [--json] [--utc]
@@ -1641,7 +1674,7 @@ if (import.meta.main) {
     .catch((error: unknown) => {
       const message = error instanceof Error ? error.message : String(error);
       process.stderr.write(`Error: ${message}\n`);
-      const code = error instanceof UsageError ? ExitCode.Usage : ExitCode.Failure;
+      const code = error instanceof UsageError || error instanceof MessageIdError ? ExitCode.Usage : ExitCode.Failure;
       process.exit(code);
     });
 }
