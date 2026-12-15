@@ -25,7 +25,8 @@ SCRIPT="$ROOT/scripts/tg-cli.ts"
 # Delete for everyone (default)
 bun "$SCRIPT" delete <chat> <message_id>
 
-# Delete multiple messages
+# Delete multiple messages (separate arguments, commas, or both)
+bun "$SCRIPT" delete <chat> 12345 12346 12347
 bun "$SCRIPT" delete <chat> 12345,12346,12347
 
 # Delete only for yourself
@@ -41,8 +42,12 @@ EOF
 | Parameter     | Type       | Description                                      |
 | ------------- | ---------- | ------------------------------------------------ |
 | chat          | string/int | Chat containing messages                         |
-| message_ids   | string     | Message ID(s), comma-separated                   |
+| message_ids   | int...     | Message ID(s): separate arguments and/or commas  |
 | `--self-only` | flag       | Delete only for yourself (default: for everyone) |
+
+## Output and exit codes
+
+The command reads the messages before and after the delete and prints `deleted N of M message(s) asked`, then lists any id `not found before the delete` and any id `still there after the delete`. It exits `0` only when every id asked was deleted, `1` when the counts differ, and `2` (nothing deleted) for a non-numeric, empty or repeated id. Telegram itself skips an id it may not delete without an error, so the read-back count is the one to trust.
 
 ## Workflow
 

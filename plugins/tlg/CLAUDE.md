@@ -116,10 +116,10 @@ SCRIPT="$ROOT/scripts/tg-cli.ts"
 # Messaging
 bun "$SCRIPT" send <to> "text" [--html] [--attn @user|ID|ID=Name] [--allow-bare-name] [--no-msg-id] [--no-footer]
 bun "$SCRIPT" send-file <to> /path/to/file [-c "caption"] [--html]
-bun "$SCRIPT" forward <from> <msg_ids> <to>
+bun "$SCRIPT" forward <from> <msg_ids...> <to>
 bun "$SCRIPT" edit <chat> <msg_id> "new text"
-bun "$SCRIPT" relink <chat> <msg_ids>        # make the links of sent messages exact
-bun "$SCRIPT" delete <chat> <msg_ids>
+bun "$SCRIPT" relink <chat> <msg_ids...>     # make the links of sent messages exact
+bun "$SCRIPT" delete <chat> <msg_ids...>     # ids: spaces and/or commas; prints "deleted N of M", exit 1 if they differ
 bun "$SCRIPT" pin <chat> <msg_id> [--unpin] [--silent]
 bun "$SCRIPT" mark-read <chat>
 
