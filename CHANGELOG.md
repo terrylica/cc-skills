@@ -1,3 +1,33 @@
+## [35.11.1](https://github.com/terrylica/cc-skills/compare/v35.11.0...v35.11.1) (2026-12-15)
+
+
+### Bug Fixes
+
+* **tlg:** delete, forward, relink and pin take every message id given ([#66](https://github.com/terrylica/cc-skills/issues/66)) ([103c731](https://github.com/terrylica/cc-skills/commit/103c73198b7235d2fc0ca8003f85bea90bd9f216))
+
+* fix(tlg): delete, forward, relink and pin take every message id given
+
+`tg-cli delete <chat> <id1> <id2>` deleted only the first id: the handler read one positional argument and split it on commas, so a second id given as its own argument was dropped without a word, the command printed "Deleted 1 message(s) ... (for everyone)" and exited 0, and the second message was still there on a re-read. The help line, `delete <chat> <ids>`, reads as several ids. `forward <from> <ids> <to>` had the same parsing and a worse result: `forward a 1 2 b` forwarded message 1 to a chat named "2". All id-taking commands now share one parser in `scripts/message-ids.ts` that checks every id before anything reaches Telegram, and delete and forward report what was done against what was asked.
+
+Fixed:
+- `delete <chat> <ids...>` takes ids as separate arguments, comma-separated, or both (`1 2 3` = `1,2,3`).
+- `forward <from> <ids...> <to>`: the ids are everything between the source chat and the last argument, which is always the destination.
+- `relink <chat> <ids...>` takes the same id list.
+- `pin <chat> [id]` refuses a second id or a non-numeric one instead of ignoring it or pinning NaN.
+
+Added:
+- A non-numeric, zero, empty (`1,,2`) or repeated id stops the command with exit 2 before it connects, so nothing is deleted or forwarded.
+- `delete` reads the messages back before and after the delete and prints `deleted N of M message(s) asked`, naming any id not found before the delete and any id still there after it; it exits 1 when N differs from M. Telegram skips an id it may not delete without returning an error, so the read-back is the count to trust.
+- `forward` prints `forwarded N of M message(s) asked` from the messages Telegram returns and exits 1 when they differ.
+- `message-ids.test.ts`: 20 offline tests of the parser, the reports, and the CLI refusing bad ids with exit 2 before connecting. Nothing is sent to or deleted from Telegram.
+
+Changed:
+- The usage text, the tlg CLAUDE.md quick reference and the delete-messages and forward-message skills describe the id list, the counts and the exit codes.
+
+* fix(tlg): a short forward says to read the destination before retrying
+
+A forward that reports fewer messages than asked may still have delivered some of them, so forwarding again would duplicate those. The mismatch output now says to read the destination first.
+
 # [35.11.0](https://github.com/terrylica/cc-skills/compare/v35.10.1...v35.11.0) (2026-12-14)
 
 
