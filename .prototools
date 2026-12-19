@@ -22,7 +22,7 @@ proto = "0.65.0"
 moon = "2.6.10"
 
 # Bun runs every script, CLI, hook and test in this marketplace.
-bun = "1.4.5"
+bun = "1.5.0"
 
 # Node exists ONLY for semantic-release, which does not support Bun
 # (semantic-release/semantic-release#3527). Nothing else here should reach for
