@@ -1,7 +1,7 @@
 /**
  * getAuthClient / credential cache behaviour, run in a subprocess against fixtures only:
- * HOME is a temp directory (so the token directory is a fixture), and PATH starts with fake `op` and `open`
- * that record that they ran. No real token, credential file, 1Password read or consent page is touched.
+ * HOME is a temp directory (so the token directory is a fixture), and PATH starts with fake `op`, `open`
+ * and `xdg-open` (the Linux opener) that record that they ran. No real token, credential file, 1Password read or consent page is touched.
  *
  * Run: bun test plugins/gmail-commander/scripts/gmail-cli/lib/auth.test.ts
  */
@@ -47,6 +47,7 @@ function run(extraEnv: Record<string, string> = {}) {
       // Fakes first; no /opt/homebrew/bin or /usr/local/bin, so no real `op` can resolve.
       PATH: `${bin}:${dirname(process.execPath)}:/usr/bin:/bin`,
       GMAIL_OP_UUID: BASE,
+      DISPLAY: ":0", // off macOS an opener is tried only with a display; the fake one never uses it
       ...extraEnv,
     },
     stdin: "ignore", // not a TTY
@@ -71,8 +72,10 @@ beforeEach(() => {
   cacheDir = join(home, ".claude", "tools", ["gmail", "tokens"].join("-")); // split so the send guard's path match does not fire on this fixture
   mkdirSync(bin, { recursive: true });
   mkdirSync(cacheDir, { recursive: true });
-  writeFileSync(join(bin, "open"), `#!/bin/sh\necho "$@" > "${openMarker()}"\n`);
-  chmodSync(join(bin, "open"), 0o755);
+  for (const opener of ["open", "xdg-open"]) {
+    writeFileSync(join(bin, opener), `#!/bin/sh\necho "$@" > "${openMarker()}"\n`);
+    chmodSync(join(bin, opener), 0o755);
+  }
 });
 
 afterEach(() => {

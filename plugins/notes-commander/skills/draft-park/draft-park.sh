@@ -7,9 +7,9 @@
 # This wrapper exists so `$DP ...` call sites (and SKILL.md) keep working after the migration
 # from the standalone draft-hold plugin (2026-07-18). Renamed draft-hold → draft-park 2026-08-12.
 #
-# Usage (unchanged):
-#   draft-park.sh new "<title>"  [--session UUID] [--project NAME] [--folder NAME] [--no-verify]  # body on STDIN
-#   draft-park.sh get "<title>"  [--folder NAME] [--body-only]
+# Usage (an unknown option stops the run before Notes is touched):
+#   draft-park.sh new "<title>"  [--session UUID] [--project NAME] [--folder NAME] [--no-footer] [--no-verify] [--allow-empty] [--allow-lossy-links]  # body on STDIN
+#   draft-park.sh get "<title>"  [--folder NAME] [--body-only] [--for whatsapp|plain] [--copy] [--no-footer]
 #   draft-park.sh list           [--folder NAME]
 #   draft-park.sh sticky "<title>" [--folder NAME]
 set -euo pipefail

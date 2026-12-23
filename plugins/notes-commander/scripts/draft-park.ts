@@ -13,11 +13,12 @@
  *   • The prose-reflow formatter (bodyToHtml) lives in notes-core and is unit-tested there:
  *     prose reflows (blank line = paragraph), lists stay per-item, ``` fences verbatim.
  *
- * Commands (unchanged surface):
- *   draft-park.ts new "<title>" [--session UUID] [--project NAME] [--folder NAME] [--no-verify] [--allow-empty]
- *   draft-park.ts get "<title>" [--folder NAME] [--body-only]
+ * Commands:
+ *   draft-park.ts new "<title>" [--session UUID] [--project NAME] [--folder NAME] [--no-footer] [--no-verify] [--allow-empty] [--allow-lossy-links]
+ *   draft-park.ts get "<title>" [--folder NAME] [--body-only] [--for whatsapp|plain] [--copy] [--no-footer]
  *   draft-park.ts list [--folder NAME]
  *   draft-park.ts sticky "<title>" [--folder NAME]
+ * An unknown option, or any argument that is not one, stops the run before Notes is touched.
  */
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -78,14 +79,32 @@ function footerHtml(session: string, project: string): string {
 	return `<div><br></div><div><tt>------</tt></div><div><tt>${FOOTER_LEAD} | ${sess}${escapeHtml(project)} | ${nowStamp()}</tt></div>`;
 }
 
+/**
+ * The note's HTML: title, body, then the provenance footer. With `footer` false the note ends at the
+ * body's last line, for a note that a person will copy whole and paste into a chat. The formatter
+ * closes every paragraph with an empty line, so those are cut too.
+ */
 export function buildNoteBody(
 	title: string,
 	body: string,
 	session: string,
 	project: string,
+	footer = true,
 ): string {
 	const titleHtml = `<div><b>${escapeHtml(title)}</b></div><div><br></div>`;
-	return titleHtml + bodyToHtml(body) + footerHtml(session, project);
+	const note = titleHtml + bodyToHtml(body);
+	return footer
+		? note + footerHtml(session, project)
+		: note.replace(/(?:<div><br><\/div>)+$/, "");
+}
+
+/** What the footer would have recorded, for the caller of `new --no-footer` to log. */
+export function provenanceNotice(
+	session: string,
+	project: string,
+	stamp: string,
+): string {
+	return `provenance (not in the note): session ${session || "not given"} | ${project} | ${stamp}`;
 }
 
 /**
@@ -293,7 +312,7 @@ export function footerLineOf(full: string): string | undefined {
  */
 export function withFooter(sendable: string, full: string): string {
 	const line = footerLineOf(full);
-	if (!line) throw new ProvenanceLeakError(`the note has no "${FOOTER_LEAD}" line to attach — re-park it, or pass --no-footer`);
+	if (!line) throw new ProvenanceLeakError(`the note has no "${FOOTER_LEAD}" line to attach (parked with --no-footer, or the line was deleted) — pass --no-footer to get the text without one, or re-park it`);
 	return `${sendable}\n\n------\n${line}`;
 }
 
@@ -425,40 +444,97 @@ function getBodyByTitle(folder: string, title: string): string {
 	return body;
 }
 
-function main(): void {
-	const argv = process.argv.slice(2);
+const USAGE =
+	"usage: draft-park.ts {new <title>|get <title>|list|sticky <title>} [--session UUID] [--project NAME] [--folder NAME]\n" +
+	"  new: [--no-footer] [--no-verify] [--allow-empty] [--allow-lossy-links]\n" +
+	"  get: [--body-only] [--for whatsapp|plain] [--copy] [--no-footer]";
+
+const VALUE_OPTIONS = ["--session", "--project", "--folder", "--for"] as const;
+const FLAG_OPTIONS = [
+	"--body-only",
+	"--copy",
+	"--allow-lossy-links",
+	"--allow-empty",
+	"--no-footer",
+	"--no-verify",
+] as const;
+type ValueOption = (typeof VALUE_OPTIONS)[number];
+type FlagOption = (typeof FLAG_OPTIONS)[number];
+const isValueOption = (a: string): a is ValueOption =>
+	(VALUE_OPTIONS as readonly string[]).includes(a);
+const isFlagOption = (a: string): a is FlagOption =>
+	(FLAG_OPTIONS as readonly string[]).includes(a);
+
+export class UsageError extends Error {}
+
+export interface CliArgs {
+	cmd: string;
+	title: string;
+	values: Partial<Record<ValueOption, string>>;
+	flags: Set<FlagOption>;
+}
+
+/**
+ * Parse the command line, or throw UsageError. Until 2026-12-23 an argument the parser did not know
+ * was skipped, so a mistyped `--no-footer` would park the note with the footer and say nothing.
+ */
+export function parseCli(argv: string[]): CliArgs {
 	const cmd = argv[0] ?? "";
-	let title = "";
-	let idx = 1;
-	if (["new", "get", "sticky"].includes(cmd)) {
-		title = argv[1] ?? "";
-		idx = 2;
+	const args: CliArgs = { cmd, title: "", values: {}, flags: new Set() };
+	// An unknown command gets the usage text from main(); its arguments mean nothing.
+	if (!["new", "get", "list", "sticky"].includes(cmd)) return args;
+	let i = 1;
+	if (cmd !== "list") {
+		args.title = argv[1] ?? "";
+		if (/^--\w/.test(args.title))
+			throw new UsageError(
+				`"${args.title}" stands where the title belongs; the title comes first: ${cmd} "<title>" [options]`,
+			);
+		i = 2;
 	}
-	let folder = FOLDER_DEFAULT;
-	let session = process.env.CLAUDE_SESSION_ID ?? "";
-	let project = spawnSync("basename", [process.cwd()], {
-		encoding: "utf8",
-	}).stdout.trim();
-	let bodyOnlyFlag = false;
-	let verify = true;
-	let channel = "";
-	let copyToClipboard = false;
-	let allowLossyLinks = false;
-	let allowEmpty = false;
-	let noFooter = false;
-	for (let i = idx; i < argv.length; i++) {
-		const a = argv[i];
-		if (a === "--session") session = argv[++i] ?? "";
-		else if (a === "--project") project = argv[++i] ?? "";
-		else if (a === "--folder") folder = argv[++i] ?? "";
-		else if (a === "--body-only") bodyOnlyFlag = true;
-		else if (a === "--for") channel = argv[++i] ?? "";
-		else if (a === "--copy") copyToClipboard = true;
-		else if (a === "--allow-lossy-links") allowLossyLinks = true;
-		else if (a === "--allow-empty") allowEmpty = true;
-		else if (a === "--no-footer") noFooter = true;
-		else if (a === "--no-verify") verify = false;
+	for (; i < argv.length; i++) {
+		const a = argv[i] ?? "";
+		if (isFlagOption(a)) {
+			args.flags.add(a);
+		} else if (isValueOption(a)) {
+			const value = argv[++i] ?? "";
+			// `--session $UNSET --no-footer` would otherwise take "--no-footer" as the session.
+			if (isFlagOption(value) || isValueOption(value))
+				throw new UsageError(`${a} needs a value, but "${value}" follows it`);
+			args.values[a] = value;
+		} else {
+			throw new UsageError(
+				a.startsWith("-")
+					? `unknown option "${a}"`
+					: `unexpected argument "${a}" (quote a title that has spaces)`,
+			);
+		}
 	}
+	return args;
+}
+
+function main(): void {
+	let cli: CliArgs;
+	try {
+		cli = parseCli(process.argv.slice(2));
+	} catch (e) {
+		if (e instanceof UsageError)
+			die(`✗ ${e.message} — nothing was done\n${USAGE}`);
+		throw e;
+	}
+	const { cmd, title, values, flags } = cli;
+	const folder = values["--folder"] ?? FOLDER_DEFAULT;
+	const session = values["--session"] ?? process.env.CLAUDE_SESSION_ID ?? "";
+	const project =
+		values["--project"] ??
+		spawnSync("basename", [process.cwd()], { encoding: "utf8" }).stdout.trim();
+	const channel = values["--for"] ?? "";
+	const bodyOnlyFlag = flags.has("--body-only");
+	const copyToClipboard = flags.has("--copy");
+	const allowLossyLinks = flags.has("--allow-lossy-links");
+	const allowEmpty = flags.has("--allow-empty");
+	const noFooter = flags.has("--no-footer");
+	const verify = !flags.has("--no-verify");
 
 	switch (cmd) {
 		case "new": {
@@ -482,12 +558,25 @@ function main(): void {
 						`  Or pass --allow-lossy-links if this note is meant to be READ in Notes, not sent.`,
 				);
 			}
-			const body = buildNoteBody(title, raw, session, project);
+			if (noFooter) {
+				// `get` output piped back in brings the old footer along as body text.
+				try {
+					assertNoProvenanceLeak(raw);
+				} catch (e) {
+					die(
+						`✗ REFUSING: --no-footer was passed, but ${(e as Error).message}. To re-park an existing draft, read it with: get "<title>" --body-only --no-footer`,
+					);
+				}
+			}
+			const body = buildNoteBody(title, raw, session, project, !noFooter);
 			const id = runOsaOrDie(OSA_NEW, [folder, body]);
 			if (!isNoteId(id))
 				die(
 					`✗ SILENT-FAILURE: Notes returned no note id (got: "${id}"). The draft was NOT saved — open Notes once and re-grant Automation permission, then retry.`,
 				);
+			// Printed as soon as the note exists, so a failed read-back below cannot lose it.
+			if (noFooter)
+				console.error(provenanceNotice(session, project, nowStamp()));
 			if (verify) {
 				// Read back BY ID (not by title): macOS truncates a long note's derived NAME, so a title
 				// lookup would spuriously miss it and report a false CONTENT-MISMATCH.
@@ -612,9 +701,7 @@ end tell`;
 			break;
 		}
 		default:
-			die(
-				"usage: draft-park.ts {new <title>|get <title>|list|sticky <title>} [--session UUID] [--project NAME] [--folder NAME] [--no-verify]",
-			);
+			die(USAGE);
 	}
 }
 

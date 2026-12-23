@@ -85,7 +85,10 @@ if (!mode.startsWith("norow") && !mode.startsWith("fail")) {
     if (process.env.FAKE_FILE_SEEN) writeFileSync(process.env.FAKE_FILE_SEEN, readFileSync(file));
   }
   if (process.env.FAKE_BREAK_LEDGER) chmodSync(process.env.FAKE_BREAK_LEDGER, 0o400);
-  if (mode.endsWith("then-sleep")) await Bun.sleep(60000);
+  if (mode.endsWith("then-sleep")) {
+    if (process.env.FAKE_ROWS_WRITTEN) writeFileSync(process.env.FAKE_ROWS_WRITTEN, "");
+    await Bun.sleep(60000);
+  }
   const reportedGuid = mode === "wrong-guid" ? "TARGET-0001" : guid;
   if (reply) console.log(JSON.stringify({ ok: true, sent_guid: reportedGuid, thread_originator_guid: tog, threaded: !!tog }));
   else console.log(JSON.stringify(mode === "ok-noguid" ? { status: "sent" } : { status: "sent", id: r.id, guid: reportedGuid }));
@@ -195,18 +198,21 @@ export function envFor(c: Case, extra: Record<string, string> = {}): Record<stri
   };
 }
 
-/** Start a send, wait until the fake has started (and, for ok-then-sleep, written its row), then SIGKILL both. */
+/** Start a send, wait until the fake has started (and, for a then-sleep mode, written every row), then SIGKILL both.
+ *  A marker file says the rows are there: polling the database met the fake's write lock on a busy machine, and could
+ *  see the text row before the attachment row. */
 export async function killMidSend(c: Case, mode: string, extra: string[] = []): Promise<void> {
   const pidFile = join(c.dir, "fake.pid");
+  const rowsWritten = join(c.dir, "fake.rows-written");
   const bodyFile = join(c.dir, "body.txt");
   writeFileSync(bodyFile, "Hello from the imsg-say test.\nSecond line of the message.\n");
   const p = Bun.spawn(["bun", CLI, "send", "--to", ME, "--text-file", bodyFile, ...extra, "--json", "--confirm-timeout-s", "1"], {
-    env: envFor(c, { FAKE_MODE: mode, FAKE_PID: pidFile }),
+    env: envFor(c, { FAKE_MODE: mode, FAKE_PID: pidFile, FAKE_ROWS_WRITTEN: rowsWritten }),
     stdout: "ignore",
     stderr: "ignore",
   });
   const until = Date.now() + 10_000;
-  while (Date.now() < until && !(existsSync(pidFile) && (!mode.endsWith("then-sleep") || sentRows(c) === 1))) await Bun.sleep(100);
+  while (Date.now() < until && !(existsSync(pidFile) && (!mode.endsWith("then-sleep") || existsSync(rowsWritten)))) await Bun.sleep(100);
   p.kill("SIGKILL");
   await p.exited;
   try {

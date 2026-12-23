@@ -490,14 +490,15 @@ describe("re-review 1: already_sent only for a retry, never for a new message wi
   test("a stopped reply is retried only by the same reply target", { timeout: 30_000 }, async () => {
     const c = fresh();
     const pidFile = join(c.dir, "fake.pid");
+    const rowsWritten = join(c.dir, "fake.rows-written"); // not sentRows(): see killMidSend
     writeFileSync(join(c.dir, "body.txt"), "Yes\n");
     const p = Bun.spawn(["bun", CLI, "reply", "--to-guid", "TARGET-0001", "--text-file", join(c.dir, "body.txt"), "--json", "--confirm-timeout-s", "1"], {
-      env: envFor(c, { FAKE_MODE: "ok-then-sleep", FAKE_PID: pidFile }),
+      env: envFor(c, { FAKE_MODE: "ok-then-sleep", FAKE_PID: pidFile, FAKE_ROWS_WRITTEN: rowsWritten }),
       stdout: "ignore",
       stderr: "ignore",
     });
     const until = Date.now() + 10_000;
-    while (Date.now() < until && sentRows(c) < 1) await Bun.sleep(100);
+    while (Date.now() < until && !existsSync(rowsWritten)) await Bun.sleep(100);
     p.kill("SIGKILL");
     await p.exited;
     try {
