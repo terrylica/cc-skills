@@ -13,7 +13,7 @@
  * third-party text verbatim — client review comments, patient transcripts, Drive comments — so the
  * cut point could be chosen by someone who never touched this machine.
  */
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import {
 	chmodSync,
 	existsSync,
@@ -46,6 +46,9 @@ import {
 	UsageError,
 	zoneLabel,
 } from "./draft-park.ts";
+
+// The whole-command tests start several processes each, which can pass bun's 5 s default on a busy machine.
+setDefaultTimeout(30_000);
 
 const REAL_FOOTER = [
 	"",
