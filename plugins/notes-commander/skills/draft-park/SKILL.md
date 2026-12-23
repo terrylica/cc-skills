@@ -39,6 +39,7 @@ The engine (formatter in `scripts/lib/notes-core.ts`, unit-tested in `notes-core
 - **Read-back verify (default ON)** — after `new`, the note is read back and checked for entity leaks and content presence. `--no-verify` skips (rarely needed).
 - **A failed read is never a draft** — `get`/`sticky` stop with `✗ no draft titled …` (exit 2) for a missing title and `✗ READ-FAILED` for an empty or `missing value` body, and `get --body-only`/`--copy` refuse to emit empty sendable text; a conversion that yields nothing for a note with text stops with `✗ HTML-to-text conversion … returned nothing`. Each of these used to print nothing and exit 0.
 - **Self-heal cannot orphan a draft** — `new` deletes older same-title copies only after the new note is listed in the folder; if it is not, the older copies stay and a `⚠` says so.
+- **An unknown option is refused** — a mistyped option, a stray word (an unquoted title) or an option standing where a value belongs stops the run with exit 2 and the usage text, before Notes is touched.
 - **Empty input is refused** — `new` with an empty stdin stops before touching Notes; `--allow-empty` parks a title-only note on purpose.
 
 ## Workflow
@@ -53,6 +54,14 @@ The engine (formatter in `scripts/lib/notes-core.ts`, unit-tested in `notes-core
 
    Creates/replaces a note in the **"Claude Drafts"** folder with a provenance footer (session UUID + project + timestamp). Tell the operator: _"Draft is in Notes → Claude Drafts → <title>; edit it there, then tell me to send."_
 
+   **When a person will copy the whole note into a chat, add `--no-footer`.** The note then holds the title and the body only, so nothing has to be deleted before posting. The session, project and time go to stderr instead, as `provenance (not in the note): session … | <project> | <time>`: log that line, because the note no longer records it. Parking the same title again with or without the option replaces the note in the new form. To re-park an existing draft this way, read it with `get "<title>" --body-only --no-footer`; a body that still carries a footer is refused.
+
+   ```bash
+   CLAUDE_SESSION_ID="$CLAUDE_CODE_SESSION_ID" "$DP" new "<title>" --project "<repo-or-context>" --no-footer <<'EOF'
+   <the text to paste>
+   EOF
+   ```
+
 2. **(Optional) desktop mirror** — `"$DP" sticky "<title>"` pops a view-only Stickies note (needs Accessibility permission). Notes stays authoritative.
 
 3. **Read it back** before acting — ALWAYS re-read, since the operator may have edited it:
@@ -62,7 +71,7 @@ The engine (formatter in `scripts/lib/notes-core.ts`, unit-tested in `notes-core
    "$DP" get "<title>" --body-only  # the sendable message: no heading, the footer line attached at the end
    ```
 
-   Use `--body-only` to get exactly the text to send/paste. **The provenance footer travels with it by default** (since 2026-10-26: the session reference is mandatory on every outbound message, on every channel); `--no-footer` is the explicit opt-out for a message whose provenance must not travel. Add `--for whatsapp` to convert markdown into the channel's own syntax, and `--copy` to put the result straight on the clipboard so there is no hand-selection step to get wrong:
+   Use `--body-only` to get exactly the text to send/paste. **The provenance footer travels with it by default** (since 2026-10-26: the session reference is mandatory on every outbound message, on every channel); `--no-footer` is the explicit opt-out for a message whose provenance must not travel. A note parked with `new --no-footer` has no line to attach, so `--body-only`, `--for` and `--copy` refuse it unless `--no-footer` is passed to `get` too. Add `--for whatsapp` to convert markdown into the channel's own syntax, and `--copy` to put the result straight on the clipboard so there is no hand-selection step to get wrong:
 
    ```bash
    "$DP" get "<title>" --for whatsapp --copy   # sendable text → clipboard, warnings on stderr
@@ -99,13 +108,15 @@ Only if that variable is empty: the `statusline-tools:session-info` skill report
 ## Rules
 
 - **Never send/commit from memory** — always `get` the note first; the operator may have changed it.
-- **Never hand-copy the note out of the Notes UI; use `--body-only` (or `--copy`).** The footer is attached ONCE, at the end, by the tool. The body itself must never contain one (a stray or quoted footer is refused), and `--no-footer` strips it when a message's provenance must not travel. Before 2026-10-26 the footer was always stripped (the 2026-08-17 incident); the operator then made it mandatory.
+- **Never hand-copy a note with a footer out of the Notes UI; use `--body-only` (or `--copy`), or park it with `new --no-footer` when a person will copy it by hand.** The footer is attached ONCE, at the end, by the tool. The body itself must never contain one (a stray or quoted footer is refused), and `--no-footer` strips it when a message's provenance must not travel. Before 2026-10-26 the footer was always stripped (the 2026-08-17 incident); the operator then made it mandatory.
 - **Write URLs inline, never as `[label](url)`, in anything you intend to SEND.** Notes stores the href but its AppleScript getter strips it, so the URL cannot come back. `new` refuses such links with the inline form to use instead; `--allow-lossy-links` overrides for a note meant to be read in Notes rather than sent.
 - Notes is the source of truth. Stickies cannot be read back (no AppleScript dictionary), so never treat a sticky as the live draft.
 - There is no scriptable deep-link to a specific note (`open x-coredata://…` fails; `applenotes:` links are UI-only) — reference drafts by **folder + title**.
 - First run prompts once for Automation permission to control Notes.
 
 ## Evolution log
+
+- **2026-12-23 — `new --no-footer`, and unknown options are refused.** _Trigger_: a note that is pasted whole into a chat carried its `Parked by Claude Code` line along; the operator approved an option to leave it out. _Change_: `new --no-footer` ends the note at the body's last line and prints the provenance to stderr; without the option nothing changes. `new` used to accept `--no-footer` and ignore it, like every option it did not know, so `parseCli()` now refuses what it does not recognise. _Evidence_: unit tests, plus the whole command run against a stand-in for `osascript` and `textutil`; not run against Notes itself.
 
 - **2026-11-11 — the footer stamped British Columbia time "MST".** _Trigger_: the operator read a parked weekly scrum note whose footer ended `15:02 MST` and said "MST is wrong denotation but PCT as we had enforced". _Root cause_: `nowStamp()` printed `date +%Z`, and macOS's zone database labels B.C.'s permanent UTC−7 (since 2026-11-01) "MST"; the tlg footer and the statusline were corrected in v34.13.0 and this footer was missed. _Fix_: the wall clock still comes from the system's `date`; only the label is corrected by the pure `zoneLabel()` / `stampFrom()` (America/Vancouver or Canada/Pacific, on or after 2026-11-01 09:00 UTC, at UTC−7 → "PCT"). A host whose zone data predates the change reads PST an hour off, and that label is left visible. _Evidence_: 5 new unit tests (the Mac's real `MST -0700` output, the pre-change PDT/PST, the stale-host PST, Phoenix and Edmonton, malformed output); notes-commander 99 pass, 0 fail.
 
