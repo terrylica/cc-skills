@@ -1,3 +1,30 @@
+# [35.12.0](https://github.com/terrylica/cc-skills/compare/v35.11.1...v35.12.0) (2026-12-23)
+
+
+### Features
+
+* **notes-commander:** draft-park new --no-footer ([#67](https://github.com/terrylica/cc-skills/issues/67)) ([5a2141b](https://github.com/terrylica/cc-skills/commit/5a2141bdf34062417cf8c6642bafe709ca2a11dd))
+
+* feat(notes-commander): draft-park new --no-footer
+
+A parked note ends with a provenance footer. When a person copies the whole note and pastes it into a chat, that line goes out with it. `new --no-footer` leaves the footer out: the note holds the title and the body only, with no separator and no trailing blank line. The session, project and time are printed to stderr instead, so the caller can still log them. Without the option the note is unchanged.
+
+- A body that already carries a footer is refused with `--no-footer`, so piping `get` output back in cannot bring the line along.
+- `get --body-only`, `--for` and `--copy` still refuse a note without a footer unless `--no-footer` is passed to `get` too; the message now says why.
+- An unknown option, a stray word or an option standing where a value or the title belongs now stops the run with exit 2 before Notes is touched. Unknown options used to be skipped in silence, and `new` ignored `--no-footer` the same way.
+
+* test(gmail-commander): consent test runs on Linux
+
+The browser-consent test faked only macOS's `open`. On Linux the CLI uses `xdg-open`, and only when a display is set, so the test timed out there and `repo:check` could not pass. The fixture now fakes both openers and sets DISPLAY; the fake comes first on PATH, so no real browser is opened.
+
+* test(tlg): stopped-send tests wait on a marker file
+
+The tests that stop a send half-way polled the fixture database to learn when the fake tool had written its rows. On a busy machine the poll met the fake's write lock and failed with "database is locked", which made `repo:check` red; it could also see the text row before the attachment row. The fake now writes a marker file once every row is in, and the tests wait for that.
+
+* test(notes-commander): allow slow process starts
+
+The whole-command draft-park tests start several processes each, so on a busy machine they could pass the 5 s default limit. They get 30 s, as the tlg command tests do.
+
 ## [35.11.1](https://github.com/terrylica/cc-skills/compare/v35.11.0...v35.11.1) (2026-12-15)
 
 
