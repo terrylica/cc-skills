@@ -8,7 +8,7 @@
  * Run: `bun test` inside scripts/gmail-cli/
  */
 import { describe, expect, test } from "bun:test";
-import { encodeAddressHeader, encodeMimeHeader } from "./gmail-drafts.ts";
+import { encodeAddressHeader, encodeMimeHeader, renderDraftBodies } from "./gmail-drafts.ts";
 
 // Decode an RFC 2047 header back to its original string (B-encoded words only),
 // mirroring what a conforming mail client does on display.
@@ -75,4 +75,11 @@ describe("encodeAddressHeader", () => {
       '"Dr. Jane Q. Smith Inc." <a@b.com>',
     );
   });
+});
+
+test("the gmail CLI's own draft command makes no lists: a title stays a line of text", () => {
+  const { html: cli, plain: text } = renderDraftBodies("Dr. Example,\n\nOK. Thanks.\n- one");
+  expect(cli).not.toMatch(/<(?:ul|ol|li)\b/);
+  expect(cli).toContain("Dr. Example,<br>");
+  expect(text).toBe("Dr. Example,\n\nOK. Thanks.\n- one");
 });
