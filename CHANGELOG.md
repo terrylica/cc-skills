@@ -1,3 +1,18 @@
+## [35.13.1](https://github.com/terrylica/cc-skills/compare/v35.13.0...v35.13.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* **gmail-commander:** a greeting never gets a bullet ([#69](https://github.com/terrylica/cc-skills/issues/69)) ([606282b](https://github.com/terrylica/cc-skills/commit/606282b1c8983efb196597983d425a3dc7779687))
+
+The draft builder took any one to three letters followed by "." or ")" at the start of a line for a list marker. "Dr. Example," became a one-item list and arrived with a bullet in front of it, and so did "OK. We agree", a lone "1." and a wrapped line that happened to begin that way. One line cannot tell a marker from the end of a sentence, so the rule now asks for evidence: `-`, `*`, `+` and `•` are explicit, while numbers and letters count only in sequence.
+
+- New scripts/body-lists.ts holds the one rule. There is no list of titles in it; a word is never evidence.
+- Sequences are 1. 2., a. b. or i. ii., laid out as a list: starting at the first value, opening the paragraph, or after a colon. They may span blank lines, wrapped lines, bullets and a nested sequence. Initials in front of names are not a list.
+- An item that keeps its letter or number as text shows no bullet beside it. A numbered list with gaps keeps the numbers written; it used to be renumbered.
+- Before upload the finished html is compared with the body: the same list items in number, words and order, and a paragraph opening with a greeting or title must be a paragraph. With --html only a bulleted greeting is refused. A refusal says what to change.
+- The draft guard's test gate runs the new suite and refuses when a suite file is missing. The gmail CLI's own draft command makes no lists and needed no change; a test now says so.
+
 # [35.13.0](https://github.com/terrylica/cc-skills/compare/v35.12.0...v35.13.0) (2026-12-25)
 
 
