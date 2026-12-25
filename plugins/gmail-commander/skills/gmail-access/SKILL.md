@@ -343,6 +343,20 @@ The HTML part reads `The handbook says "<i>Every release needs two reviewers</i>
 - links, `**bold**` and `*italic*` inside a quotation still render, but emphasis or a named link must open and close on the same side of the marker: `*he said <q>"yes"</q> loudly*` shows its asterisks, because the text is split at the quotation; the GitHub and Google link steps leave a marked quotation verbatim, as they leave `>` lines;
 - with `--html` the authored part is yours: the builder still strips the markers from the plain part and checks it, but does not check the authored html.
 
+### Lists: what gets a bullet, and what never does (since 2026-12-25)
+
+An ordinary paragraph is never a list, whatever word opens it: "Dr. Example,", "OK. We agree." and a lone "1. only one point" arrive as paragraphs, and so does a wrapped line that happens to begin that way. The builder asks for evidence:
+
+| In the body file | In the email |
+| --- | --- |
+| lines starting `- `, `* `, `+ ` or `• `, even one alone | a bulleted list; "Q1" or "(a)" after the bullet stays as written |
+| two or more numbers in sequence, `1. 2.` or `1) 2)`, starting at 1, opening the paragraph, or after a line ending in ":" | a numbered list |
+| numbers with gaps, `1. 3.`, or bracketed letters, `a) c)`, in one paragraph that they open, or after a line ending in ":" | a list that keeps the numbers or letters written |
+| two or more letters or Roman numerals in sequence, `a. b.` or `i. ii.`, placed the same way | a list that shows the letters and no bullet |
+| anything else | a paragraph |
+
+Three things to know when writing. A sentence wrapped so that one line begins "1." and a later one "2." cannot be told from a list, so write each paragraph as one line. Numbers with a blank line between them and a gap, `1.` then `3.`, stay paragraphs that show their numbers. A capital letter and a full stop can be an initial: a paragraph whose first line is "A. Example," is a salutation, "J. Example" above "K. Sample" is not a list, and an "A." "B." list after a lead-in line needs that line to end in ":". Two such lines whose initials happen to run A., B. do read as a lettered list, so write those names in full. For a list of one, write `- `; a `- ` opening a line always makes a bullet, a dash before a signature included. Put a blank line between a list and the paragraph after it, or that paragraph joins the last item. Before upload the builder compares the finished HTML with the body and refuses (exit 1, nothing uploaded, the message says what to change) when the list items differ in number, words or order, or a paragraph opening with a greeting or title did not arrive as a paragraph. In an authored `--html` part only a greeting of the body shown as a list item is refused. The rule: `scripts/body-lists.ts`. The CLI's own `gmail draft` makes no lists at all; it keeps your line breaks.
+
 ### The command
 
 ```bash
