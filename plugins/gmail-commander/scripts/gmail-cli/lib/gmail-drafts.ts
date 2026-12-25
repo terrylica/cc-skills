@@ -15,6 +15,15 @@
 import type { gmail_v1 } from "@googleapis/gmail";
 import { basename } from "node:path";
 import { splitInlineQuotes } from "./inline-quotes.ts";
+import {
+  assertMessageNotPrivate,
+  headersArePrivate,
+  loadPrivateAddresses,
+  privateThreads,
+  screening,
+  withheldLine,
+} from "./private-addresses.ts";
+import { clientThreadSource } from "./gmail.ts";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // MIME builder (private helpers used by createDraft / updateDraft)
@@ -355,16 +364,26 @@ export interface DraftSummary {
  */
 export async function listDrafts(
   client: gmail_v1.Gmail,
-  maxResults: number = 20
+  maxResults: number = 20,
+  onWithheld: (count: number) => void = (n) => {
+    if (n > 0) console.error(withheldLine(n, "draft"));
+  },
 ): Promise<DraftSummary[]> {
+  const list = loadPrivateAddresses();
   const res = await client.users.drafts.list({
     userId: "me",
     maxResults,
   });
 
-  const drafts = res.data.drafts ?? [];
+  const listed = (res.data.drafts ?? []).filter((d) => d.id);
+  // Private addresses: a draft in a private thread is left out before its metadata is fetched.
+  let drafts = listed;
+  if (screening(list)) {
+    const hidden = await privateThreads(clientThreadSource(client), listed.map((d) => d.message?.threadId ?? ""), list);
+    drafts = listed.filter((d) => d.message?.threadId && !hidden.has(d.message.threadId));
+  }
 
-  return Promise.all(
+  const out = await Promise.all(
     drafts.map(async (d) => {
       const detail = await client.users.drafts.get({
         userId: "me",
@@ -372,6 +391,8 @@ export async function listDrafts(
         format: "metadata",
       });
       const headers = detail.data.message?.payload?.headers ?? [];
+      // A draft whose own headers name a private address (a thread the screen raced) is left out too.
+      if (headersArePrivate(headers, list)) return null;
       const getH = (name: string) =>
         headers.find((h) => h.name?.toLowerCase() === name.toLowerCase())?.value ?? "";
 
@@ -387,6 +408,9 @@ export async function listDrafts(
       };
     })
   );
+  const shown = out.filter((d): d is DraftSummary => d !== null);
+  onWithheld(listed.length - shown.length);
+  return shown;
 }
 
 /**
@@ -444,6 +468,8 @@ export async function createDraft(
   // If replying, get the original message's thread, Message-ID, References,
   // and recipient headers
   if (options.replyToMessageId) {
+    // Private addresses: refuse to reply into a private thread before its headers are read.
+    await assertMessageNotPrivate(clientThreadSource(client), options.replyToMessageId, loadPrivateAddresses());
     const original = await client.users.messages.get({
       userId: "me",
       id: options.replyToMessageId,

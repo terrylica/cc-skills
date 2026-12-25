@@ -2,7 +2,13 @@
  * Lingering drafts: find the drafts a new draft makes stale, and audit an account for drafts that
  * are no longer in play. Shared by `gmail-draft.ts` (checked on every run) and
  * `gmail-drafts-audit.ts` (a standalone sweep). Pure logic plus one fetch helper that takes the
- * caller's API function, so this file has no imports and runs with bare `bun`.
+ * caller's API function, so this file imports only `gmail-cli/lib/private-addresses.ts` (Node built-ins
+ * only) and runs with bare `bun`.
+ *
+ * PRIVATE ADDRESSES: with a private-address list in force, `listDraftMeta` marks each draft whose own
+ * headers name a listed address `private`, and the checks never compare against, report or flag one.
+ * Callers then screen the THREADS of whatever they are about to print or delete (`privateThreads`),
+ * because a draft can sit in a private thread without naming the address itself.
  *
  * WHY (2026-11-21): a batch of emails to one person was re-ranked and redrafted. Each email is a
  * NEW message, not a reply, so each draft sat in its own thread and the one-draft-per-thread check
@@ -24,8 +30,12 @@
  * new email to an assistant (review finding, 2026-11-21).
  */
 
+import { SCREEN_HEADERS, headersArePrivate, type PrivateAddresses } from "./gmail-cli/lib/private-addresses.ts";
+
 /** What the checks need to know about one draft. `date` is Gmail's internalDate in ms. */
 export interface DraftMeta {
+  /** Its own headers name a private address: never compared with, reported or flagged. */
+  private?: boolean;
   id: string;
   threadId?: string | undefined;
   from: string;
@@ -73,7 +83,7 @@ export function findLingering(created: DraftMeta, others: DraftMeta[]): Lingerin
   const to = recipients(created);
   const key = subjectKey(created.subject);
   for (const d of others) {
-    if (d.id === created.id) continue;
+    if (d.id === created.id || d.private) continue;
     if (created.threadId && d.threadId === created.threadId) continue;
     if (!from || sender(d) !== from || !overlap(to, recipients(d))) continue;
     if (key && subjectKey(d.subject) === key && isReply(d.subject) === isReply(created.subject)) out.superseded.push(d);
@@ -96,7 +106,8 @@ export interface Audit {
  * batch manifest); a kept draft is never flagged. Without a keep list only `superseded` is reported,
  * because a different subject alone does not prove a draft is out of play.
  */
-export function auditDrafts(drafts: DraftMeta[], keep: Set<string> = new Set()): Audit {
+export function auditDrafts(everyDraft: DraftMeta[], keep: Set<string> = new Set()): Audit {
+  const drafts = everyDraft.filter((d) => !d.private);
   const superseded: Audit["superseded"] = [];
   const flagged = new Set<string>();
   for (const d of drafts) {
@@ -113,17 +124,29 @@ export function auditDrafts(drafts: DraftMeta[], keep: Set<string> = new Set()):
   const outOfPlay = drafts.filter(
     (d) => !keep.has(d.id) && !flagged.has(d.id) && kept.some((k) => sender(k) === sender(d) && overlap(recipients(k), recipients(d))),
   );
-  const present = new Set(drafts.map((d) => d.id));
+  // A kept draft that is private is present, just not shown: never report it as missing.
+  const present = new Set(everyDraft.map((d) => d.id));
   return { superseded, outOfPlay, missingKept: [...keep].filter((id) => !present.has(id)) };
 }
 
 type Api = (path: string) => Promise<Record<string, unknown>>;
 
+/**
+ * The drafts whose thread is not private, for a caller about to print or delete them. `screen`
+ * returns the private thread ids among those it is given (`privateThreads` over a ThreadSource). A
+ * draft with no thread id cannot be screened and is dropped.
+ */
+export async function withoutPrivateThreads(drafts: DraftMeta[], screen: (threadIds: string[]) => Promise<Set<string>>): Promise<DraftMeta[]> {
+  if (drafts.length === 0) return drafts;
+  const hidden = await screen(drafts.map((d) => d.threadId ?? ""));
+  return drafts.filter((d) => d.threadId && !hidden.has(d.threadId));
+}
+
 /** Hard ceiling on drafts read per run, so a huge Drafts folder cannot turn one draft into minutes. */
 export const MAX_DRAFTS_SCANNED = 500;
 
 /** List every draft (paged) with the headers the checks need. Throws when Gmail cannot be read. */
-export async function listDraftMeta(api: Api, concurrency = 8): Promise<DraftMeta[]> {
+export async function listDraftMeta(api: Api, concurrency = 8, privateList: PrivateAddresses | null = null): Promise<DraftMeta[]> {
   const ids: string[] = [];
   let pageToken: string | undefined;
   do {
@@ -137,14 +160,17 @@ export async function listDraftMeta(api: Api, concurrency = 8): Promise<DraftMet
   // A partial read must never pass as clean: the earlier versions may be in the part not read.
   if (pageToken) throw new Error(`more than ${MAX_DRAFTS_SCANNED} drafts; only part of the Drafts folder could be checked`);
   const out: DraftMeta[] = [];
-  const headers = ["From", "To", "Cc", "Subject"].map((h) => `metadataHeaders=${h}`).join("&");
+  const headers = SCREEN_HEADERS.map((h) => `metadataHeaders=${encodeURIComponent(h)}`).join("&");
   for (let i = 0; i < Math.min(ids.length, MAX_DRAFTS_SCANNED); i += concurrency) {
     const batch = ids.slice(i, i + concurrency);
     const got = await Promise.all(batch.map((id) => api(`drafts/${id}?format=metadata&${headers}`)));
     for (const d of got) {
       const m = (d.message ?? {}) as { threadId?: string; internalDate?: string; payload?: { headers?: Array<{ name: string; value: string }> } };
-      const h = Object.fromEntries((m.payload?.headers ?? []).map((x) => [x.name.toLowerCase(), x.value]));
-      out.push({ id: d.id as string, threadId: m.threadId, from: h.from ?? "", to: h.to ?? "", cc: h.cc ?? "", subject: h.subject ?? "", date: Number(m.internalDate ?? 0) });
+      const raw = m.payload?.headers ?? [];
+      const h = Object.fromEntries(raw.map((x) => [x.name.toLowerCase(), x.value]));
+      const meta: DraftMeta = { id: d.id as string, threadId: m.threadId, from: h.from ?? "", to: h.to ?? "", cc: h.cc ?? "", subject: h.subject ?? "", date: Number(m.internalDate ?? 0) };
+      if (headersArePrivate(raw, privateList)) meta.private = true;
+      out.push(meta);
     }
   }
   return out;
