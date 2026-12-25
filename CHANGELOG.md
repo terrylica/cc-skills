@@ -1,3 +1,18 @@
+# [35.13.0](https://github.com/terrylica/cc-skills/compare/v35.12.0...v35.13.0) (2026-12-25)
+
+
+### Features
+
+* **gmail-commander:** private addresses, mail only the owner reads ([#68](https://github.com/terrylica/cc-skills/issues/68)) ([0a7d7a2](https://github.com/terrylica/cc-skills/commit/0a7d7a2335ff2b12307d2d8aade265f65bfc79f4))
+
+Mail to, from or forwarded from an address listed in a private local file (~/.claude/tools/gmail-private-addresses.txt, one bare address per line, # comments) is never shown to an agent by any tool in the plugin. The decision is made from thread metadata (screened headers, no body or snippet) before anything else is fetched, and a thread holding one such message is skipped whole. Lists and searches leave it out and print only a count; a direct read or reply is refused with exit 5; a list file that exists but cannot be read or parsed refuses with exit 6; no file means no change. This is a rule in the tool, not a lock: the token can still read everything.
+
+- New scripts/gmail-cli/lib/private-addresses.ts (Node built-ins only): file loading, matching (case, plus-addressing, gmail.com dots, encoded display names, quoted forwards), thread screening over the googleapis client or raw REST.
+- gmail CLI: list, search, read (with images and attachments), export, drafts and draft --reply-to all screen through it.
+- gmail-draft.ts --reply-to refuses a private thread; the lingering check and gmail-drafts-audit.ts never compare, list, flag or prune a private draft.
+- attribution-parse.ts --id refuses before the body is fetched; the bot shows a refusal as a message, never an empty read view.
+- Offline tests for every path, including that ordinary mail still comes through and that no private body or snippet is fetched.
+
 # [35.12.0](https://github.com/terrylica/cc-skills/compare/v35.11.1...v35.12.0) (2026-12-23)
 
 
