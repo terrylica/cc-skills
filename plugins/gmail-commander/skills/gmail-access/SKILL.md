@@ -265,6 +265,42 @@ $GMAIL_CLI draft-update <draft_id> --to "user@example.com" --from "me@example.co
   --subject "Same subject" --body-file ./revised-body.txt
 ```
 
+### Private addresses: mail only the owner reads
+
+The owner can list addresses whose mail an agent must never see. Mail to, from or forwarded from a listed address is skipped by every read path in this plugin: the `gmail` CLI (`list`, `search`, `read`, `export`, `drafts`, `--save-images`, `--save-attachments`, `draft --reply-to`), `gmail-draft.ts --reply-to`, the lingering-drafts check in `gmail-draft.ts`, `gmail-drafts-audit.ts`, `attribution-parse.ts --id`, and the Telegram bot (which reads through the CLI).
+
+**This is a rule in the tool, not a lock.** The OAuth token can still read every message. Only this plugin's own tools refuse, so never reach the mail another way (a raw API call, another client, the web UI through a browser) to get round it. When a tool refuses or leaves something out, tell the operator the count and stop; do not try to learn what it was.
+
+**The file**: `~/.claude/tools/gmail-private-addresses.txt`, kept private on the machine and never committed anywhere. Each line holds one bare address (`owner@example.com`, not `Name <owner@example.com>`). Blank lines and lines starting with `#` are ignored, and case does not matter. `GMAIL_PRIVATE_ADDRESSES_FILE` points the tools at another file, for tests only.
+
+```text
+# Mail to, from or forwarded from these addresses is for the owner only.
+owner@example.com
+```
+
+| State of the file                                      | What every tool does                                                    |
+| ------------------------------------------------------ | ----------------------------------------------------------------------- |
+| Does not exist                                         | Behaves as before: no screening, no extra API calls                     |
+| Exists and parses (even with no addresses)             | Screens as below                                                        |
+| Exists but cannot be read, or a line is not an address | Refuses with **exit 6**, before any token is used, naming only the line number |
+
+**What counts as private.** A message counts as private when a listed address appears in any of `From`, `To`, `Cc`, `Bcc`, `Reply-To`, `Sender`, `Return-Path`, `Delivered-To`, `X-Original-To`, `X-Gm-Original-To`, `X-Forwarded-To`, `X-Forwarded-For`, `X-Original-From`, `X-Original-Sender`, the `Resent-*` headers or `Subject`. Display names count too, including RFC 2047-encoded ones, so `"owner@example.com via Team" <team@example.org>` matches. Matching ignores case. A listed address also matches its plus-addressed forms (`owner+news@example.com`), and at gmail.com dots in the local part are ignored. **A thread that holds one private message is skipped whole.**
+
+**Metadata first.** A thread's headers are fetched without bodies or snippets, and the decision is made from them. Only a thread that passes has its snippets fetched, which are then scanned for a forwarded copy (`---------- Forwarded message --------- From: … <owner@example.com>`). A direct read also scans the fetched body before printing anything, and `export` drops the whole thread of any message whose body holds a forwarded copy. One limit remains: `read` scans only the body of the message it reads. A copy forwarded deep inside a sibling's body, past that sibling's snippet, therefore does not hide the message being read.
+
+| Path                                                  | Private mail                                                                                      |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `read`, `read --save-images/--save-attachments`       | Refused with **exit 5**; nothing is printed or downloaded, and the body is never fetched           |
+| `draft --reply-to`, `gmail-draft.ts --reply-to`       | Refused with **exit 5** before the parent's headers are read; no draft is made                    |
+| `attribution-parse.ts --id`                           | Refused with **exit 5** before the body is fetched                                                |
+| `list`, `search`, `drafts`                            | Left out; one stderr line gives the count (`2 messages left out: …`), never a subject or sender. `--json` stays a plain array |
+| `export`                                              | Left out of the file; the count goes to stderr                                                    |
+| `gmail-draft.ts` lingering check, `gmail-drafts-audit.ts` | Never compared with, listed, flagged or pruned; the count goes to stderr (the audit's JSON also has `withheld`) |
+| Bot `/inbox`, `/search`, `/digest`, `/drafts`         | Left out by the CLI                                                                               |
+| Bot `/read`, read button, free-text `read_email`      | Answered with "This message is private: only the owner reads it."                                 |
+
+The bot runs on its own host, so the list protects it only when the same file is on that host.
+
 ### `drafts --json` field names
 
 The identifier field is **`draftId`**, not `id`. A `.id` selector silently yields `null` for every row rather than erroring, so a jq pipeline built on it looks like it worked and hands you nothing:

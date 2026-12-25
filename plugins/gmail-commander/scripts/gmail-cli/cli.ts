@@ -25,6 +25,7 @@ import {
   printProgress,
 } from "./lib/index.ts";
 import type { SavedImage, SavedAttachment } from "./lib/types.ts";
+import { PrivateListError, PrivateMessageError, loadPrivateAddresses } from "./lib/private-addresses.ts";
 
 /**
  * Resolve the email body from --body OR --body-file (mutually exclusive).
@@ -141,6 +142,17 @@ OPTIONS:
                     multiple attachments. MIME type guessed from extension.
   --reply-to        Message ID to reply to (for draft/draft-update)
 
+PRIVATE ADDRESSES:
+  Mail to, from or forwarded from an address listed in
+  ~/.claude/tools/gmail-private-addresses.txt (one address per line, # comments)
+  is never shown: list, search, export and drafts leave its whole thread out and
+  print only a count on stderr; read (and draft --reply-to) refuses with exit 5.
+  A list file that exists but cannot be read or parsed refuses with exit 6. No
+  file: no screening. A rule in this tool, not a lock on the mailbox.
+
+EXIT CODES:
+  0 ok · 1 error · 5 refused: private message · 6 private-address list unreadable
+
 ENVIRONMENT:
   GMAIL_OP_UUID     1Password item UUID for OAuth credentials (required)
   GMAIL_OP_VAULT    1Password vault (default: Employee)
@@ -216,6 +228,9 @@ async function main() {
   const asJson = values.json;
 
   try {
+    // Private addresses: a list file that exists but cannot be read or parsed refuses every command
+    // that could show mail, before the token is touched. Each read path also screens on its own.
+    if (command !== "auth" && command !== "draft-delete") loadPrivateAddresses();
     const client = await createGmailClient();
 
     switch (command) {
@@ -436,6 +451,10 @@ async function main() {
         process.exit(1);
     }
   } catch (error) {
+    if (error instanceof PrivateMessageError || error instanceof PrivateListError) {
+      console.error(error.message);
+      process.exit(error.exitCode);
+    }
     console.error("Error:", formatError(error));
     process.exit(1);
   }

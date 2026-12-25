@@ -128,7 +128,18 @@
  * check could not read the Drafts folder.
  */
 
-import { describe as describeDraft, findLingering, listDraftMeta } from "./lingering-drafts.ts";
+import { describe as describeDraft, findLingering, listDraftMeta, withoutPrivateThreads } from "./lingering-drafts.ts";
+import {
+  PRIVATE_EXIT,
+  PRIVATE_LIST_EXIT,
+  PrivateMessageError,
+  assertMessageNotPrivate,
+  loadPrivateAddresses,
+  privateThreads,
+  restThreadSource,
+  withheldLine,
+  type PrivateAddresses,
+} from "./gmail-cli/lib/private-addresses.ts";
 import { GITHUB_LOGIN, GITHUB_REPO_SLUG, prepareGithubLinks } from "./github-links.ts";
 import { addGoogleAuthuser, GOOGLE_AUTHUSER_EMAIL } from "./google-authuser.ts";
 import {
@@ -1464,7 +1475,16 @@ if (import.meta.main) {
     process.exit(1);
   }
   const { plain, html, authoredHtml, blocks } = parts;
+  // Private addresses (see gmail-cli/lib/private-addresses.ts): an unreadable list refuses the run.
+  let privateList: PrivateAddresses | null;
+  try {
+    privateList = loadPrivateAddresses();
+  } catch (e) {
+    console.error((e as Error).message);
+    process.exit(PRIVATE_LIST_EXIT);
+  }
   const at = await accessToken(args.account);
+  const screenThreads = (threadIds: string[]) => privateThreads(restThreadSource((path) => api(at, path)), threadIds, privateList);
 
   let threadId: string | undefined;
   let subject = args.subject;
@@ -1472,6 +1492,14 @@ if (import.meta.main) {
   let references: string | undefined;
   let inheritedTo: string | undefined;
   if (args.replyTo) {
+    // Refuse to reply into a private thread, decided from its metadata before the parent is read.
+    try {
+      await assertMessageNotPrivate(restThreadSource((path) => api(at, path)), args.replyTo, privateList);
+    } catch (e) {
+      if (!(e instanceof PrivateMessageError)) throw e;
+      console.error(e.message);
+      process.exit(PRIVATE_EXIT);
+    }
     const m = await api(
       at,
       `messages/${args.replyTo}?format=metadata&metadataHeaders=Message-ID&metadataHeaders=References&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=Reply-To`,
@@ -1591,20 +1619,24 @@ if (import.meta.main) {
   let related: ReturnType<typeof findLingering>["related"] = [];
   let lingeringError: string | null = null;
   try {
-    const all = await listDraftMeta((path) => api(at, path));
+    const all = await listDraftMeta((path) => api(at, path), 8, privateList);
     // Compare the draft as Gmail STORED it, not as it was asked for: Gmail rewrites a From that is
     // not one of the account's send-as aliases to the account's own address (measured 2026-11-21),
     // and the earlier versions were stored the same way.
     const stored = all.find((d) => d.id === createdDraftId);
     if (!stored) throw new Error(`the new draft ${createdDraftId} is not in the Drafts listing, so nothing could be compared with it`);
-    const found = findLingering(stored, all.filter((d) => d.id !== args.replace));
+    const raw = findLingering(stored, all.filter((d) => d.id !== args.replace));
+    // Only drafts outside private threads are ever printed or deleted; the rest are counted.
+    const found = { superseded: await withoutPrivateThreads(raw.superseded, screenThreads), related: await withoutPrivateThreads(raw.related, screenThreads) };
+    const withheld = all.filter((d) => d.private && d.id !== stored.id).length + raw.superseded.length - found.superseded.length + raw.related.length - found.related.length;
+    if (withheld > 0) console.error(withheldLine(withheld, "draft") + " They are neither listed nor pruned here.");
     related = found.related;
     if (args.pruneSuperseded) {
       for (const d of found.superseded) {
         await api(at, `drafts/${d.id}`, "DELETE");
         pruned.push(d.id);
       }
-      const left = new Set((await listDraftMeta((path) => api(at, path))).map((d) => d.id));
+      const left = new Set((await listDraftMeta((path) => api(at, path), 8, privateList)).map((d) => d.id));
       superseded = found.superseded.filter((d) => left.has(d.id));
     } else {
       superseded = found.superseded;

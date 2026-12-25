@@ -79,15 +79,21 @@ export interface SavedToken {
 export interface ListOptions {
   maxResults: number;
   labelIds?: string[];
+  /** Told how many messages were left out as private (default: one line on stderr). */
+  onWithheld?: (count: number) => void;
 }
 
 export interface SearchOptions {
   query: string;
   maxResults: number;
+  /** Told how many messages were left out as private (default: one line on stderr). */
+  onWithheld?: (count: number) => void;
 }
 
 export interface ExportOptions {
   query: string;
   outputPath: string;
   maxResults: number;
+  /** Told how many messages were left out as private (default: one line on stderr). */
+  onWithheld?: (count: number) => void;
 }

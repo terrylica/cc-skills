@@ -102,6 +102,7 @@ When the refresh token expires, the CLI reports `invalid_grant`. Fix for the CLI
 | `GMAIL_OAUTH_CLIENT_FILE`     | CLI                              | No       | Client JSON from Google Cloud Console; replaces 1Password                     |
 | `GMAIL_ALLOW_BROWSER_CONSENT` | CLI                              | No       | `1` lets a non-interactive process open the consent page                      |
 | `GMAIL_LAUNCHER_TRACE`        | `scripts/gmail-cli/gmail`        | No       | `1` prints which route the launcher took (binary or source) to stderr         |
+| `GMAIL_PRIVATE_ADDRESSES_FILE` | every read path                 | No       | Tests only: another private-address list than `~/.claude/tools/gmail-private-addresses.txt` |
 | `TELEGRAM_BOT_TOKEN`          | `lib/bot-factory.ts`, formatting | Bot      | Telegram bot token                                                            |
 | `TELEGRAM_CHAT_ID`            | `lib/bot-factory.ts`, formatting | Bot      | The one authorized chat ID                                                    |
 | `HAIKU_MODEL`                 | `lib/agent-router.ts`, commands  | Bot      | Claude model for triage and free-text routing                                 |
@@ -139,12 +140,16 @@ bun $HOME/.claude/plugins/marketplaces/cc-skills/plugins/gmail-commander/scripts
   [--github-access-ok '<reason>'] [--no-github-access-note]
   [--google-authuser <work address>]  # Google file links open in this signed-in account
 # stdout: {"draftId":"…","threadId":"…","account":"…","replaced":…,"attachments":[…],"pruned":[…],"superseded":[…],"related":[…],"lingeringCheck":"ok","githubAccess":{…},"accessNote":"…","googleAuthuser":{"email":"…","links":N}|null}
-# exit: 0 clean · 1 failed · 3 earlier versions still linger · 4 the lingering check could not read the folder
+# exit: 0 clean · 1 failed · 3 earlier versions still linger · 4 the lingering check could not read the folder · 5 --reply-to a private thread · 6 private-address list unreadable
 ```
 
 **GitHub issue links (2026-11-25).** Issue references become short links (`#12`, `acme/handbook#12`), every private repository linked is checked with `gh` for each `--github-reader` (the run refuses when one cannot open it), and the email gets a note that the links need access. Logic in `scripts/github-links.ts`; the rules: [`skills/gmail-access/SKILL.md`](./skills/gmail-access/SKILL.md) § "GitHub issue links".
 
 **No earlier version may linger (2026-11-21).** Every run compares the new draft with every other draft in the account (`scripts/lingering-drafts.ts`): the same sender, a shared recipient and the same subject, once Braille Tally cells and `Re:` are ignored, is an earlier version; another subject to the same people is reported as `related`. For a batch whose drafts in play are listed in a manifest, `scripts/gmail-drafts-audit.ts --account <tokenbase> --keep-file <manifest> [--prune]` flags everything else from the same sender to the same people. Procedure: [`skills/gmail-access/SKILL.md`](./skills/gmail-access/SKILL.md) § "No earlier version may linger".
+
+## Private addresses: mail only the owner reads (2026-12-25)
+
+Mail to, from or forwarded from an address listed in `~/.claude/tools/gmail-private-addresses.txt` (one bare address per line, `#` comments) is never shown to an agent by any tool here. Lists and searches leave out the whole thread and give only a count on stderr. A direct read or reply is refused with **exit 5**. A list file that exists but cannot be read or parsed refuses every read with **exit 6**. With no file, nothing changes. The decision is made from thread metadata (screened headers, no bodies or snippets) before a body or snippet is fetched. **This is a rule in the tool, not a lock**: the token can still read everything. Logic and adapters: `scripts/gmail-cli/lib/private-addresses.ts`, imported by the CLI library, `gmail-draft.ts`, `lingering-drafts.ts`, `gmail-drafts-audit.ts`, `attribution-parse.ts` and the bot's `lib/gmail-client.ts`. Any new read path must screen through it too. Tests: `scripts/gmail-cli/lib/private-addresses.test.ts` and `scripts/private-addresses.test.ts`. The headers, matching rules and per-path behaviour: [`skills/gmail-access/SKILL.md`](./skills/gmail-access/SKILL.md) § "Private addresses". Never commit a real address: tests and docs use example.com.
 
 ## Nothing here sends mail: send guard and the token directory
 
