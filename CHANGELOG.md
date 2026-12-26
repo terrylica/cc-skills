@@ -1,3 +1,25 @@
+# [36.1.0](https://github.com/terrylica/cc-skills/compare/v36.0.0...v36.1.0) (2026-12-26)
+
+
+### Features
+
+* **tlg:** footer v3 '<bot> · cc:<8 hex>', bot name from the bot id ([#4](https://github.com/terrylica/cc-skills/issues/4)) ([0d1ec1d](https://github.com/terrylica/cc-skills/commit/0d1ec1d36f47c3ea3858c4d81b1edba39d47bcad))
+
+* feat(tlg): footer v3 '&lt;bot> · cc:&lt;8 hex>', bot name from the bot id
+
+The staff Telegram relay now writes one italic line, `<i><bot> · cc:<8 hex></i>` for a bot session and `<i>cc:<8 hex></i>` for a person's session, with no `via`, no `bot:<8 hex>` and no "Claude Code" word, and takes the bot's name from its registered ORCA_BOT_ID. tlg now writes and accepts the same bytes.
+
+- session-footer.ts writes v3; a person's session with no CLAUDE_CODE_SESSION_ID gets no footer line, as in the relay.
+- The bot name comes from ORCA_BOT_ID through an optional bot registry (--bot-registry FILE or TLG_BOT_REGISTRY, a TOML bot list with schema "&lt;name>/v1" and [[bot]] id, name entries), resolved by the relay's rules: a differing name or an unlisted id is refused. Without a registry the given ORCA_BOT_NAME is used, which is the relay's own fallback.
+- The 2026-12-03 line (via … · bot:… · cc:…) is still recognised, never written, as the relay does.
+- Hand-written `— <name> · cc:<8 hex>` lines are refused like the older `· bot:` ones.
+- Tests: v3 forms in html, markdown and plain; no-session case; a verbatim copy of the relay's stored-footer regex as a fixture; registry parsing, forged names, unlisted ids, TOML loading.
+- Docs and skills describe v3 only; the setup skill's example phone is now a placeholder.
+
+* fix(tlg): read the bot registry only for a bot's send
+
+A person's send no longer depends on TLG_BOT_REGISTRY: a missing or broken registry file affects only sessions that carry a bot signal. Adds isBotSession and its test.
+
 # [36.0.0](https://github.com/terrylica/cc-skills/compare/v35.13.1...v36.0.0) (2026-12-26)
 
 
