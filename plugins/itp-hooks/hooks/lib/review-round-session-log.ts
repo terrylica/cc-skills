@@ -100,7 +100,17 @@ function collect(dir: string, into: string[], depth: number): void {
 }
 
 interface ToolUse { type: "tool_use"; id?: unknown; name?: unknown; input?: Record<string, unknown> }
-interface ToolResult { type: "tool_result"; tool_use_id?: unknown; is_error?: unknown }
+interface ToolResult { type: "tool_result"; tool_use_id?: unknown; is_error?: unknown; status?: unknown }
+
+/**
+ * Success: no error flag (or false), no denial and no status. A known failure: is_error true, a
+ * denial, or status "failed". Anything else is an outcome this does not know.
+ */
+function resultOutcome(item: ToolResult, denial: unknown): "success" | "failure" | "other" {
+  if (item.is_error === true || denial !== undefined || item.status === "failed") return "failure";
+  if ((item.is_error === undefined || item.is_error === false) && !("status" in item)) return "success";
+  return "other";
+}
 
 /** Does this value hold a tool call or result anywhere inside it? */
 function holdsToolEvent(value: unknown, depth = 0): boolean {
@@ -121,8 +131,9 @@ function holdsToolEvent(value: unknown, depth = 0): boolean {
  *
  * UNANSWERED CALLS. This session's own file calls whose result is not recognised (a result in a shape
  * or under a key this does not know, or a half-written last line) are returned in `unanswered`;
- * `checkOpened` turns a stated file that is not confirmed and has such a call into "unknown". A
- * denied or failed result is a recognised answer. An unanswered call on any other file changes
+ * `checkOpened` turns a stated file that is not confirmed and has such a call into "unknown". A result
+ * is recognised only with an outcome this knows (`resultOutcome`): success, or a known failure (is_error
+ * true, a denial, status "failed"), which answers the call without confirming it. An unanswered call on any other file changes
  * nothing, because interrupted calls are normal.
  *
  * Throws Incomplete for anything else that leaves the scan incomplete: a complete line that is not
@@ -169,8 +180,12 @@ function openedPaths(files: readonly string[], id: string, deadline: number, byt
           if (path === undefined) continue;
           if (!named) throw new Incomplete();
           if (!own) continue;
-          asked.delete(item.tool_use_id); // answered: opened, or denied or failed
-          if (item.is_error !== true && entry.toolDenialKind === undefined) opened.add(path);
+          // Only outcomes this knows: success, or a known failure. Anything else leaves the call
+          // unanswered, and a later result for the same id is still read.
+          const outcome = resultOutcome(item, entry.toolDenialKind);
+          if (outcome === "other") continue;
+          asked.delete(item.tool_use_id);
+          if (outcome === "success") opened.add(path);
         }
       }
     };

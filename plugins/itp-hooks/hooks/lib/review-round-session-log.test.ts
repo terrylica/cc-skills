@@ -256,6 +256,26 @@ describe("a stated file whose call of this session has no recognised result is u
     expect(checkOpened(ROOT, [entry("read.md")], env)).toEqual({ opened: 0, not_confirmed: 1, could_not_open: 0 });
   });
 
+  test("is_error true written as text is an outcome this does not know", () => {
+    const env = config([call, answer({ type: "tool_result", tool_use_id: "t1", content: "…", is_error: "true" })]);
+    expect(checkOpened(ROOT, [entry("read.md")], env)).toEqual(UNKNOWN);
+  });
+
+  test('status "running" alone leaves the call unanswered', () => {
+    const env = config([call, answer({ type: "tool_result", tool_use_id: "t1", content: "…", status: "running" })]);
+    expect(checkOpened(ROOT, [entry("read.md")], env)).toEqual(UNKNOWN);
+  });
+
+  test('status "running" followed by a normal result: the later result is read', () => {
+    const env = config([call, answer({ type: "tool_result", tool_use_id: "t1", content: "…", status: "running" }), result("t1")]);
+    expect(checkOpened(ROOT, [entry("read.md")], env)).toEqual({ opened: 1, not_confirmed: 0, could_not_open: 0 });
+  });
+
+  test('status "failed" is a known failure: answered, not confirmed', () => {
+    const env = config([call, answer({ type: "tool_result", tool_use_id: "t1", content: "…", status: "failed" })]);
+    expect(checkOpened(ROOT, [entry("read.md")], env)).toEqual({ opened: 0, not_confirmed: 1, could_not_open: 0 });
+  });
+
   test("a message whose content is not a list but holds a tool event", () => {
     const env = config([call, result("t1"), JSON.stringify({ type: "user", sessionId: ID, message: { content: { type: "tool_result", tool_use_id: "t9" } } })]);
     expect(checkOpened(ROOT, [entry("read.md")], env)).toEqual(UNKNOWN);
