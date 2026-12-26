@@ -7,7 +7,7 @@
 # WHY this is load-bearing:
 #
 #   Iter-63 and iter-64 each fixed a single wildcard-matcher case
-#   (PreToolUse stdin-inlet-guard + PostToolUse orphan-cleanup) that
+#   (a PreToolUse Bash hook + PostToolUse orphan-cleanup) that
 #   wasted ~1360ms per session in bun cold-starts on non-meaningful
 #   invocations. The iter-65 audit scales those fixes into preventive
 #   infrastructure — blocks future regressions from reintroducing the

@@ -2,8 +2,10 @@
 /**
  * PreToolUse hook: Pueue Auto-Wrap Guard + 1Password Token Injection (+ cargo TTY isolation)
  *
- * Three responsibilities, in ONE hook because Claude Code keeps only the last hook's
- * `updatedInput` (anthropics/claude-code#15897), so only one hook may rewrite a Bash command:
+ * Three responsibilities, in ONE hook because only one hook may rewrite a Bash command. Hooks run in
+ * parallel; when two return `updatedInput`, the one that finishes last wins and the other rewrite is
+ * lost (measured on Claude Code 2.1.358, 2026-12-26). scripts/validate-plugins.mjs fails the gate on a
+ * second rewriter.
  *
  * 1. OP TOKEN INJECTION: Prepends OP_SERVICE_ACCOUNT_TOKEN for commands
  *    targeting the "Claude Automation" 1Password vault. Avoids biometric prompts.
@@ -19,9 +21,15 @@
  *
  * Pipeline: originalCommand → maybeInjectOpToken → (cargo | long-running) → validated wrapper
  *
- * IMPORTANT: This MUST be the LAST PreToolUse entry in hooks.json.
- * Reason: GitHub #15897 — multi-hook updatedInput aggregation bug means the
- * last hook's updatedInput wins unconditionally (even if undefined).
+ * A rewrite changes `command` only: every other field of the call (timeout, run_in_background,
+ * description, …) is kept by allowWithInput(). They then apply to the WRAPPER, which waits for the
+ * queued task: a timeout moves the waiting to the background, a stop ends it, and neither ends the
+ * task, which stays in pueue until it finishes or `pueue kill <id>` (the id is printed when queued).
+ *
+ * Keep this the LAST PreToolUse entry in hooks.json (tasks/hook-lint/pueue-wrap-last.sh). That is a
+ * convention: the position does not decide which rewrite wins, finishing order does. A plain allow
+ * from another hook does not erase this rewrite on 2.1.358 (an earlier note here, citing
+ * anthropics/claude-code#15897, said it did).
  *
  * WHAT A REWRITE MUST NEVER DO (2026-10-17). The previous wrapper pasted the command after
  * `pueue add -- ` unquoted, so every loop, `&&`, pipe or quote in it was parsed by the OUTER shell
@@ -40,11 +48,10 @@
  * Op-token bypass: OP_SERVICE_ACCOUNT_TOKEN already in command → skip injection
  *
  * Reference: /plugins/devops-tools/skills/pueue-job-orchestration/references/claude-code-integration.md
- * GitHub Issue: https://github.com/anthropics/claude-code/issues/15897 (updatedInput aggregation bug)
  * GitHub Issue: https://github.com/anthropics/claude-code/issues/11282 (ask + updatedInput broken)
  */
 
-import { allow, allowWithInput, deny, parseStdinOrAllow, trackHookError } from "./pretooluse-helpers.ts";
+import { allow, allowWithInput, deny, parseStdinOrAllow, trackHookError, type PreToolUseInput } from "./pretooluse-helpers.ts";
 import { maybeInjectOpToken } from "./lib/op-token-injector.ts";
 import { withoutQuotedSpans } from "./lib/review-round-artifact.ts";
 import { stripDataHeredocBodies } from "./lib/shell-heredoc-data.ts";
@@ -212,8 +219,8 @@ export function buildWrappedCommand(command: string, cwd: string): string {
   });
 }
 
-function passThrough(toolName: string, command: string, opTokenInjected: boolean): void {
-  if (opTokenInjected) allowWithInput(HOOK_NAME, toolName, { command });
+function passThrough(input: PreToolUseInput, command: string, opTokenInjected: boolean): void {
+  if (opTokenInjected) allowWithInput(HOOK_NAME, input, { command });
   else allow();
 }
 
@@ -273,13 +280,13 @@ async function main() {
       );
       return;
     }
-    allowWithInput(HOOK_NAME, tool_name, { command: wrapped });
+    allowWithInput(HOOK_NAME, input, { command: wrapped });
     return;
   }
 
   // Step 2b: Allowlist check — only wrap known long-running commands
   if (!shouldWrap(command) || !pueueReadyForDefaultGroup()) {
-    passThrough(tool_name, command, opTokenInjected);
+    passThrough(input, command, opTokenInjected);
     return;
   }
 
@@ -288,11 +295,11 @@ async function main() {
   const verdict = wrapIsSafe(command, wrappedCommand);
   if (!verdict.ok) {
     process.stderr.write(`[${HOOK_NAME}] not wrapped: ${verdict.reason}\n`);
-    passThrough(tool_name, command, opTokenInjected);
+    passThrough(input, command, opTokenInjected);
     return;
   }
 
-  allowWithInput(HOOK_NAME, tool_name, { command: wrappedCommand });
+  allowWithInput(HOOK_NAME, input, { command: wrappedCommand });
 }
 
 if (import.meta.main) {

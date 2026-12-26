@@ -7,12 +7,6 @@
         "hooks": [
           {
             "type": "command",
-            "command": "bun \"${CLAUDE_PLUGIN_ROOT}\"/hooks/pretooluse-subprocess-stdin-inlet-guard.ts",
-            "timeout": 5,
-            "description": "Rewrites each Bash command to read stdin from /dev/null, so subprocesses it spawns cannot contend for the terminal and suspend the session."
-          },
-          {
-            "type": "command",
             "command": "bun \"${CLAUDE_PLUGIN_ROOT}\"/hooks/pretooluse-bash-guard-orchestrator.ts",
             "timeout": 60,
             "description": "Runs the itp-hooks Bash guards listed in BASH_GUARD_REGISTRY in one bun process; the first deny wins and each guard fails open. Escape tokens are in each guard's registry entry."
@@ -124,7 +118,7 @@
             "type": "command",
             "command": "bun \"${CLAUDE_PLUGIN_ROOT}\"/hooks/pretooluse-pueue-wrap-guard.ts",
             "timeout": 5,
-            "description": "Wraps known long-running Bash commands in pueue and injects OP_SERVICE_ACCOUNT_TOKEN for 1Password; must stay the last PreToolUse entry (anthropics/claude-code#15897). Opt out: # PUEUE-SKIP."
+            "description": "Wraps known long-running Bash commands in pueue and injects OP_SERVICE_ACCOUNT_TOKEN for 1Password; keeps every other field of the call. The only hook that may rewrite a Bash command, and the last PreToolUse entry. Opt out: # PUEUE-SKIP."
           }
         ]
       }

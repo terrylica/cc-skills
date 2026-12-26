@@ -151,11 +151,22 @@ export function ask(reason: string): void {
 }
 
 /**
- * Allow tool execution with schema-validated input mutation.
+ * Allow tool execution with `change` applied to the tool input.
  *
- * Validates updatedInput against the tool's Zod schema (.strict()).
- * Unknown properties are rejected. Unknown tools get plain allow().
+ * Claude Code REPLACES the whole tool input with `updatedInput`; it does not merge. Returning only
+ * `{command}` therefore dropped `run_in_background`, `timeout` and every other field (measured on
+ * Claude Code 2.1.358, 2026-12-26: 0 of 16 background runs started under a hook that did so). So the
+ * caller passes the hook input it received plus only the fields it changes, and this emits the
+ * original tool input with the change on top.
+ *
+ * Only `change` is validated against the tool's strict schema (lib/tool-schemas.ts): a field the
+ * hook invents is refused, and unknown tools get plain allow(). A field that was already in the call
+ * is passed on exactly as received even when the schema does not know it, because Claude Code sent
+ * it; validating it here would drop the rewrite each time Claude Code adds a field.
  * Fail-open: on any validation failure, falls back to allow() (no mutation).
+ *
+ * Only ONE hook may rewrite a given tool: hooks run in parallel, a plain allow does not erase another
+ * hook's rewrite, but of two rewrites the hook that finishes last wins (same measurement).
  *
  * NEVER for an interactive tool. For AskUserQuestion, `updatedInput` is the channel through which
  * the native dialog (or a hook standing in for it) delivers the user's `answers`. A hook that sends
@@ -173,9 +184,10 @@ export const TOOLS_WHOSE_UPDATED_INPUT_IS_THE_USERS_ANSWER: ReadonlySet<string> 
 
 export function allowWithInput(
   hookName: string,
-  toolName: string,
-  updatedInput: Record<string, unknown>,
+  input: Pick<PreToolUseInput, "tool_name" | "tool_input">,
+  change: Record<string, unknown>,
 ): void {
+  const toolName = input.tool_name;
   if (TOOLS_WHOSE_UPDATED_INPUT_IS_THE_USERS_ANSWER.has(toolName)) {
     trackHookError(
       hookName,
@@ -184,7 +196,7 @@ export function allowWithInput(
     allow();
     return;
   }
-  const result = validateToolInput(toolName, updatedInput);
+  const result = validateToolInput(toolName, change, { partial: true });
   if (!result.valid) {
     trackHookError(hookName, result.error);
     allow();
@@ -194,7 +206,7 @@ export function allowWithInput(
     hookSpecificOutput: {
       hookEventName: "PreToolUse",
       permissionDecision: "allow",
-      updatedInput: result.data,
+      updatedInput: { ...input.tool_input, ...result.data },
     },
   });
 }

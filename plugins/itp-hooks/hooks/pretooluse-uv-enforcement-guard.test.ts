@@ -233,8 +233,8 @@ describe("BLOCK: pipx, virtualenv, easy_install", () => {
 // HISTORY: these two cases originally expected DENY (written 2026-02-28).
 // On 2026-04-08 the operator mandated the OPPOSITE after three sessions in
 // one day were blocked by local guards pattern-matching inside SSH payloads
-// (CWD deletion matched \brm\b, UV enforcement matched python3, stdin-inlet
-// wrapped ssh with </dev/null causing confirmation prompts). The directive —
+// (CWD deletion matched \brm\b, UV enforcement matched python3, a since-removed
+// stdin hook wrapped ssh with </dev/null causing confirmation prompts). The directive —
 // "All Bash-matching hooks must detect ssh-to-remote and skip local-only
 // guards" — shipped in v12.42.3/v12.42.4 via isRemoteCommand() inside
 // isReadOnly() (lib/readonly-command-detector.ts). Remote hosts manage their

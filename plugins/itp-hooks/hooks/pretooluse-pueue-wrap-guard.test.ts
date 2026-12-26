@@ -14,7 +14,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -362,6 +362,41 @@ describe("hazard corpus: the wrapper carries every command intact", () => {
     test("an unmatched command is not touched", () => {
       expect(runHook("echo hello", Bun.which("bash")!).updated).toBeUndefined();
     });
+
+    // updatedInput REPLACES the tool input, so a field left out is a field the user loses.
+    // The cargo guard is a library of this hook and is registered nowhere, but it still runs standalone.
+    for (const [path, command, hook] of [
+      ["pueue wrap", "python3 populate_cache.py", HOOK],
+      ["cargo wrap", "cargo bench &", HOOK],
+      ["cargo guard run standalone", "cargo bench &", join(import.meta.dir, "pretooluse-cargo-tty-guard.ts")],
+      ["token injection", 'op read "op://Claude Automation/item/field"', HOOK],
+    ] as const) {
+      test(`a rewrite changes only the command: ${path}`, () => {
+        const others = {
+          description: "d",
+          timeout: 5000,
+          run_in_background: true,
+          dangerouslyDisableSandbox: true, // real, but not in BashSchema
+          some_future_field: { nested: [1] },
+        };
+        const r = Bun.spawnSync([process.execPath, hook], {
+          stdin: Buffer.from(JSON.stringify({ tool_name: "Bash", tool_input: { command, ...others }, cwd: hazardRoot })),
+          env: {
+            ...process.env,
+            PATH: stubPath,
+            SHELL: Bun.which("bash")!,
+            CLAUDE_SESSION_ID: `pueue-wrap-test-${process.pid}`,
+            OP_SA_TOKEN_CMD: "print-token",
+            OP_SERVICE_ACCOUNT_TOKEN: "",
+          },
+          timeout: 10_000,
+        });
+        const { command: rewritten, ...kept } = JSON.parse(r.stdout.toString()).hookSpecificOutput.updatedInput;
+        expect(rewritten).toBeString();
+        expect(rewritten).not.toBe(command);
+        expect(kept).toEqual(others);
+      });
+    }
   });
 });
 
@@ -417,6 +452,23 @@ e2e("the wrapper, run for real", () => {
     const r = run(buildPueueWrapper({ command: "echo before; exit 3", cwd: root, onQueueFailure: "fail", label: "t" }));
     expect(r.stdout).toContain("before");
     expect(r.exitCode).toBe(3);
+  }, 30_000);
+
+  // A Bash timeout or a stopped background run ends the wrapper. The task is pueue's and carries on.
+  test("stopping the wrapper leaves its task running", async () => {
+    const env = { ...process.env, PATH: shimPath };
+    const done = join(root, "task-finished");
+    const wrapper = Bun.spawn(
+      ["bash", "-c", buildPueueWrapper({ command: `sleep 3; touch ${done}`, cwd: root, onQueueFailure: "fail", label: "t" })],
+      { env, stdout: "ignore", stderr: "pipe" },
+    );
+    const reader = wrapper.stderr.getReader();
+    expect(new TextDecoder().decode((await reader.read()).value)).toContain("queued as pueue task");
+    wrapper.kill("SIGKILL");
+    await wrapper.exited;
+    expect(existsSync(done)).toBe(false);
+    for (let i = 0; i < 100 && !existsSync(done); i += 1) await Bun.sleep(100);
+    expect(existsSync(done)).toBe(true);
   }, 30_000);
 
   // The whole hazard corpus through the real daemon is slower (one queued task per case), so it is

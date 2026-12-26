@@ -1,34 +1,16 @@
 #!/usr/bin/env bash
-# Audit every plugins/*/hooks/hooks.json that registers pretooluse-pueue-wrap-guard.ts and assert it is the LAST PreToolUse entry. Per GitHub #15897 (Claude Code's multi-hook updatedInput aggregation bug — the last hook's hookSpecificOutput response replaces earlier ones, including resetting updatedInput to undefined), any PreToolUse hook running AFTER pueue-wrap-guard can silently clobber its OP_SERVICE_ACCOUNT_TOKEN injection and pueue command-wrapping mutations. This audit is the structural enforcement of the documented invariant in itp-hooks/CLAUDE.md ('MUST be LAST PreToolUse entry'). Exits non-zero on any violation (release:preflight gate candidate).
+# Audit every plugins/*/hooks/hooks.json that registers pretooluse-pueue-wrap-guard.ts and assert it is the LAST PreToolUse entry. pueue-wrap-guard is the one hook that may rewrite a Bash command; its fixed place at the end is a convention that makes it easy to find. Exits non-zero on any violation (release:preflight gate candidate).
 #
 # tasks/hook-lint/pueue-wrap-last.sh
 #
-# Iter-61 self-explanatory-scaffolding audit. Born from an adversarial
-# review that discovered the documented invariant in itp-hooks/CLAUDE.md
-# ("pretooluse-pueue-wrap-guard.ts ... MUST be LAST PreToolUse entry")
-# was VIOLATED in production: pretooluse-parquet-duckdb-nudge.ts had
-# been added AFTER pueue-wrap-guard at some point, placing it at the
-# tail of the PreToolUse array.
-#
-# Why the ordering matters (mechanism, in detail):
-#
-#   GitHub #15897 documents that when MULTIPLE PreToolUse hooks fire on
-#   the same tool invocation, Claude Code does NOT merge their
-#   hookSpecificOutput responses field-by-field. Instead the LAST hook's
-#   response replaces earlier ones. Critically, if the last hook emits
-#   NO updatedInput field (e.g., a soft-nudge hook calling allow() that
-#   only sets permissionDecision), the merged result has updatedInput =
-#   undefined — silently dropping the earlier mutation.
-#
-#   pretooluse-pueue-wrap-guard performs TWO load-bearing mutations:
-#     1. Injects OP_SERVICE_ACCOUNT_TOKEN for Claude Automation vault
-#        commands (otherwise op CLI prompts for biometric auth).
-#     2. Wraps long-running commands with pueue (synchronous queue+wait
-#        pattern, plus session-scoped task-ID logging for cleanup).
-#
-#   Both mutations live in updatedInput.command. If any later hook
-#   emits its own hookSpecificOutput response — even a benign allow()
-#   with no updatedInput — pueue-wrap-guard's mutations are LOST.
+# What the position does NOT do: protect the rewrite. Hooks run in parallel.
+# On Claude Code 2.1.358 (measured 2026-12-26) a plain allow from another hook
+# does not erase a rewrite, and when two hooks both return updatedInput the one
+# that FINISHES last wins, whatever their order in hooks.json. An earlier
+# version of this file, citing GitHub #15897, said the last entry's response
+# wins even with no updatedInput. The race is prevented by check (d) in
+# scripts/validate-plugins.mjs: no second hook that can match Bash may return
+# updatedInput.
 #
 # What this audit checks:
 #
@@ -46,9 +28,9 @@
 #     (matcher, timeout). Those are separate invariants.
 #
 # Verbose name encodes WHAT it audits (pueue-wrap-guard position),
-# WHICH invariant (last-entry), and WHY (GitHub #15897 mitigation).
+# and WHICH invariant (last-entry).
 # Future maintainers searching for "pueue-wrap-guard ordering",
-# "updatedInput aggregation", "GitHub 15897", or "last PreToolUse
+# "updatedInput race", "GitHub 15897", or "last PreToolUse
 # entry" surface this audit immediately.
 #
 # Re-run cadence:
@@ -66,7 +48,7 @@ REPO_ROOT="${AUDIT_REPO_ROOT_OVERRIDE:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../.
 echo "═══════════════════════════════════════════════════════════════════════════"
 echo "  Pueue-Wrap-Guard Last-PreToolUse-Entry Ordering Audit"
 echo "═══════════════════════════════════════════════════════════════════════════"
-echo "→ Mitigates GitHub #15897 (multi-hook updatedInput aggregation bug)"
+echo "→ Keeps the one hook that may rewrite a Bash command in a fixed place"
 echo "→ Scans plugins/*/hooks/hooks.json that register pueue-wrap-guard.ts"
 echo "→ Asserts pueue-wrap-guard is the LAST PreToolUse entry in each"
 echo ""
@@ -129,10 +111,10 @@ while IFS= read -r hooks_json; do
         VIOLATION_LINES+="$ordering"$'\n'
         VIOLATION_LINES+="      Fix: reorder hooks.json so the pueue-wrap-guard hook-group is the"$'\n'
         VIOLATION_LINES+="           LAST element of the .hooks.PreToolUse array."$'\n'
-        VIOLATION_LINES+="      Reason: GitHub #15897 means any later hook's response (even allow()"$'\n'
-        VIOLATION_LINES+="           with no updatedInput) silently clobbers pueue-wrap-guard's two"$'\n'
-        VIOLATION_LINES+="           load-bearing mutations: OP token injection (OP_SERVICE_ACCOUNT_TOKEN)"$'\n'
-        VIOLATION_LINES+="           and pueue command-wrapping (queue+wait synchronous execution)."$'\n'
+        VIOLATION_LINES+="      Reason: pueue-wrap-guard is the one hook that may rewrite a Bash command"$'\n'
+        VIOLATION_LINES+="           (OP token injection, pueue wrapping) and is kept last by convention."$'\n'
+        VIOLATION_LINES+="           If the later hook also rewrites the command, the two race: put its"$'\n'
+        VIOLATION_LINES+="           rewrite inside pueue-wrap-guard instead."$'\n'
     fi
 done < <(find "$REPO_ROOT/plugins" -mindepth 3 -maxdepth 3 -name 'hooks.json' -type f 2>/dev/null | sort)  # iter-125: bounded depth, ~65ms -> ~7ms
 
@@ -148,7 +130,7 @@ echo "  ORDERING-VIOLATION (pueue-wrap-guard NOT LAST):  $files_violation"
 echo ""
 
 if [ "$files_violation" -gt 0 ]; then
-    echo "─── ORDERING-VIOLATION ($files_violation) — silent-failure risk for OP token + pueue wrap ───"
+    echo "─── ORDERING-VIOLATION ($files_violation) ───"
     printf "%s" "$VIOLATION_LINES"
     echo ""
     echo "═══════════════════════════════════════════════════════════════════════════"

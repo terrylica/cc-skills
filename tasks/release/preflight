@@ -613,14 +613,10 @@ echo "  ✓ PreToolUse schema: ${SCHEMA_MODERN:-0} modern + ${SCHEMA_HELPER:-0} 
 __preflight_timing_report_phase_elapsed_milliseconds "Check 4f: PreToolUse schema-correctness audit (iter-60 gate)" "iter134-audit-batch"
 
 # Check 4g: pueue-wrap-guard last-PreToolUse-entry ordering audit (iter-61
-# gate). Per GitHub #15897, when multiple PreToolUse hooks fire on the
-# same tool invocation, the LAST hook's hookSpecificOutput response
-# replaces earlier ones — including resetting updatedInput to undefined
-# when the last hook doesn't emit it. pretooluse-pueue-wrap-guard.ts
-# carries TWO load-bearing mutations: OP_SERVICE_ACCOUNT_TOKEN injection
-# and pueue command-wrapping. Both live in updatedInput.command. If
-# any later PreToolUse hook runs after pueue-wrap-guard, both mutations
-# get silently clobbered. The audit walks every hooks.json that
+# gate). pretooluse-pueue-wrap-guard.ts is the one hook that may rewrite
+# a Bash command; keeping it last is a convention that makes it easy to
+# find. The race between two rewriting hooks (the last to FINISH wins) is
+# caught by scripts/validate-plugins.mjs. The audit walks every hooks.json that
 # registers pueue-wrap-guard and asserts it's the LAST PreToolUse
 # entry. Blocks tag publish so a regression cannot escape to Layer 3
 # operator caches (see iter-42 docs/HOOKS.md for cache lifecycle).
@@ -671,7 +667,7 @@ __preflight_timing_report_phase_elapsed_milliseconds "Check 4h: INVERSE PreToolU
 # null/missing cause Claude Code to cold-start bun on EVERY tool call
 # (~12-17ms each). iter-63 measured the cost (~1360ms wasted per
 # session for a single 100-tool session at 80% non-meaningful calls).
-# iter-63 narrowed pretooluse-subprocess-stdin-inlet-guard from "*"
+# iter-63 narrowed a PreToolUse hook (since removed) from "*"
 # to "Bash"; iter-64 did the same for posttooluse-subprocess-orphan-
 # cleanup. iter-65 audit walks every plugins/*/hooks/hooks.json and
 # blocks tag publish if any new wildcard matcher appears without an

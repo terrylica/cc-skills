@@ -27,8 +27,7 @@
  *
  * HOW IT RUNS NOW (2026-10-17). This module is a LIBRARY of pretooluse-pueue-wrap-guard.ts, the one
  * hook allowed to rewrite a Bash command. From 2026-10-01 it ran inside the Bash guard orchestrator,
- * which does not apply `updatedInput` (anthropics/claude-code#15897), so its rewrite was dropped on
- * every call while the deny path (pueue down) and the `pueued -d` side effect still fired. Folding it
+ * which does not apply `updatedInput`, so its rewrite was dropped on every call while the deny path (pueue down) and the `pueued -d` side effect still fired. Folding it
  * into the rewriting hook makes the documented behaviour real again, for the case the incident was
  * about: a BACKGROUNDED cargo (`cargo bench … &`), plus any cargo command marked CARGO-TTY-WRAP.
  * Foreground cargo is not wrapped: pueue-wrap-guard's NEVER_WRAP already lists cargo's subcommands
@@ -195,8 +194,7 @@ export async function main() {
   );
   console.warn("   (Prevents TTY suspension from subprocess stdin conflicts)");
 
-  // Emit the transformed command (Zod-validated against BashSchema.strict())
-  allowWithInput("CARGO-TTY-GUARD", tool_name, { command: wrappedCommand });
+  allowWithInput("CARGO-TTY-GUARD", input, { command: wrappedCommand });
 }
 
 // Standalone entry point. The Bash orchestrator (#111) imports `main` and runs it in-process.

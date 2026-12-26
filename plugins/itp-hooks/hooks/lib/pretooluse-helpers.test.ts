@@ -37,10 +37,12 @@ function parseHookOutput(line: string): Record<string, unknown> {
   return JSON.parse(line) as Record<string, unknown>;
 }
 
+const bash = (tool_input: Record<string, unknown>) => ({ tool_name: "Bash", tool_input });
+
 describe("allowWithInput", () => {
   it("emits updatedInput for valid Bash command", () => {
     const lines = captureOutput(() => {
-      allowWithInput("test-hook", "Bash", { command: "ls -la" });
+      allowWithInput("test-hook", bash({ command: "ls" }), { command: "ls -la" });
     });
 
     expect(lines).toHaveLength(1);
@@ -56,7 +58,7 @@ describe("allowWithInput", () => {
   // VALID schema must not be enough to mutate it.
   it("refuses to mutate AskUserQuestion even when the input is schema-valid", () => {
     const lines = captureOutput(() => {
-      allowWithInput("test-hook", "AskUserQuestion", { questions: [] });
+      allowWithInput("test-hook", { tool_name: "AskUserQuestion", tool_input: {} }, { questions: [] });
     });
 
     expect(lines).toHaveLength(1);
@@ -68,7 +70,7 @@ describe("allowWithInput", () => {
 
   it("falls back to plain allow for Bash with extra fields (.strict rejects env)", () => {
     const lines = captureOutput(() => {
-      allowWithInput("test-hook", "Bash", { command: "ls", env: {} });
+      allowWithInput("test-hook", bash({ command: "ls" }), { command: "ls", env: {} });
     });
 
     expect(lines).toHaveLength(1);
@@ -81,7 +83,7 @@ describe("allowWithInput", () => {
 
   it("falls back to plain allow for unknown tools", () => {
     const lines = captureOutput(() => {
-      allowWithInput("test-hook", "FutureTool", { data: "test" });
+      allowWithInput("test-hook", { tool_name: "FutureTool", tool_input: {} }, { data: "test" });
     });
 
     expect(lines).toHaveLength(1);
@@ -91,23 +93,34 @@ describe("allowWithInput", () => {
     expect(hook.updatedInput).toBeUndefined();
   });
 
-  it("preserves all valid fields in updatedInput", () => {
-    const lines = captureOutput(() => {
-      allowWithInput("test-hook", "Bash", {
-        command: "echo hello",
-        description: "Print greeting",
-        timeout: 5000,
-      });
-    });
-
-    expect(lines).toHaveLength(1);
-    const output = parseHookOutput(lines[0]);
-    const hook = output.hookSpecificOutput as Record<string, unknown>;
-    expect(hook.updatedInput).toEqual({
+  // Claude Code replaces the whole tool input with updatedInput, so a field missing here is a field
+  // the user asked for and did not get (background runs never started, 2026-12-26).
+  it("keeps every other field of the call, known to the schema or not", () => {
+    const original = {
       command: "echo hello",
       description: "Print greeting",
       timeout: 5000,
+      run_in_background: true,
+      dangerouslyDisableSandbox: true, // a real Bash field this schema does not list
+      some_future_field: { nested: [1] },
+    };
+    const lines = captureOutput(() => {
+      allowWithInput("test-hook", bash(original), { command: "echo bye" });
     });
+
+    expect(lines).toHaveLength(1);
+    const hook = parseHookOutput(lines[0]).hookSpecificOutput as Record<string, unknown>;
+    expect(hook.updatedInput).toEqual({ ...original, command: "echo bye" });
+  });
+
+  it("refuses a change of the wrong type or undefined, which would silently remove a field", () => {
+    for (const change of [{ command: 42 }, { command: undefined }, { command: "ls", timeout: undefined }]) {
+      const lines = captureOutput(() => allowWithInput("test-hook", bash({ command: "ls", timeout: 1 }), change));
+      expect(lines).toHaveLength(1);
+      const hook = parseHookOutput(lines[0]).hookSpecificOutput as Record<string, unknown>;
+      expect(hook.permissionDecision).toBe("allow");
+      expect(hook.updatedInput).toBeUndefined();
+    }
   });
 });
 

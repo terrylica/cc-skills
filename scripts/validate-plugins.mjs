@@ -964,9 +964,30 @@ export function scriptEmitsUpdatedInput(scriptPath) {
   return /\bupdatedInput\b|\ballowWithInput\s*\(/.test(code);
 }
 
+/** Reads and discards its sub-guards' updatedInput; its own source therefore names the field. */
+const BASH_ORCHESTRATOR = "pretooluse-bash-guard-orchestrator.ts";
+
+/**
+ * The files through which one registered hook emits updatedInput: its own script, or, for the Bash
+ * orchestrator, the guards it imports. Those run inside it and their rewrite is dropped, which is
+ * the same mistake (cargo-tty-guard's rewrite was silently lost that way 2026-10-01 to 2026-10-17).
+ */
+export function updatedInputEmitters(scriptPath) {
+  if (basename(scriptPath) !== BASH_ORCHESTRATOR) {
+    return scriptEmitsUpdatedInput(scriptPath) ? [scriptPath] : [];
+  }
+  const source = readFileSync(scriptPath, "utf8");
+  return [...source.matchAll(/^import\b[^;]*?\bfrom\s+["'](\.\/[^"']+)["']/gm)]
+    .map((match) => join(dirname(scriptPath), match[1]))
+    .filter((path) => basename(path) !== "pretooluse-helpers.ts" && scriptEmitsUpdatedInput(path));
+}
+
 export async function validateHookCommandHygiene(rootDir = process.cwd()) {
   const errors = [];
   const warnings = [];
+
+  // Emitting script -> hooks.json, across every plugin: the race in (d) does not stop at one plugin.
+  const bashRewriters = new Map();
 
   const hooksFiles = await glob("plugins/*/hooks/hooks.json", {
     cwd: rootDir,
@@ -990,7 +1011,7 @@ export async function validateHookCommandHygiene(rootDir = process.cwd()) {
     }
 
     const container = doc.hooks ?? doc;
-    for (const entries of Object.values(container)) {
+    for (const [event, entries] of Object.entries(container)) {
       if (!Array.isArray(entries)) continue;
       for (const entry of entries) {
         for (const hook of entry.hooks ?? []) {
@@ -1048,9 +1069,31 @@ export async function validateHookCommandHygiene(rootDir = process.cwd()) {
                 `the dialog and the question comes back unanswered. Deny with a re-ask reason instead.`,
             );
           }
+
+          // ---- (d) collect the hooks that can rewrite a Bash command ----
+          if (existingScriptPath && event === "PreToolUse" && hookMatcherCoversTool(entry.matcher, "Bash")) {
+            for (const emitter of updatedInputEmitters(existingScriptPath)) {
+              bashRewriters.set(emitter, relPath);
+            }
+          }
         }
       }
     }
+  }
+
+  // ---- (d) at most one PreToolUse hook may rewrite a Bash command ----
+  //
+  // Hooks run in parallel. When two return updatedInput, the one that finishes last wins and the
+  // other rewrite is lost without an error, whatever their order in hooks.json (measured on Claude
+  // Code 2.1.358, 2026-12-26). Scope: this marketplace's hooks.json files; hooks from settings.json
+  // or another marketplace are not visible here.
+  if (bashRewriters.size > 1) {
+    const list = [...bashRewriters].map(([path, from]) => `${basename(path)} (${from})`).join(", ");
+    errors.push(
+      `${bashRewriters.size} PreToolUse hooks that can match Bash return updatedInput: ${list}. ` +
+        `They race and the last to finish wins, so a rewrite is lost silently. ` +
+        `Put the rewrite inside pretooluse-pueue-wrap-guard.ts, the one hook allowed to rewrite a Bash command.`,
+    );
   }
 
   return { errors, warnings };

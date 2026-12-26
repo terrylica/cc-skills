@@ -163,7 +163,7 @@ export const MARKETPLACE_WIDE_AUDIT_TASK_ESCAPE_HATCH_MARKER_CANONICAL_REGISTRY:
       caseSensitivityModeDeclaredAtConsumerCallSite: "CASE_SENSITIVE",
       minimumReasonCharacterCountRequiredAfterColonOrZeroForOptional: 10,
       releaseInvariantSuppressedDescriptionForOperatorDocumentation:
-        "Opt out of the iter-61 pueue-wrap-guard last-entry ordering invariant for a specific hook entry. The invariant enforces that `pretooluse-pueue-wrap-guard.ts` is the LAST PreToolUse Bash-matcher entry in any `hooks.json`, mitigating GitHub anthropics/claude-code#15897 (multi-hook updatedInput aggregation last-writer-wins bug). Use this opt-out only when a downstream PreToolUse hook MUST run after pueue-wrap-guard (rare). Requires ≥10-character justification.",
+        "Opt out of the iter-61 pueue-wrap-guard last-entry ordering invariant for a specific hook entry. The invariant enforces that `pretooluse-pueue-wrap-guard.ts` is the LAST PreToolUse Bash-matcher entry in any `hooks.json`, a convention that keeps the one hook allowed to rewrite a Bash command easy to find; the position does not decide which of two racing rewrites wins, finishing order does. Use this opt-out only when a downstream PreToolUse hook MUST run after pueue-wrap-guard (rare). Requires ≥10-character justification.",
     },
     {
       markerNameTokenIncludingSuffix: "POSTTOOLUSE-RAW-STDOUT-OK",

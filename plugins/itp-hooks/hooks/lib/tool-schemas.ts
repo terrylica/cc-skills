@@ -5,12 +5,12 @@
  * Defines strict schemas for every tool that hooks may return `updatedInput` for.
  * Tools NOT in this registry cannot receive updatedInput — the safest default.
  *
- * Strict mode rejects unknown properties to prevent schema corruption bugs
- * (e.g., injecting `env` into AskUserQuestion).
+ * Strict mode rejects unknown properties a HOOK adds, to prevent schema corruption bugs
+ * (e.g., injecting `env` into AskUserQuestion). It judges only the fields the hook changes:
+ * a field Claude Code itself sent is never dropped or refused because this file does not know it.
  *
  * Schemas sourced from official Claude Code hooks reference.
  *
- * GitHub Issue: https://github.com/anthropics/claude-code/issues/15897 (updatedInput aggregation bug)
  * GitHub Issue: https://github.com/anthropics/claude-code/issues/13439 (schema corruption via env injection)
  *
  * Hand-rolled to avoid the zod dependency — Claude Code's plugin install cache
@@ -33,7 +33,8 @@ export interface SafeParseResult {
 class StrictSchema {
   constructor(private readonly fields: Record<string, FieldSpec>) {}
 
-  safeParse(input: unknown): SafeParseResult {
+  /** `partial`: `input` holds only some fields, so an absent required one is not an issue. */
+  safeParse(input: unknown, { partial = false }: { partial?: boolean } = {}): SafeParseResult {
     if (input === null || typeof input !== "object" || Array.isArray(input)) {
       return { success: false, error: { issues: [{ path: [], message: "Expected object" }] } };
     }
@@ -49,7 +50,10 @@ class StrictSchema {
     for (const [key, spec] of Object.entries(this.fields)) {
       const v = obj[key];
       if (v === undefined) {
-        if (!spec.optional) issues.push({ path: [key], message: "Required" });
+        if (partial) {
+          // Present but undefined: JSON would drop the key, silently removing the caller's field.
+          if (key in obj) issues.push({ path: [key], message: "A change cannot be undefined" });
+        } else if (!spec.optional) issues.push({ path: [key], message: "Required" });
         continue;
       }
       switch (spec.type) {
@@ -183,19 +187,21 @@ export const TOOL_SCHEMAS: Record<string, StrictSchema> = {
 };
 
 /**
- * Validate updatedInput against the target tool's schema.
+ * Validate tool input against the target tool's schema. With `partial`, validate only the fields
+ * present: that is how `allowWithInput` checks a hook's change before merging it into the call.
  *
  * @returns validated data if valid, null if invalid or unknown tool
  */
 export function validateToolInput(
   toolName: string,
   updatedInput: unknown,
+  options: { partial?: boolean } = {},
 ): { valid: true; data: Record<string, unknown> } | { valid: false; error: string } {
   const schema = TOOL_SCHEMAS[toolName];
   if (!schema) {
     return { valid: false, error: `No schema for tool "${toolName}" — updatedInput not allowed` };
   }
-  const result = schema.safeParse(updatedInput);
+  const result = schema.safeParse(updatedInput, options);
   if (!result.success) {
     const issues = (result.error?.issues ?? []).map((i) =>
       `${i.path.map(String).join(".")}: ${i.message}`

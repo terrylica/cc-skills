@@ -29,12 +29,12 @@ Reasons are the deciding guard's own text, verbatim. `pretooluse-bash-guard-orch
 
 ## What stays outside it
 
-- **`pretooluse-subprocess-stdin-inlet-guard.ts`** and **`pretooluse-pueue-wrap-guard.ts`** rewrite the command through `updatedInput`. Claude Code keeps only the last hook's `updatedInput` ([anthropics/claude-code#15897](https://github.com/anthropics/claude-code/issues/15897)), so they stay separate entries, and pueue-wrap stays last (invariant 3 in the hub).
+- **`pretooluse-pueue-wrap-guard.ts`** rewrites the command through `updatedInput`, which the orchestrator does not apply, so it stays a separate entry, last (invariant 3 in the hub). It is the only hook that may rewrite a Bash command.
 - **`pretooluse-process-storm-guard.mjs`** and **`pretooluse-broad-process-signal-guard.ts`** also inspect files written with Write and Edit. Their Bash path runs inside the orchestrator, and they keep a `Write|Edit` entry of their own.
 
 ### pueue-wrap-guard
 
-[`pretooluse-pueue-wrap-guard.ts`](../hooks/pretooluse-pueue-wrap-guard.ts) does two things, combined in one hook because only one hook's `updatedInput` survives:
+[`pretooluse-pueue-wrap-guard.ts`](../hooks/pretooluse-pueue-wrap-guard.ts) does three things, combined in one hook because two rewriting hooks race and only one rewrite survives:
 
 1. **Token injection**: prepends `OP_SERVICE_ACCOUNT_TOKEN="$(…)"` to commands that target the "Claude Automation" 1Password vault, avoiding biometric prompts. The substitution comes from a source you configure in Claude Code's environment: `OP_SA_TOKEN_CMD`, a command that prints the token (for example `vault get op-service-account token`), emitted as single-quoted words so the shell runs it with no expansion; or else `OP_SA_TOKEN_FILE`, a token file you name. There is no default path. Only the command or the path goes into the rewritten command, never the token, because Claude Code records the rewritten command in transcripts. Skipped when the command already sets the variable, when `OP_SERVICE_ACCOUNT_TOKEN` is already exported (the Bash tool inherits it), or when nothing is configured.
 2. **Pueue wrapping**: wraps known long-running Bash commands (an allowlist, `LONG_RUNNING_PATTERNS`, plus loops whose body runs python, `uv run` or a populate/bulk/cache script) as `pueue add` → `pueue wait` → `pueue log` → the task's own exit code, so the output still flows back to Claude, and records the task ID for session-scoped cleanup. If queueing fails it runs the command directly. A `# PUEUE-WRAP` comment forces wrapping; `# PUEUE-SKIP` prevents it. Pueue commands, pueue scripts, already-backgrounded commands, fast local tools (`git`, linters, `cargo` subcommands) and SSH commands are never auto-wrapped.
@@ -48,7 +48,17 @@ Rules every rewrite follows since 2026-10-17 (`lib/pueue-safe-wrap.ts`), after a
 - The rewrite is emitted only when the original parses under that shell and the wrapper parses under bash and `$SHELL` (`-n -c`), all checks within a 2.5 s budget. Otherwise the command passes through unchanged; on the cargo path it is denied instead, because the unwrapped command is exactly the backgrounded cargo that suspends the session.
 - The wrapper ends with the task's exit code from `pueue status --json`, read with the hook's own bun (both the pueue 4 and the older JSON shape): measured on pueue 4.0.4, `pueue wait` exits 0 when the task failed. Cargo tasks are recorded in the session task log too, so the Stop hook cleans them up.
 
-It **must be the last PreToolUse entry** in `hooks.json`: Claude Code applies `updatedInput` last-writer-wins, so a later hook's `updatedInput`, even an undefined one, would replace the rewritten command. [`tasks/hook-lint/pueue-wrap-last.sh`](../../../tasks/hook-lint/pueue-wrap-last.sh) enforces this; it runs in `moon run repo:hook-lint` and as Check 4g of `tasks/release/preflight`.
+**A rewrite keeps the rest of the call.** Claude Code replaces the whole tool input with `updatedInput`, so a hook that returned only `{command}` silently dropped `run_in_background`, `timeout` and the other fields. `allowWithInput(hook, input, change)` returns the original input with the change on top. The strict schema judges only the change; a field Claude Code sent is passed on even when `lib/tool-schemas.ts` does not know it.
+
+**What a timeout or a stop does to a wrapped command.** Both act on the wrapper, which only waits. The task belongs to the pueue daemon and is not touched (measured on Claude Code 2.1.358 and pueue 4.0.4):
+
+- `timeout` passes: Claude Code moves the wrapper to the background. It goes on waiting, and prints the task's log and exit code when the task ends. The timeout does not limit the task.
+- the background wrapper is stopped (measured with an agent's stop; Claude Code's own time limit for background commands ends the wrapper too): the task keeps running in pueue, but nothing reports its result to the session. Use the id the wrapper printed: `pueue log <id>` or `pueue kill <id>`.
+- `run_in_background`: the wrapper waits in the background from the start, with the same consequences.
+
+**Only one hook may rewrite a Bash command.** Hooks run in parallel. On Claude Code 2.1.358 a plain allow does not erase another hook's rewrite, but when two hooks return `updatedInput` the one that finishes last wins, whatever their order in `hooks.json` (measured 2026-12-26: 30 of 30 calls, one of them losing pueue-wrap's rewrite by 3 ms). Check (d) of `scripts/validate-plugins.mjs` fails the gate when a second PreToolUse hook that can match Bash returns `updatedInput`. It sees this marketplace's hooks only, not those in your settings or in other marketplaces.
+
+pueue-wrap also stays the last PreToolUse entry. That is a convention, not protection against the race; [`tasks/hook-lint/pueue-wrap-last.sh`](../../../tasks/hook-lint/pueue-wrap-last.sh) enforces it in `moon run repo:hook-lint` and as Check 4g of `tasks/release/preflight`.
 
 Related: [pueue-local-guard.md](./pueue-local-guard.md), [pueue-reminder.md](./pueue-reminder.md), and `devops-tools`' [claude-code-integration.md](/plugins/devops-tools/skills/pueue-job-orchestration/references/claude-code-integration.md).
 
@@ -75,4 +85,4 @@ The full table is in the message of [commit 8e9b4b079](https://github.com/terryl
 2. Add it to `BASH_GUARD_REGISTRY`, with a `timeoutMs` and a `description`. Do not add it to `hooks.json`.
 3. Add a command that exercises it to the differential test's corpus.
 
-A guard that must rewrite the command through `updatedInput` is the exception. Register it in `hooks.json`, before `pretooluse-pueue-wrap-guard.ts`.
+A guard that must rewrite the command goes inside `pretooluse-pueue-wrap-guard.ts`, as the token injection and the cargo isolation do. A second rewriting hook fails the gate.
