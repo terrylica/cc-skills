@@ -1,30 +1,42 @@
 /**
- * The file form of a self-review record: `review-round-cli.ts record --from FILE`.
+ * The self-review record file: `review-round-cli.ts record --from FILE`, the one way to record.
  *
- * WHY IT EXISTS. `--file 'path=verdict'` puts every changed path into the command. A repository whose
- * PreToolUse hook refuses commands that name a protected folder could therefore never record a review
- * of a change in such a folder, except by overriding the gate each time.
+ * WHY A FILE. Paths given as arguments put every changed path into the command. A repository whose
+ * PreToolUse hook refuses commands that name a protected folder could then never record a review of
+ * a change in such a folder, except by overriding the gate each time.
  *
  * WHAT IT MUST NOT BECOME: a way to read a file, or a way to slip something past the reader of the
  * command log. So:
  *   - nothing from the file is ever printed. Failures are counts and entry numbers, never a path, a
  *     verdict or a parser message (JSON.parse quotes its input);
- *   - the file must lie outside every git work tree and must not be a link;
+ *   - the file is checked before anything else looks at the checkout, and read through ONE descriptor:
+ *     opened without following a final link, proved a regular file with one name on that descriptor,
+ *     and read from it with the size cap enforced while reading;
+ *   - its folder must lie outside every git repository: not in a work tree, not in a bare repository,
+ *     not in a Git metadata folder. When git cannot answer, the file is refused;
  *   - it names the full commit it was written for, and its paths must be exactly the changed ones;
- *   - the record and the output say how many of the recorded paths the repository's own Read hooks
- *     refuse, or that this is not known; the count is bounded in time (COUNT_BUDGET_MS).
+ *   - every entry says, as "opened": true or false, whether the agent opened that file; the record
+ *     keeps only counts of that, checked against the session log (review-round-session-log.ts);
+ *   - a record is reported by counts only, never by path (`describeOpened` and `validateArtifact`
+ *     in review-round-artifact.ts).
+ *
+ * WHAT IT DOES NOT DEFEND AGAINST, stated rather than hidden: the folder check asks git about the
+ * file's folder by name, after the file is open. A process of the same user that swaps a parent folder
+ * between the open and that check can make the check look at another folder. Such a process can read
+ * the file itself anyway, so this is out of scope.
  */
 
-import { execFileSync, spawnSync } from "node:child_process";
-import { lstatSync, readFileSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { spawnSync } from "node:child_process";
+import { closeSync, constants, fstatSync, lstatSync, openSync, readSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 
 import { MIN_VERDICT_CHARS, type RepoFacts, type ReviewRoundArtifact } from "./review-round-artifact.ts";
 
 export const MAX_RECORD_FILE_BYTES = 1_000_000;
 
-type FileVerdict = ReviewRoundArtifact["files"][number];
-export type RecordFileResult = { ok: true; files: FileVerdict[] } | { ok: false; failures: string[] };
+/** One entry of the record file: a verdict, and whether the agent says it opened the file. */
+export type RecordEntry = ReviewRoundArtifact["files"][number] & { opened: boolean };
+export type RecordFileResult = { ok: true; files: RecordEntry[] } | { ok: false; failures: string[] };
 
 const entries = (numbers: readonly number[]): string =>
   `${numbers.slice(0, 5).join(", ")}${numbers.length > 5 ? ", …" : ""}`;
@@ -41,7 +53,7 @@ export function parseRecordFile(text: string, facts: RepoFacts): RecordFileResul
   }
   const { head, files } = (typeof parsed === "object" && parsed !== null ? parsed : {}) as { head?: unknown; files?: unknown };
   if (typeof head !== "string" || !Array.isArray(files) || files.length === 0) {
-    return refuse('the record file must be {"head": "<full commit>", "files": [{"path": "…", "verdict": "…"}, …]}');
+    return refuse('the record file must be {"head": "<full commit>", "files": [{"path": "…", "verdict": "…", "opened": true}, …]}');
   }
 
   const failures: string[] = [];
@@ -52,15 +64,16 @@ export function parseRecordFile(text: string, facts: RepoFacts): RecordFileResul
   const changed = new Set(facts.changedPaths);
   const seenPaths = new Set<string>();
   const seenVerdicts = new Set<string>();
-  const wrong = { shape: [] as number[], extra: [] as number[], twice: [] as number[], short: [] as number[], same: [] as number[] };
-  const out: FileVerdict[] = [];
+  const wrong = { shape: [] as number[], opened: [] as number[], extra: [] as number[], twice: [] as number[], short: [] as number[], same: [] as number[] };
+  const out: RecordEntry[] = [];
   for (const [index, entry] of files.entries()) {
     const number = index + 1;
-    const { path, verdict } = (entry ?? {}) as { path?: unknown; verdict?: unknown };
+    const { path, verdict, opened } = (entry ?? {}) as { path?: unknown; verdict?: unknown; opened?: unknown };
     if (typeof path !== "string" || typeof verdict !== "string") {
       wrong.shape.push(number);
       continue;
     }
+    if (typeof opened !== "boolean") wrong.opened.push(number);
     const said = verdict.trim();
     if (!changed.has(path)) wrong.extra.push(number);
     if (seenPaths.has(path)) wrong.twice.push(number);
@@ -68,7 +81,7 @@ export function parseRecordFile(text: string, facts: RepoFacts): RecordFileResul
     if (seenVerdicts.has(said)) wrong.same.push(number);
     seenPaths.add(path);
     seenVerdicts.add(said);
-    out.push({ path, verdict: said });
+    out.push({ path, verdict: said, opened: opened === true });
   }
   const missing = facts.changedPaths.filter((p) => !seenPaths.has(p)).length;
   if (missing > 0) failures.push(`${missing} of ${changed.size} changed file(s) have no verdict`);
@@ -76,6 +89,7 @@ export function parseRecordFile(text: string, facts: RepoFacts): RecordFileResul
     if (numbers.length > 0) failures.push(`${numbers.length} ${what} (entry ${entries(numbers)})`);
   };
   say(wrong.shape, 'entries without a "path" and a "verdict" text');
+  say(wrong.opened, 'entries without "opened": true or false');
   say(wrong.extra, "recorded path(s) are not changed files of this head");
   say(wrong.twice, "path(s) are recorded twice");
   say(wrong.short, `verdict(s) are under ${MIN_VERDICT_CHARS} characters`);
@@ -83,93 +97,90 @@ export function parseRecordFile(text: string, facts: RepoFacts): RecordFileResul
   return failures.length > 0 ? refuse(...failures) : { ok: true, files: out };
 }
 
-function insideAWorkTree(dir: string): boolean {
-  try {
-    return execFileSync("git", ["rev-parse", "--is-inside-work-tree"], { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 5000 }).trim() === "true";
-  } catch {
-    return false;
-  }
+/** Every GIT_* variable is dropped, so the caller's GIT_DIR or ceiling cannot steer discovery. */
+function gitEnvironment(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(process.env)) if (!key.startsWith("GIT_")) env[key] = value;
+  return { ...env, GIT_DISCOVERY_ACROSS_FILESYSTEM: "1", LC_ALL: "C", LANG: "C" };
 }
 
-/** Reads the file, or says why not without quoting anything of it. */
-export function readRecordFile(path: string, cwd: string): { ok: true; text: string } | { ok: false; failure: string } {
+/**
+ * Where a folder stands. "inside": git found a repository around it (a work tree, a bare repository,
+ * or a Git metadata folder: `rev-parse` exits 0 in all three). "outside": git said, in its own words,
+ * that there is none. "unknown": anything else (git missing, timed out, or refused for another reason,
+ * such as a repository owned by someone else), which the caller treats as inside.
+ */
+export function repositoryAround(dir: string): "inside" | "outside" | "unknown" {
+  const run = spawnSync("git", ["rev-parse", "--is-inside-work-tree", "--is-inside-git-dir", "--is-bare-repository"], {
+    cwd: dir,
+    env: gitEnvironment(),
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+    timeout: 5000,
+  });
+  if (run.error !== undefined || run.signal !== null) return "unknown";
+  if (run.status === 0) return "inside";
+  if (run.status === 128 && /\bnot a git repository\b/.test(run.stderr)) return "outside";
+  return "unknown";
+}
+
+type ReadResult = { ok: true; text: string } | { ok: false; failure: string };
+
+const PLAIN_FILE_ONLY = "the record file must be a plain file, not a link, a folder or a special file";
+
+/**
+ * Reads the file, or says why not without quoting anything of it. Called before the checkout is
+ * looked at: `collectFacts` reads untracked files, so a refused file must be refused before it runs.
+ */
+export function readRecordFile(path: string, cwd: string): ReadResult {
   const full = resolve(cwd, path);
+  // A cheap first look by name, so a device or a pipe is never even opened.
+  let named: ReturnType<typeof lstatSync>;
   try {
-    const stat = lstatSync(full);
-    if (!stat.isFile()) return { ok: false, failure: "the record file must be a plain file, not a link or a folder" };
-    if (stat.size > MAX_RECORD_FILE_BYTES) return { ok: false, failure: `the record file is larger than ${MAX_RECORD_FILE_BYTES} bytes` };
-    if (insideAWorkTree(dirname(full))) return { ok: false, failure: "the record file must lie outside every git repository, for example in /tmp" };
-    return { ok: true, text: readFileSync(full, "utf8") };
+    named = lstatSync(full);
   } catch {
     return { ok: false, failure: "the record file cannot be read" };
   }
-}
+  if (!named.isFile()) return { ok: false, failure: PLAIN_FILE_ONLY };
 
-interface HookCommand {
-  type?: string;
-  command?: string;
-  args?: string[];
-  onFailure?: string;
-}
-
-/** The commands the repository's committed settings run before a Read. */
-function readHooks(root: string): HookCommand[] {
-  const settings = JSON.parse(readFileSync(join(root, ".claude/settings.json"), "utf8")) as {
-    hooks?: { PreToolUse?: { matcher?: string; hooks?: HookCommand[] }[] };
-  };
-  return (settings.hooks?.PreToolUse ?? [])
-    .filter(({ matcher }) => !matcher || matcher === "*" || new RegExp(`^(?:${matcher})$`).test("Read"))
-    .flatMap((group) => group.hooks ?? [])
-    .filter((hook) => hook.type === "command" && typeof hook.command === "string");
-}
-
-/** Longest one hook may take to answer for one path. */
-export const HOOK_TIMEOUT_MS = 15_000;
-/**
- * Longest the whole count may take. Hooks are asked once per path, one after another, so without a
- * total the wait would grow with paths x hooks x 15 s. When the total is reached the count is not known.
- */
-export const COUNT_BUDGET_MS = 30_000;
-
-export interface CountLimits {
-  readonly totalMs: number;
-  readonly perHookMs: number;
-}
-
-const DEFAULT_LIMITS: CountLimits = { totalMs: COUNT_BUDGET_MS, perHookMs: HOOK_TIMEOUT_MS };
-
-/** Throws when the hook does not answer in time or at all; the count is then not known. */
-function refusesRead(hook: HookCommand, root: string, path: string, deadline: number, perHookMs: number): boolean {
-  const left = deadline - Date.now();
-  if (left <= 0) throw new Error("out of time");
-  const env = { ...process.env, CLAUDE_PROJECT_DIR: root };
-  const input = JSON.stringify({ hook_event_name: "PreToolUse", tool_name: "Read", tool_input: { file_path: join(root, path) }, cwd: root });
-  const options = { cwd: root, env, input, encoding: "utf8" as const, timeout: Math.min(perHookMs, left) };
-  const expand = (word: string): string => word.replaceAll(/\$\{CLAUDE_PROJECT_DIR\}|\$CLAUDE_PROJECT_DIR\b/g, () => root);
-  const run = hook.args ? spawnSync(expand(hook.command!), hook.args.map(expand), options) : spawnSync("sh", ["-c", hook.command!], options);
-  // A hook stopped at its timeout (or one that could not start) did not answer, whatever onFailure says.
-  if (run.error !== undefined || run.signal !== null) throw new Error("the hook did not answer");
-  if (run.status === 2) return true;
-  if (run.status !== 0) {
-    if (hook.onFailure === "block") return true;
-    throw new Error("the hook did not answer");
-  }
-  return /"permissionDecision"\s*:\s*"(?:deny|ask)"/.test(run.stdout);
-}
-
-/**
- * How many of these paths the repository itself does not let an agent read. The repository's own
- * PreToolUse hooks are asked, so nothing about any repository is written down here. `null`: it has no
- * such hook, a hook did not answer, or the whole count ran past `limits.totalMs`; the caller must say
- * so rather than write 0.
- */
-export function countProtected(root: string, paths: readonly string[], limits: CountLimits = DEFAULT_LIMITS): number | null {
-  const deadline = Date.now() + limits.totalMs;
+  let fd: number;
   try {
-    const hooks = readHooks(root);
-    if (hooks.length === 0) return null;
-    return paths.filter((path) => hooks.some((hook) => refusesRead(hook, root, path, deadline, limits.perHookMs))).length;
+    // O_NOFOLLOW: a final link is refused by the open itself. O_NONBLOCK: a pipe swapped in after
+    // the look above cannot hang the open; the descriptor check below then refuses it.
+    fd = openSync(full, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return { ok: false, failure: code === "ELOOP" ? PLAIN_FILE_ONLY : "the record file cannot be read" };
+  }
+  try {
+    const opened = fstatSync(fd);
+    if (!opened.isFile()) return { ok: false, failure: PLAIN_FILE_ONLY };
+    if (opened.dev !== named.dev || opened.ino !== named.ino) return { ok: false, failure: "the record file changed while it was opened" };
+    // A second name (a hard link) could be a file inside a repository under an outside name.
+    if (opened.nlink !== 1) return { ok: false, failure: "the record file must have exactly one name (no hard links)" };
+
+    const where = repositoryAround(dirname(full));
+    if (where === "inside") {
+      return { ok: false, failure: "the record file must lie outside every git repository, for example in /tmp" };
+    }
+    if (where === "unknown") {
+      return { ok: false, failure: "the record file was refused: git could not say whether its folder is in a repository" };
+    }
+
+    const chunks: Buffer[] = [];
+    const buffer = Buffer.alloc(64 * 1024);
+    let total = 0;
+    for (;;) {
+      const n = readSync(fd, buffer, 0, buffer.length, null);
+      if (n === 0) break;
+      total += n;
+      if (total > MAX_RECORD_FILE_BYTES) return { ok: false, failure: `the record file is larger than ${MAX_RECORD_FILE_BYTES} bytes` };
+      chunks.push(Buffer.from(buffer.subarray(0, n)));
+    }
+    return { ok: true, text: Buffer.concat(chunks).toString("utf8") };
   } catch {
-    return null;
+    return { ok: false, failure: "the record file cannot be read" };
+  } finally {
+    closeSync(fd);
   }
 }

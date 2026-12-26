@@ -42,6 +42,28 @@ setDefaultTimeout(60_000);
  *  processes start slowly, and a timed-out lookup would turn into a false deny (#83). */
 const LOADED_MACHINE_BUDGETS = { ITP_HOOKS_GIT_TIMEOUT_MS: "30000", ITP_HOOKS_PR_LOOKUP_TIMEOUT_MS: "30000" };
 
+const RECORD_CLI = join(dirname(import.meta.path), "lib", "review-round-cli.ts");
+
+/** A record file outside every repository, for this checkout's HEAD. */
+function recordFile(cwd: string, entries: readonly [string, string][]): string {
+  const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd, encoding: "utf8" }).trim();
+  const folder = mkdtempSync(join(tmpdir(), "rrg-record-"));
+  created.push(folder);
+  const path = join(folder, "record.json");
+  writeFileSync(path, JSON.stringify({ head, files: entries.map(([p, verdict]) => ({ path: p, verdict, opened: true })) }));
+  return path;
+}
+
+/** Records these verdicts for this checkout's HEAD; the exit code of the record step. */
+function recordFrom(cwd: string, entries: readonly [string, string][]): number {
+  try {
+    execFileSync("bun", [RECORD_CLI, "record", "--from", recordFile(cwd, entries)], { cwd, stdio: ["ignore", "ignore", "ignore"] });
+    return 0;
+  } catch (error) {
+    return (error as { status?: number }).status ?? -1;
+  }
+}
+
 async function runHook(command: string, cwd: string, env?: Record<string, string>): Promise<HookDecision> {
   const proc = Bun.spawn(["bun", HOOK_PATH], {
     stdin: "pipe",
@@ -187,11 +209,7 @@ function reviewedBranchInAWorktree(prefix: string): { main: string; worktree: st
   writeFileSync(join(worktree, "a.txt"), "feature\n");
   sh(["add", "-A"], worktree);
   sh(["commit", "-qm", "feature"], worktree);
-  execFileSync(
-    "bun",
-    [join(dirname(import.meta.path), "lib", "review-round-cli.ts"), "record", "--file", "a.txt=checked the one-line change"],
-    { cwd: worktree, stdio: ["ignore", "ignore", "ignore"] },
-  );
+  recordFrom(worktree, [["a.txt", "checked the one-line change"]]);
   return { main, worktree };
 }
 
@@ -251,11 +269,7 @@ function otherRepoUnderFakeHome(prefix: string): { home: string; session: string
   writeFileSync(join(worktree, "a.txt"), "feature\n");
   sh(["add", "-A"], worktree);
   sh(["commit", "-qm", "feature"], worktree);
-  execFileSync(
-    "bun",
-    [join(dirname(import.meta.path), "lib", "review-round-cli.ts"), "record", "--file", "a.txt=checked the one-line change"],
-    { cwd: worktree, stdio: ["ignore", "ignore", "ignore"] },
-  );
+  recordFrom(worktree, [["a.txt", "checked the one-line change"]]);
   // The remote is added LAST: a machine-wide pre-commit hook may treat a repository with a GitHub
   // remote as public and scan every commit (slow enough to time a test out); the lookup under test
   // reads the remote only when the gate runs.
@@ -399,8 +413,6 @@ describe("the gate measures the directory the COMMAND runs in (2026-10-17)", () 
   });
 });
 
-const RECORD_CLI = join(dirname(import.meta.path), "lib", "review-round-cli.ts");
-
 /**
  * The 2026-11-12 shape (a PR in a private repository): the session stands in the main checkout on
  * `main`; `feature`, checked out in its own worktree, is in front of a reviewer, and its head has
@@ -418,19 +430,11 @@ function reviewableBranchPastItsRecord(prefix: string): { main: string; worktree
   return { main, worktree };
 }
 
-/** A record step the CLI REJECTS: two files, one verdict text reused for both. */
-function rejectedRecordStep(): string {
-  const same = "merge of origin/main only, nothing else changed";
-  return `bun ${RECORD_CLI} record --file 'a.txt=${same}' --file 'b.txt=${same}'`;
-}
+const SAME = "merge of origin/main only, nothing else changed";
 
-function recordExitCode(cwd: string, args: string[]): number {
-  try {
-    execFileSync("bun", [RECORD_CLI, "record", ...args], { cwd, stdio: ["ignore", "ignore", "ignore"] });
-    return 0;
-  } catch (error) {
-    return (error as { status?: number }).status ?? -1;
-  }
+/** A record step the CLI REJECTS: two files, one verdict text reused for both. */
+function rejectedRecordStep(worktree: string): string {
+  return `bun ${RECORD_CLI} record --from ${recordFile(worktree, [["a.txt", SAME], ["b.txt", SAME]])}`;
 }
 
 describe("a record step chained with a push never lets the push through (2026-11-12)", () => {
@@ -442,15 +446,14 @@ describe("a record step chained with a push never lets the push through (2026-11
   // allowed the push as unmetered. These cases stand in the main checkout, as the session did.
   test("the record step really is rejected by the CLI (the premise of every case below)", () => {
     const { worktree } = reviewableBranchPastItsRecord("chain-premise");
-    const same = "merge of origin/main only, nothing else changed";
-    expect(recordExitCode(worktree, ["--file", `a.txt=${same}`, "--file", `b.txt=${same}`])).toBe(1);
+    expect(recordFrom(worktree, [["a.txt", SAME], ["b.txt", SAME]])).toBe(1);
   });
 
   test("&&: the incident's own shape (cd &&, a case pattern, record | tail && git push) is denied", async () => {
     const { main, worktree } = reviewableBranchPastItsRecord("chain-and");
     const command =
       `cd ${worktree} && args=(); for f in $(git diff --name-only main HEAD); do case $f in a.txt) v="first";; *) v="same";; esac; ` +
-      `args+=(--file "$f=$v"); done; ${rejectedRecordStep()} 2>&1 | tail -3 && git push 2>&1 | tail -2`;
+      `echo "$f=$v"; done; ${rejectedRecordStep(worktree)} 2>&1 | tail -3 && git push 2>&1 | tail -2`;
     const decision = await runHook(command, main);
     expect(decision.hookSpecificOutput.permissionDecision).toBe("deny");
     expect(decision.hookSpecificOutput.permissionDecisionReason).toContain("Run the record step ON ITS OWN first");
@@ -458,14 +461,14 @@ describe("a record step chained with a push never lets the push through (2026-11
 
   test(";: cd <worktree>; record; git push is denied", async () => {
     const { main, worktree } = reviewableBranchPastItsRecord("chain-semicolon");
-    const decision = await runHook(`cd ${worktree}; ${rejectedRecordStep()}; git push`, main);
+    const decision = await runHook(`cd ${worktree}; ${rejectedRecordStep(worktree)}; git push`, main);
     expect(decision.hookSpecificOutput.permissionDecision).toBe("deny");
     expect(decision.hookSpecificOutput.permissionDecisionReason).toContain("Run the record step ON ITS OWN first");
   });
 
   test("newline: cd, record and git push on three lines is denied", async () => {
     const { main, worktree } = reviewableBranchPastItsRecord("chain-newline");
-    const decision = await runHook([`cd ${worktree}`, rejectedRecordStep(), "git push"].join("\n"), main);
+    const decision = await runHook([`cd ${worktree}`, rejectedRecordStep(worktree), "git push"].join("\n"), main);
     expect(decision.hookSpecificOutput.permissionDecision).toBe("deny");
     expect(decision.hookSpecificOutput.permissionDecisionReason).toContain("Run the record step ON ITS OWN first");
   });
@@ -473,7 +476,7 @@ describe("a record step chained with a push never lets the push through (2026-11
   test("&& standing in the worktree itself is denied, and says to record on its own first", async () => {
     // Already denied before the fix (the directory is the session's own); pinned for the message.
     const { worktree } = reviewableBranchPastItsRecord("chain-in-worktree");
-    const decision = await runHook(`${rejectedRecordStep()} && git push`, worktree);
+    const decision = await runHook(`${rejectedRecordStep(worktree)} && git push`, worktree);
     expect(decision.hookSpecificOutput.permissionDecision).toBe("deny");
     expect(decision.hookSpecificOutput.permissionDecisionReason).toContain("Run the record step ON ITS OWN first");
   });
@@ -481,7 +484,7 @@ describe("a record step chained with a push never lets the push through (2026-11
   test("legitimate: the record alone, then the push in a later call, is allowed", async () => {
     const { main, worktree } = reviewableBranchPastItsRecord("chain-legit");
     expect(
-      recordExitCode(worktree, ["--file", "a.txt=line rewritten, checked the follow-up", "--file", "b.txt=new file, one line, checked"]),
+      recordFrom(worktree, [["a.txt", "line rewritten, checked the follow-up"], ["b.txt", "new file, one line, checked"]]),
     ).toBe(0);
     expect((await runHook(`cd ${worktree} && git push`, main)).hookSpecificOutput.permissionDecision).toBe("allow");
     expect((await runHook(`git -C ${worktree} push`, main)).hookSpecificOutput.permissionDecision).toBe("allow");
@@ -492,7 +495,7 @@ describe("a record step chained with a push never lets the push through (2026-11
   test("control: a push from the session's own unmarked checkout stays unmetered", async () => {
     const { main } = reviewableBranchPastItsRecord("chain-control");
     expect((await runHook("git push", main)).hookSpecificOutput.permissionDecision).toBe("allow");
-    expect((await runHook(`${rejectedRecordStep()}; git push`, main)).hookSpecificOutput.permissionDecision).toBe("allow");
+    expect((await runHook(`${rejectedRecordStep(main)}; git push`, main)).hookSpecificOutput.permissionDecision).toBe("allow");
   });
 });
 

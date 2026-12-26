@@ -18,7 +18,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { describeRecordSource, validateArtifact } from "./lib/review-round-artifact.ts";
+import { describeOpened, validateArtifact } from "./lib/review-round-artifact.ts";
 import {
   STATE_ROOT,
   collectFacts,
@@ -68,9 +68,9 @@ function main(): void {
       : `  No current self-review record for HEAD ${facts.headSha.slice(0, 8)}; ${churn} file(s) changed since base.`,
   );
 
-  // A count only, never a path: the record names its paths, this line must not.
-  const source = describeRecordSource(artifact);
-  if (source !== null) lines.push(`  The record on disk was ${source}.`);
+  // Counts only, never a path: the record names its paths, this line must not.
+  const opened = describeOpened(artifact);
+  if (opened !== null) lines.push(`  The record on disk: ${opened}.`);
 
   if (isBranchReviewable(repo)) {
     lines.push("  This branch has been marked ready for review, so pushes to it are metered.");

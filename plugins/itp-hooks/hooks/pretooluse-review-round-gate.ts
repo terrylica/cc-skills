@@ -15,14 +15,15 @@
  * going around it is CHARGED AND VISIBLE, not that it is impossible.
  */
 
-import { allow, ask, deny, parseStdinOrAllow } from "./pretooluse-helpers.ts";
+import { allow, ask, deny, output, parseStdinOrAllow } from "./pretooluse-helpers.ts";
 import { trackHookError } from "./lib/hook-error-tracker.ts";
 import { stripDataHeredocBodies } from "./lib/shell-heredoc-data.ts";
 import { isRemoteCommand } from "./lib/readonly-command-detector.ts";
 import {
   classify,
   commandDirectories,
-  describeRecordSource,
+  describeOpened,
+  recordFormHelp,
   gatedCommandDirectory,
   runsRecordStep,
   ghRepoFlag,
@@ -84,7 +85,7 @@ function measuredLine(
   const baseFlag = baseBranch === null ? "" : ` --base ${baseBranch}`;
   return [
     `Measured: ${repo.root} on ${repo.branch} at ${headSha.slice(0, 12)}, against ${base}.`,
-    `Record there: cd ${repo.root} && ${RECORD_COMMAND}${baseFlag} --file '…'`,
+    `Record there: cd ${repo.root} && ${RECORD_COMMAND}${baseFlag} --from /tmp/review-record.json`,
   ].join("\n");
 }
 
@@ -116,7 +117,8 @@ function denyMessage(
   failures: readonly string[],
   measured: string,
   notes: readonly string[] = [],
-  recordSource: string | null = null,
+  opened: string | null = null,
+  headSha = "<full commit of HEAD>",
 ): string {
   const what =
     kind === "pr-ready"
@@ -136,23 +138,39 @@ function denyMessage(
     "Found:",
     ...failures.slice(0, 3).map((f) => `    ${f}`),
     ...(failures.length > 3 ? [`    …and ${failures.length - 3} more.`] : []),
-    // Informs, never decides: a count only, never a path.
-    ...(recordSource === null ? [] : [`    (the record on disk was ${recordSource})`]),
+    // Informs, never decides: counts only, never a path.
+    ...(opened === null ? [] : [`    (the record on disk: ${opened})`]),
     "",
     `Matched: ${matched}`,
     measured,
     "",
-    "Fix: audit the diff, then record it ON ITS OWN (local only, no network):",
-    `    ${RECORD_COMMAND} --file 'path=what you checked and what survived' …`,
-    "  (a path that a hook keeps out of commands: write the verdicts to a file and use",
-    '  `record --from /tmp/FILE.json`, {"head": "<full commit>", "files": [{"path", "verdict"}, …]})',
-    "  and only after it prints `recorded …`, re-run this command as a separate command.",
+    "Fix: audit the diff, then record it ON ITS OWN (local only, no network).",
+    ...recordFormHelp(headSha).map((line) => `  ${line}`),
+    "  Then run the command on the `Record there:` line above, and only after it prints `recorded …`,",
+    "  re-run this command as a separate command.",
     "  Or keep it out of the queue for now:  gh pr create --draft …",
     limitsBlock(),
     "",
     'Override: prefix with REVIEW_ROUND_OK="<reason, 12+ chars>" — this ASKS rather than allowing',
     "silently, and is written to the override log.",
   ].join("\n");
+}
+
+/**
+ * The allow, with the opened counts of the accepted record as information. The decision is the same
+ * `allow` as without them; the counts ride in `additionalContext`, which the Bash orchestrator joins
+ * beside every other guard's and never uses as a reason, so another guard's `ask` or `deny` keeps both
+ * its decision and its own prompt. Counts only, never a path.
+ */
+function allowWithOpened(lines: readonly string[]): void {
+  if (lines.length === 0) return allow();
+  output({
+    hookSpecificOutput: {
+      hookEventName: "PreToolUse",
+      permissionDecision: "allow",
+      additionalContext: lines.map((line) => `[REVIEW-ROUND-GATE] The self-review record: ${line}.`).join("\n"),
+    },
+  });
 }
 
 function inlineBodyMessage(matched: string): string {
@@ -305,6 +323,7 @@ export async function main(): Promise<void> {
   const notes = runsRecordStep(rawCommand) ? CHAINED_RECORD_NOTE : [];
 
   if (kind === "push") {
+    const sources: string[] = [];
     for (const { dir, repo: target } of pushCheckouts) {
       // A push only counts as a review round once the branch is actually in front of someone.
       if (!isBranchReviewable(target)) continue;
@@ -322,12 +341,15 @@ export async function main(): Promise<void> {
             verdict.failures,
             measuredLine(target, facts.headSha, facts.baseRef, null),
             [...notes, ...(notes.length > 0 && where.length > 0 ? [""] : []), ...where],
-            describeRecordSource(artifact),
+            describeOpened(artifact),
+            facts.headSha,
           ),
         );
       }
+      const source = describeOpened(artifact);
+      if (source !== null) sources.push(source);
     }
-    return allow();
+    return allowWithOpened(sources);
   }
 
   const facts = collectFacts(cwd, baseBranch);
@@ -345,7 +367,8 @@ export async function main(): Promise<void> {
         verdict.failures,
         measuredLine(repo, facts.headSha, facts.baseRef, baseBranch),
         notes,
-        describeRecordSource(artifact),
+        describeOpened(artifact),
+        facts.headSha,
       ),
     );
   }
@@ -356,7 +379,8 @@ export async function main(): Promise<void> {
   // sha can be tested against HEAD later, which is what makes "only while a review is pending"
   // enforceable without asking GitHub.
   if (kind === "pr-ready" || kind === "pr-create") markBranchReviewable(repo, facts.headSha);
-  return allow();
+  const source = describeOpened(artifact);
+  return allowWithOpened(source === null ? [] : [source]);
 }
 
 // Standalone entry point. The Bash orchestrator (#111) imports `main` and runs it in-process.

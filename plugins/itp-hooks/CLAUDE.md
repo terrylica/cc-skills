@@ -52,6 +52,7 @@ Orchestrator arc: [pretooluse-write-edit-orchestrator.md](./docs/pretooluse-writ
 | `pretooluse-orca-worktree-agent-guard.ts`             | Bash orch.                     | Blocks `orca worktree create` without `--agent` | [→](./docs/orca-worktree-agent-guard.md)                           |
 | `pretooluse-broad-process-signal-guard.ts`            | Bash orch. + Write, Edit       | Blocks broad kill/pkill/killall (+ scripts)     | [→](./docs/broad-process-signal-guard.md)                          |
 | `pretooluse-plain-timeout-guard.ts`                   | Bash orch.                     | Blocks `timeout` without `--foreground`         | [→](./docs/plain-timeout-guard.md)                                 |
+| `pretooluse-review-round-gate.ts`                     | Bash orch.                     | Self-review record at HEAD before review        | [→](./docs/review-round-gate.md)                                   |
 | `pretooluse-imessage-raw-send-guard.ts`               | Bash orch.                     | Blocks iMessage sends around imsg-say           | [→](./docs/imessage-raw-send-guard.md)                             |
 | `pretooluse-lark-raw-send-guard.ts`                   | Bash orch.                     | Blocks owner Lark sends around lark-say         | [→](./docs/lark-raw-send-guard.md)                                 |
 | `pretooluse-long-job-pueue-guard.ts`                  | Bash orch.                     | Opt-in host: long jobs must go through pueue    | [→](./docs/long-job-pueue-guard.md)                                |
