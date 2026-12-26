@@ -1,3 +1,33 @@
+## [36.1.1](https://github.com/terrylica/cc-skills/compare/v36.1.0...v36.1.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* **itp-hooks:** Bash calls keep timeout and run_in_background ([#72](https://github.com/terrylica/cc-skills/issues/72)) ([114c1e2](https://github.com/terrylica/cc-skills/commit/114c1e2d7f98148dd4cdbcdb8c5820cebf30df9b))
+
+Claude Code replaces the whole tool input with a hook's updatedInput. The stdin-inlet hook returned only the command on almost every Bash call, so a background run started in the foreground and a requested timeout was ignored, without any message. The hook is removed: stdin was already /dev/null without it in every check on Linux and macOS. pueue-wrap had the same flaw on the few commands it rewrites and now keeps every other field.
+
+- **stdin-inlet removed:** its hooks.json entry, script and test, and every current reference to it. One bun process fewer per Bash call.
+- **Rewrites keep the rest of the call:** `allowWithInput` takes the hook input plus the changed fields and merges them. The strict schema judges only the change, so a field Claude Code sent is kept even when the schema does not know it, and a field a hook invents is still refused.
+- **One rewriter, enforced:** `validate-plugins.mjs` fails when a second PreToolUse hook that can match Bash returns updatedInput, in any plugin or inside the Bash orchestrator. Two rewriting hooks race and the last to finish wins.
+- **Comments and docs corrected:** a plain allow does not erase another hook's rewrite on Claude Code 2.1.358, and the order in hooks.json does not decide which rewrite wins.
+- **Visible change:** background runs go to the background and timeouts apply. For a command wrapped in pueue both act on the waiting wrapper, and the queued task carries on.
+
+Co-authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+
+* **itp-hooks:** the end of a turn never kills running work ([#73](https://github.com/terrylica/cc-skills/issues/73)) ([de85aa6](https://github.com/terrylica/cc-skills/commit/de85aa65fca4e9a2c4653d15ebb3d88dbb942967))
+
+Claude Code's Stop event fires at the end of every turn, not at the end of the session. An itp-hooks Stop subhook used it to clean up, and so could end work the agent had deliberately left running: background commands, monitors, subagents' commands and queued pueue tasks. The subhook is removed, because none of its steps had a case left.
+
+- **No process is killed any more:** the subhook sent SIGKILL to processes of the session whose command line contained "stdin" or "/dev/tty". Text is not evidence of a held terminal, and a Bash command cannot hold one: Claude Code starts it without a controlling terminal.
+- **Queued pueue tasks stay:** where CLAUDE_SESSION_ID was set, the tasks a session had queued were killed at the end of the turn. pueue-wrap no longer writes the list of task IDs that only this subhook read.
+- **Finished pueue tasks stay:** the subhook also ran `pueue clean`, which deleted the logs and results of every session.
+- **A test guards it:** the real Stop orchestrator runs under a stand-in claude process, and background commands, wrapped runs, queued tasks and finished tasks must all survive.
+
+To end something you left running, stop the background command from the session or use `pueue kill <id>`.
+
+Co-authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+
 # [36.1.0](https://github.com/terrylica/cc-skills/compare/v36.0.0...v36.1.0) (2026-12-26)
 
 
