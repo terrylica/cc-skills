@@ -21,10 +21,8 @@
  *   3. OP_SA_TOKEN_FILE — a token file the user names (chmod 600).
  * Vault: Claude Automation (read + write via service account)
  *
- * Called from pretooluse-pueue-wrap-guard.ts (must be last PreToolUse hook
- * due to GitHub #15897 updatedInput aggregation bug).
- *
- * GitHub Issue: https://github.com/anthropics/claude-code/issues/15897
+ * Called from pretooluse-pueue-wrap-guard.ts, the one hook that may rewrite a Bash command: two
+ * rewriting hooks race and the last to finish wins.
  */
 
 /** Matches `op` CLI commands targeting the Claude Automation vault */

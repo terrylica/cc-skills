@@ -13,12 +13,12 @@
  * into bash, ssh). Every guard here matches its regex against the whole command string, so an
  * `if` filter would have silently narrowed them. Evidence: terrylica/cc-skills#111.
  *
- * Not included: the two guards that rewrite the command through `updatedInput`
- * (subprocess-stdin-inlet-guard, pueue-wrap-guard). Claude Code keeps only the last hook's
- * `updatedInput` (anthropics/claude-code#15897), so they stay separate entries, with
- * pueue-wrap-guard last, as the ordering audit requires. A guard registered HERE must never
- * rewrite: its `updatedInput` is logged and dropped. cargo-tty-guard was registered here from
- * 2026-10-01 to 2026-10-17 and its rewrite never took effect; it now runs inside pueue-wrap-guard.
+ * Not included: pueue-wrap-guard, the one hook that rewrites the command through `updatedInput`.
+ * It stays a separate entry, last, as the ordering audit requires. A guard registered HERE must
+ * never rewrite: its `updatedInput` is logged and dropped, and two rewriting hooks would race
+ * anyway (the last to finish wins). scripts/validate-plugins.mjs fails the gate on either.
+ * cargo-tty-guard was registered here from 2026-10-01 to 2026-10-17 and its rewrite never took
+ * effect; it now runs inside pueue-wrap-guard.
  *
  * Aggregation follows Claude Code's own precedence for parallel hooks, deny > ask > allow:
  * - the first deny wins and stops the run;

@@ -1063,7 +1063,7 @@ These markers are honored by tasks/ audit scripts at release-preflight time — 
 | **Case-sensitivity mode** | `CASE_SENSITIVE` |
 | **Reason policy** | Reason required after colon — minimum 10 characters |
 
-**What it does**: Opt out of the iter-61 pueue-wrap-guard last-entry ordering invariant for a specific hook entry. The invariant enforces that `pretooluse-pueue-wrap-guard.ts` is the LAST PreToolUse Bash-matcher entry in any `hooks.json`, mitigating GitHub anthropics/claude-code#15897 (multi-hook updatedInput aggregation last-writer-wins bug). Use this opt-out only when a downstream PreToolUse hook MUST run after pueue-wrap-guard (rare). Requires ≥10-character justification.
+**What it does**: Opt out of the iter-61 pueue-wrap-guard last-entry ordering invariant for a specific hook entry. The invariant enforces that `pretooluse-pueue-wrap-guard.ts` is the LAST PreToolUse Bash-matcher entry in any `hooks.json`, a convention that keeps the one hook allowed to rewrite a Bash command easy to find; the position does not decide which of two racing rewrites wins, finishing order does. Use this opt-out only when a downstream PreToolUse hook MUST run after pueue-wrap-guard (rare). Requires ≥10-character justification.
 
 **Example usage**:
 

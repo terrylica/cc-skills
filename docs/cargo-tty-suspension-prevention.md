@@ -404,7 +404,7 @@ A patched entrypoint (`~/.claude/bin/mcp-shell-server-patched.py`) intercepts `a
 
 ### Why Not Hook-Based
 
-The Bash tool's stdin inlet guard (`pretooluse-subprocess-stdin-inlet-guard.ts`) wraps commands with `< /dev/null`. This approach **cannot work** for MCP `shell_execute` because:
+A hook could rewrite the command to read stdin from `/dev/null`, but that **cannot work** for MCP `shell_execute` because:
 
 - MCP shell has a command allowlist (only whitelisted executables)
 - Wrapping `["uv","run",...]` → `["bash","-c",...]` changes the executable to `bash`

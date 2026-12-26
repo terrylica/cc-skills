@@ -9,10 +9,8 @@
 #   Iter-61 forensic check found the documented invariant violated in
 #   the live cc-skills repo: pretooluse-parquet-duckdb-nudge.ts was
 #   ordered AFTER pretooluse-pueue-wrap-guard.ts in itp-hooks/hooks/
-#   hooks.json. Per GitHub #15897 (multi-hook updatedInput aggregation
-#   last-writer-wins bug), this would silently clobber the OP_SERVICE_
-#   ACCOUNT_TOKEN injection and pueue command-wrapping mutations on
-#   EVERY Bash tool invocation — a security-sensitive silent failure.
+#   hooks.json. pueue-wrap-guard is the one hook that may rewrite a Bash
+#   command, and its place at the end is the convention this audit keeps.
 #
 #   The audit is now release:preflight Check 4g (iter-61 wire-up).
 #   Without regression coverage, a future ordering change could
@@ -33,9 +31,8 @@
 # Verbose filename encodes WHAT it tests (ordering audit), WHICH
 # specific failure mode (soft-nudge-after-wrap-guard), and WHERE the
 # regression would manifest (hooks.json). Future maintainers searching
-# for "pueue-wrap-guard ordering test", "GitHub 15897 test",
-# "multi-hook aggregation test", or "PreToolUse last-entry test"
-# surface this regression guard.
+# for "pueue-wrap-guard ordering test" or
+# "PreToolUse last-entry test" surface this regression guard.
 
 set -euo pipefail
 shopt -u patsub_replacement 2>/dev/null || true
@@ -66,7 +63,7 @@ create_fixture_with_hooks_json() {
   # (which checks if the file mentions pueue-wrap-guard) works correctly.
   touch "$hooks_dir/pretooluse-pueue-wrap-guard.ts"
   touch "$hooks_dir/pretooluse-parquet-duckdb-nudge.ts"
-  touch "$hooks_dir/pretooluse-subprocess-stdin-inlet-guard.ts"
+  touch "$hooks_dir/pretooluse-some-other-guard.ts"
 }
 
 # ---------------------------------------------------------------------------
@@ -84,7 +81,7 @@ create_fixture_with_hooks_json "fixture01-ordering-ok-pueue-wrap-guard-is-last" 
     "PreToolUse": [
       {
         "matcher": "*",
-        "hooks": [{"type":"command","command":"bun ${CLAUDE_PLUGIN_ROOT}/hooks/pretooluse-subprocess-stdin-inlet-guard.ts"}]
+        "hooks": [{"type":"command","command":"bun ${CLAUDE_PLUGIN_ROOT}/hooks/pretooluse-some-other-guard.ts"}]
       },
       {
         "matcher": "Bash",
@@ -105,7 +102,7 @@ create_fixture_with_hooks_json "fixture02-ordering-violation-soft-nudge-follows-
     "PreToolUse": [
       {
         "matcher": "*",
-        "hooks": [{"type":"command","command":"bun ${CLAUDE_PLUGIN_ROOT}/hooks/pretooluse-subprocess-stdin-inlet-guard.ts"}]
+        "hooks": [{"type":"command","command":"bun ${CLAUDE_PLUGIN_ROOT}/hooks/pretooluse-some-other-guard.ts"}]
       },
       {
         "matcher": "Bash",
@@ -146,7 +143,7 @@ create_fixture_with_hooks_json "fixture04-ordering-ok-multi-cmd-group-last-cmd-i
     "PreToolUse": [
       {
         "matcher": "*",
-        "hooks": [{"type":"command","command":"bun ${CLAUDE_PLUGIN_ROOT}/hooks/pretooluse-subprocess-stdin-inlet-guard.ts"}]
+        "hooks": [{"type":"command","command":"bun ${CLAUDE_PLUGIN_ROOT}/hooks/pretooluse-some-other-guard.ts"}]
       },
       {
         "matcher": "Bash",
@@ -249,10 +246,10 @@ fi
 echo ""
 echo "=== Asserting violation diagnostic contains operator-actionable guidance ==="
 
-if grep -q 'GitHub #15897' <<<"$AUDIT_OUTPUT"; then
-  assert_pass "Diagnostic references GitHub #15897 (the underlying bug)"
+if grep -q 'the one hook that may rewrite a Bash command' <<<"$AUDIT_OUTPUT"; then
+  assert_pass "Diagnostic says why pueue-wrap-guard has a fixed place"
 else
-  assert_fail "Diagnostic missing GitHub #15897 reference"
+  assert_fail "Diagnostic does not say why pueue-wrap-guard has a fixed place"
 fi
 
 if grep -q 'Full PreToolUse ordering' <<<"$AUDIT_OUTPUT"; then

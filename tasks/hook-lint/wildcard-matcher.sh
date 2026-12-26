@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Audit every plugins/*/hooks/hooks.json that registers PreToolUse or PostToolUse hooks for the WILDCARD-MATCHER anti-pattern: matcher = '*' or null/missing. Per iter-63 + iter-64 forensic findings, wildcard matchers cause Claude Code to cold-start bun on EVERY tool call (~12-17ms each), even when the hook only does meaningful work for a subset of tools. PreToolUse wildcard hooks add user-visible latency (block the tool); PostToolUse wildcard hooks waste CPU+battery (async or sync). Exits non-zero on any wildcard-matcher hook lacking the WILDCARD-MATCHER-OK escape-hatch comment in source. Symmetric scaling of iter-63 (PreToolUse stdin-inlet-guard fix) and iter-64 (PostToolUse orphan-cleanup fix) into preventive infrastructure.
+# Audit every plugins/*/hooks/hooks.json that registers PreToolUse or PostToolUse hooks for the WILDCARD-MATCHER anti-pattern: matcher = '*' or null/missing. Per iter-63 + iter-64 forensic findings, wildcard matchers cause Claude Code to cold-start bun on EVERY tool call (~12-17ms each), even when the hook only does meaningful work for a subset of tools. PreToolUse wildcard hooks add user-visible latency (block the tool); PostToolUse wildcard hooks waste CPU+battery (async or sync). Exits non-zero on any wildcard-matcher hook lacking the WILDCARD-MATCHER-OK escape-hatch comment in source. Symmetric scaling of iter-63 (PreToolUse Bash-only matcher fix) and iter-64 (PostToolUse orphan-cleanup fix) into preventive infrastructure.
 #
 # tasks/hook-lint/wildcard-matcher.sh
 #
 # Iter-65 self-explanatory-scaffolding audit — preventive companion to
-# iter-63 (PreToolUse stdin-inlet-guard matcher narrowing) and iter-64
+# iter-63 (PreToolUse Bash-only matcher narrowing) and iter-64
 # (PostToolUse orphan-cleanup matcher narrowing).
 #
 # Background (mechanism):
@@ -25,7 +25,7 @@
 #   - PostToolUse wildcard: CPU+battery cost (may be async:true via
 #     iter-57, but still spawns bun + runs the no-op handler).
 #
-#   iter-63 narrowed pretooluse-subprocess-stdin-inlet-guard from "*"
+#   iter-63 narrowed a PreToolUse hook (since removed) from "*"
 #   to "Bash". iter-64 did the same for posttooluse-subprocess-
 #   orphan-cleanup. Both were the same anti-pattern.
 #
@@ -218,7 +218,7 @@ while IFS= read -r hooks_json; do
         VIOLATION_LINES+="               handles. Example: matcher: 'Bash' or 'Write|Edit'."$'\n'
         VIOLATION_LINES+="               OR add to the hook source file:"$'\n'
         VIOLATION_LINES+="                 // WILDCARD-MATCHER-OK: <reason ≥ ${MIN_OK_REASON_LENGTH} chars>"$'\n'
-        VIOLATION_LINES+="      Refs:    iter-63 (PreToolUse stdin-inlet-guard fix),"$'\n'
+        VIOLATION_LINES+="      Refs:    iter-63 (PreToolUse Bash-only matcher fix),"$'\n'
         VIOLATION_LINES+="               iter-64 (PostToolUse orphan-cleanup fix),"$'\n'
         VIOLATION_LINES+="               iter-65 (this audit)."$'\n'
       fi

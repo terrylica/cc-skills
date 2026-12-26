@@ -197,7 +197,7 @@ Orchestrator behaviour a subhook author needs to know:
 3. Do not add a hooks.json entry for it.
 4. Add tests. `tasks/hook-lint/orchestrator-subhook-contract.sh` statically checks every `classify*ForOrchestrator` for the `import.meta.main` guard and for forbidden I/O (informational in the gate; `--strict` to fail), and `tasks/hook-lint/orchestrator-spawnsync.sh` fails on `Bun.spawnSync` in any PostToolUse subhook (escape `SPAWN-SYNC-OK: <reason>`).
 
-**Bash:** follow "Adding a Bash guard" in [pretooluse-bash-guard-orchestrator.md](../plugins/itp-hooks/docs/pretooluse-bash-guard-orchestrator.md): export `main()`, emit through the `pretooluse-helpers.ts` outputs, add it to `BASH_GUARD_REGISTRY`, and add a command to the differential test's corpus. A guard that rewrites the command through `updatedInput` stays a separate hooks.json entry, before `pretooluse-pueue-wrap-guard.ts`, which must stay last (`tasks/hook-lint/pueue-wrap-last.sh`).
+**Bash:** follow "Adding a Bash guard" in [pretooluse-bash-guard-orchestrator.md](../plugins/itp-hooks/docs/pretooluse-bash-guard-orchestrator.md): export `main()`, emit through the `pretooluse-helpers.ts` outputs, add it to `BASH_GUARD_REGISTRY`, and add a command to the differential test's corpus. A guard that rewrites the command goes inside `pretooluse-pueue-wrap-guard.ts`, the only hook that may return `updatedInput` for Bash (`scripts/validate-plugins.mjs` fails the gate on a second one) and the last entry (`tasks/hook-lint/pueue-wrap-last.sh`).
 
 ## Escape-Hatch Markers
 
