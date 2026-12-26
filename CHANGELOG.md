@@ -1,3 +1,25 @@
+# [36.0.0](https://github.com/terrylica/cc-skills/compare/v35.13.1...v36.0.0) (2026-12-26)
+
+
+* feat(itp-hooks)!: one way to record a self-review, with opened counts ([#70](https://github.com/terrylica/cc-skills/issues/70)) ([c23c191](https://github.com/terrylica/cc-skills/commit/c23c191e80c7c837cadc128608d336655205bf7d))
+
+The review-round gate wanted every changed path as a command argument, so a repository whose own hook refuses commands that name a protected folder could never record a review of a change there. The record is now a file, read in one way only. It also says, as counts, which files the agent states it opened, checked against Claude Code's own log of the session, so a review of files nobody opened no longer looks like any other.
+
+- **One way to record:** `review-round-cli.ts record --from FILE`, a JSON file outside every git repository with the full commit and a path, a verdict and `opened` for each changed file. The gate's denial shows the exact form and command.
+- **Opened counts:** `opened`, `not_confirmed` and `could_not_open`. A denied or failed read never counts, and neither does history that a forked session copied in. When the log is missing, incomplete or in an unknown form, the answer is "unknown", never a number.
+- **Counts only:** the record output, status and the gate no longer print changed paths. The counts inform and never block.
+- **Safer input:** the record file is checked before the checkout is read, and the facts are read again just before saving.
+- **Exact names:** changed paths come from git NUL-delimited, so unusual file names are compared and hashed as they are.
+- **Documentation:** `plugins/itp-hooks/docs/review-round-gate.md` says what the gate checks and what the counts do not prove.
+
+
+
+### BREAKING CHANGES
+
+* `review-round-cli.ts record --file 'path=verdict'` is retired and refused with a message that shows the file form. Records saved earlier stay readable and valid. A saved record whose change includes a file name that git would quote is asked for once more.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
 ## [35.13.1](https://github.com/terrylica/cc-skills/compare/v35.13.0...v35.13.1) (2026-12-25)
 
 
