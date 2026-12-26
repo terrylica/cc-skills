@@ -56,10 +56,6 @@ import {
   ensurePueueDaemon,
 } from "./pretooluse-cargo-tty-guard.ts";
 
-/** File where we record pueue task IDs for session-scoped cleanup.
- *  The stop hook reads this to kill only OUR jobs, not all jobs. */
-const SESSION_TASK_LOG = `/tmp/claude-pueue-tasks-${process.env.CLAUDE_SESSION_ID || process.ppid}.txt`;
-
 const HOOK_NAME = "PUEUE-WRAP-GUARD";
 
 /** Opt-in escape hatch — force wrapping */
@@ -206,7 +202,6 @@ export function buildWrappedCommand(command: string, cwd: string): string {
   return buildPueueWrapper({
     command,
     cwd,
-    taskLog: SESSION_TASK_LOG,
     onQueueFailure: "run-directly",
     label: "pueue-wrap",
   });
@@ -261,7 +256,7 @@ async function main() {
       );
       return;
     }
-    const wrapped = buildCargoWrapper(command, workingDir, SESSION_TASK_LOG);
+    const wrapped = buildCargoWrapper(command, workingDir);
     const verdict = wrapIsSafe(command.replace(/\s+&\s*$/, ""), wrapped);
     if (!verdict.ok) {
       // NOT a pass-through: unwrapped, this is exactly the backgrounded cargo that suspends the

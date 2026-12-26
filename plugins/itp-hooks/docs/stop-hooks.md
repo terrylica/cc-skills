@@ -17,9 +17,25 @@ So on Stop, `additionalContext` is not a passive note: every emission keeps Clau
 
 ## How itp-hooks routes Stop summaries
 
-`stop-orchestrator.ts` runs the Stop subhooks (`stop-subprocess-session-cleanup.ts`, `stop-hook-error-summary.ts`, `stop-ty-project-check.ts`, `stop-markdown-lint.ts`) and writes their aggregated summary to **stderr**, where it is visible in the transcript for debugging but does not keep the session going.
+`stop-orchestrator.ts` runs the Stop subhooks (`stop-hook-error-summary.ts`, `stop-ty-project-check.ts`, `stop-markdown-lint.ts`, `stop-cloudflare-sitemap-pending.ts`) and writes their aggregated summary to **stderr**, where it is visible in the transcript for debugging but does not keep the session going.
 
-A subhook that genuinely needs Claude to act before stopping returns `decision: "block"` with a `reason`; the orchestrator joins those reasons and emits them on stdout. No itp-hooks Stop subhook does so today.
+A subhook that genuinely needs Claude to act before stopping returns `decision: "block"` with a `reason`; the orchestrator joins those reasons and emits them on stdout. Only `stop-cloudflare-sitemap-pending.ts` does so, at most a fixed number of times per deploy.
+
+## A Stop hook never ends work
+
+Stop fires at the end of every turn, not at the end of the session. A `run_in_background` command, a Monitor, a subagent's command and a queued pueue task are all meant to outlive the turn, so no Stop subhook may signal a process or touch the pueue queue. `hooks/stop-keeps-background-work.test.ts` runs the real orchestrator and fails if one does.
+
+Until 2026-12-26 `stop-subprocess-session-cleanup.ts` did both. It was written to stop leftover processes from holding the terminal, and was removed because none of its steps had a case left:
+
+| Step | What it did | Why it went |
+| --- | --- | --- |
+| Orphan kill | SIGKILL to processes of the session whose command line contained `stdin` or `/dev/tty` | Text is not evidence of a held terminal. A Bash command cannot hold one: Claude Code starts it in a session of its own without a controlling terminal, so opening `/dev/tty` fails with "No such device or address" (measured on Linux, Claude Code 2.1.358, with `claude` itself on a terminal) |
+| Pueue kill | Killed the tasks pueue-wrap had recorded for the session | Those tasks were queued on purpose. It took effect only where `CLAUDE_SESSION_ID` was set |
+| `pueue clean` | Removed every finished task from the queue | It deleted other sessions' logs and results too |
+| `jobs -l` | Meant to kill background jobs | It listed the jobs of the new shell it had just started, which has none |
+| Final check | Counted remaining processes | Its result was only printed, and it threw an error on current bun |
+
+To end something you left running, stop the background command from the session, or use `pueue kill <id>`.
 
 ## The guard
 

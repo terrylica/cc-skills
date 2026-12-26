@@ -75,8 +75,9 @@ interface SubHookConfig {
   timeoutMs: number;
 }
 
+// Nothing here may end a process or a queued job: Stop fires at the end of every TURN, and background
+// commands, monitors, subagents and pueue tasks are meant to outlive it. See docs/stop-hooks.md.
 const SUBHOOKS: SubHookConfig[] = [
-  { name: "subprocess-cleanup", script: "stop-subprocess-session-cleanup.ts", timeoutMs: 10000 },
   { name: "error-summary",      script: "stop-hook-error-summary.ts",          timeoutMs: 5000 },
   { name: "ty-check",            script: "stop-ty-project-check.ts",            timeoutMs: 15000 },
   { name: "markdown-lint",      script: "stop-markdown-lint.ts",                timeoutMs: 15000 },

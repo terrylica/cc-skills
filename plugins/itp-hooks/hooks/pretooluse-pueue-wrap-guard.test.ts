@@ -226,7 +226,7 @@ esac
 }
 
 function hazardWrapper(command: string, shell: string, cwd = hazardRoot): string {
-  return buildPueueWrapper({ command, cwd, onQueueFailure: "run-directly", label: "pueue-wrap", shell, taskLog: join(hazardRoot, "tasks.txt") });
+  return buildPueueWrapper({ command, cwd, onQueueFailure: "run-directly", label: "pueue-wrap", shell });
 }
 
 /**

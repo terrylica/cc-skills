@@ -4,8 +4,8 @@
 #
 # Strategy: SUBHOOKS_DIR env override points the orchestrator at a temp
 # directory of mock subhooks. Each mock is a standalone shell script
-# named identically to a real subhook (stop-subprocess-session-cleanup.ts,
-# stop-hook-error-summary.ts, stop-ty-project-check.ts, stop-markdown-lint.ts)
+# named identically to a real subhook (stop-hook-error-summary.ts,
+# stop-ty-project-check.ts, stop-markdown-lint.ts, stop-cloudflare-sitemap-pending.ts)
 # whose behavior we control per test case.
 #
 # Run: bash plugins/itp-hooks/tests/test-stop-orchestrator.sh
@@ -90,14 +90,14 @@ EOF
 }
 
 # Set up a mock subhook dir with all 4 subhooks in given modes.
-# Args: <dir> <subprocess-mode> <error-summary-mode> <ty-mode> <md-mode>
+# Args: <dir> <error-summary-mode> <ty-mode> <md-mode> <cf-sitemap-mode>
 setup_mocks() {
     local dir="$1"
     rm -rf "$dir" && mkdir -p "$dir"
-    build_mock "$dir" stop-subprocess-session-cleanup.ts "$2"
-    build_mock "$dir" stop-hook-error-summary.ts          "$3"
-    build_mock "$dir" stop-ty-project-check.ts             "$4"
-    build_mock "$dir" stop-markdown-lint.ts               "$5"
+    build_mock "$dir" stop-hook-error-summary.ts          "$2"
+    build_mock "$dir" stop-ty-project-check.ts            "$3"
+    build_mock "$dir" stop-markdown-lint.ts               "$4"
+    build_mock "$dir" stop-cloudflare-sitemap-pending.ts  "$5"
 }
 
 # Tests set SUBHOOK_RUNNER="" so the orchestrator skips `bun script` and
@@ -150,7 +150,7 @@ run_case "one block-reason → decision:block in output" 0 '"decision":"block"' 
 
 # Case 3: two block-reasons → both reasons concatenated
 MOCK="$TMP/case3"
-setup_mocks "$MOCK" silent block-reason silent block-reason
+setup_mocks "$MOCK" block-reason silent block-reason silent
 run_case "two block-reasons → both reasons in output" 0 'error-summary.*markdown-lint|markdown-lint.*error-summary' "$MOCK"
 
 # Case 4: additionalContext from one subhook → aggregated to STDERR (NOT stdout JSON)
@@ -163,7 +163,7 @@ run_case "two block-reasons → both reasons in output" 0 'error-summary.*markdo
 # stdout JSON must NOT contain a JSON "additionalContext" key (verifies the
 # silent-drop bug is fixed).
 MOCK="$TMP/case4"
-setup_mocks "$MOCK" silent silent context silent
+setup_mocks "$MOCK" silent context silent silent
 run_case "additionalContext from subhook → text appears in stderr (iter-66)" 0 'ctx from stop-ty-project-check' "$MOCK"
 
 # Case 5: any subhook exit 2 → swallowed (orchestrator exits 0, empty JSON).
@@ -175,11 +175,11 @@ run_case "subhook exit 2 → swallowed (orch exit 0)" 0 '^\{\}' "$MOCK"
 
 # Case 6: crash isolation — one subhook crashes, others still aggregate to stderr.
 # iter-66: post-fix, aggregated subhook text is in STDERR (not stdout JSON).
-# Crash isolation invariant: subprocess-cleanup crash does NOT prevent ty-check's
+# Crash isolation invariant: error-summary crash does NOT prevent ty-check's
 # context from being aggregated. Assertion: "ctx from stop-ty-project-check"
 # must appear in combined stdout+stderr despite the crash.
 MOCK="$TMP/case6"
-setup_mocks "$MOCK" crash silent context silent
+setup_mocks "$MOCK" crash context silent silent
 run_case "crash isolation — surviving subhook context still aggregated to stderr (iter-66)" 0 'ctx from stop-ty-project-check' "$MOCK"
 
 # Case 7: bad JSON output is treated as silent (no parse failure)

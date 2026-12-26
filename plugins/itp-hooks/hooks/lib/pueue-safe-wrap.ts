@@ -127,8 +127,6 @@ const TASK_EXIT_CODE_SNIPPET =
 export interface PueueWrapperOptions {
   readonly command: string;
   readonly cwd: string;
-  /** Appended with the task id, for the Stop hook's session-scoped cleanup. Omit to skip. */
-  readonly taskLog?: string;
   /** What to do when pueue does not return a task id. */
   readonly onQueueFailure: "run-directly" | "fail";
   readonly label: string;
@@ -156,7 +154,6 @@ export function buildPueueWrapper(options: PueueWrapperOptions): string {
     'if [ -z "$TASK_ID" ]; then',
     ...onFailure,
     "else",
-    ...(options.taskLog === undefined ? [] : [`  echo "$TASK_ID" >> ${shellSingleQuote(options.taskLog)}`]),
     `  echo >&2 ${shellSingleQuote(`${tag} queued as pueue task`)} "$TASK_ID"`,
     '  pueue wait "$TASK_ID" --quiet',
     '  pueue log "$TASK_ID" --full',
