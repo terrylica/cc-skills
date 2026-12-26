@@ -85,9 +85,9 @@ describe("send then edit: the footer ends with the message's own ID", () => {
     const { ids, outcomes } = await send(chat, "hello **world**");
     expect(outcomes).toEqual([{ id: 41, ok: true }]);
     const m = chat.store.get(ids[0] as number) as Stored;
-    expect(m.message).toBe("hello world\nvia Claude Code · cc:00000000 · #41");
+    expect(m.message).toBe("hello world\ncc:00000000 · #41");
     expect(footerMsgId(m.message)).toBe(41);
-    expect(m.entities.map(entityKey)).toEqual(["MessageEntityBold@6+5", `MessageEntityItalic@12+${"via Claude Code · cc:00000000 · #41".length}`]);
+    expect(m.entities.map(entityKey)).toEqual(["MessageEntityBold@6+5", `MessageEntityItalic@12+${"cc:00000000 · #41".length}`]);
     expect(chat.edits.length).toBe(1);
     expect(chat.edits[0]?.params.linkPreview).toBe(false);
   });
@@ -98,11 +98,11 @@ describe("send then edit: the footer ends with the message's own ID", () => {
     const { ids, outcomes } = await send(chat, text, { mode: "html", bot: BOT });
     expect(outcomes.every((o) => o.ok)).toBe(true);
     const m = chat.store.get(ids[0] as number) as Stored;
-    expect(m.message).toBe("Status see the report\nvia Example Bot · bot:a1b2c3d4 · cc:00000000 · #41");
+    expect(m.message).toBe("Status see the report\nExample Bot · cc:00000000 · #41");
     expect(m.entities.map(entityKey)).toEqual([
       "MessageEntityBold@0+6",
       "MessageEntityTextUrl@11+10 https://example.com/a",
-      `MessageEntityItalic@22+${"via Example Bot · bot:a1b2c3d4 · cc:00000000 · #41".length}`,
+      `MessageEntityItalic@22+${"Example Bot · cc:00000000 · #41".length}`,
     ]);
   });
 
@@ -130,7 +130,7 @@ describe("send then edit: the footer ends with the message's own ID", () => {
     ids.forEach((id, i) => {
       const m = chat.store.get(id) as Stored;
       expect(m.message.startsWith(`(Part ${i + 1}/${ids.length})`)).toBe(true);
-      expect(m.message.endsWith(`via Claude Code · cc:00000000 · #${id}`)).toBe(true);
+      expect(m.message.endsWith(`\ncc:00000000 · #${id}`)).toBe(true);
       expect(m.message.length).toBeLessThanOrEqual(1000);
     });
   });
@@ -146,7 +146,7 @@ describe("send then edit: the footer ends with the message's own ID", () => {
     const chat = new ScriptedChat();
     const { ids } = await send(chat, "hello", { noMsgId: true });
     expect(chat.edits.length).toBe(0);
-    expect((chat.store.get(ids[0] as number) as Stored).message).toBe("hello\nvia Claude Code · cc:00000000");
+    expect((chat.store.get(ids[0] as number) as Stored).message).toBe("hello\ncc:00000000");
   });
 
   test("--no-footer: no footer, no ID, no edit", async () => {
@@ -164,7 +164,7 @@ describe("failures are loud, and a sent message is never lost", () => {
     const { ids, outcomes } = await send(chat, "hello");
     expect(ids).toEqual([41]);
     expect(outcomes).toEqual([{ id: 41, ok: false, problem: "the edit that adds its ID failed: FLOOD_WAIT_30" }]);
-    expect(chat.store.get(41)?.message).toBe("hello\nvia Claude Code · cc:00000000");
+    expect(chat.store.get(41)?.message).toBe("hello\ncc:00000000");
     expect(describeStampFailures(outcomes, PEER)).toBe("  message 41 in example-chat was sent, but the edit that adds its ID failed: FLOOD_WAIT_30");
   });
 
@@ -216,6 +216,9 @@ describe("stampedContent", () => {
 
 describe("footer rules with the ID suffix", () => {
   test("a hand-written footer that names a message ID is refused (only the sender knows it)", () => {
+    expect(ownTextProblem("hi\n<i>cc:00000000 · #12</i>")).toContain("message ID");
+    expect(ownTextProblem("hi\n__Example Bot · cc:00000000 · #12__")).toContain("message ID");
+    expect(() => applyFooter("hi\n<i>Example Bot · cc:00000000 · #12</i>", { bot: BOT })).toThrow(FooterError);
     expect(ownTextProblem("hi\n<i>via Claude Code · cc:00000000 · #12</i>")).toContain("message ID");
     expect(ownTextProblem("hi\n__via Example Bot · bot:a1b2c3d4 · cc:00000000 · #12__")).toContain("message ID");
     expect(() => applyFooter("hi\n<i>via Claude Code · cc:00000000 · #12</i>")).toThrow(FooterError);
@@ -226,7 +229,10 @@ describe("footer rules with the ID suffix", () => {
     expect(ownTextProblem("hi\n<i>via Claude Code · cc:00000000 · #12</i>\nmore\n<i>via Claude Code</i>")).toContain("two footers");
   });
 
-  test("footerMsgId reads the stored footer, one-line or old marker; a body hashtag is not it", () => {
+  test("footerMsgId reads the stored footer (v3, the older line, or the old marker); a body hashtag is not it", () => {
+    expect(footerMsgId("x\ncc:00000000 · #12")).toBe(12);
+    expect(footerMsgId("x\nExample Bot · cc:00000000 · #7")).toBe(7);
+    expect(footerMsgId("x\nExample Bot · cc:00000000")).toBeNull();
     expect(footerMsgId("x\nvia Claude Code · cc:00000000 · #12")).toBe(12);
     expect(footerMsgId("x\nvia Example Bot · bot:a1b2c3d4 · cc:00000000 · #7")).toBe(7);
     expect(footerMsgId("x\n\n------\nParked by Claude Code | session y · #3")).toBe(3);

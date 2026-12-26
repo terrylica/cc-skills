@@ -1,6 +1,6 @@
-// The Lark footer is Telegram's line, plain, plus ` · lk:<ref>` (lark-say makes it italic with a post style); and the body
-// refusals lark-say relies on. session-footer.test.ts (Telegram) and imsg-footer.test.ts (iMessage) stay as they are: the
-// new channel must not change either line.
+// The Lark footer is the 2026-12-03 line, plain, plus ` · lk:<ref>` (lark-say makes it italic with a post style); and the
+// body refusals lark-say relies on. Telegram moved to footer v3 on 2026-12-04 (session-footer.test.ts); that ruling is
+// Telegram's only, so Lark's line, like iMessage's (imsg-footer.test.ts), is unchanged.
 
 import { afterEach, describe, expect, test } from "bun:test";
 import { FooterError, footerLine, imessageBodyProblem, larkBodyProblem, lkRefSuffix, resolveBot } from "./session-footer.ts";
@@ -13,10 +13,8 @@ afterEach(() => {
   else process.env.CLAUDE_CODE_SESSION_ID = prevSid;
 });
 
-describe("Lark footer = Telegram's line + ' · lk:<ref>'", () => {
+describe("Lark footer = the 2026-12-03 line + ' · lk:<ref>'", () => {
   test("a bot's line", () => {
-    const tg = footerLine(BOT, "plain");
-    expect(footerLine(BOT, "plain", { kind: "lark", ref: "c0ffee" })).toBe(`${tg} · lk:c0ffee`);
     expect(footerLine(BOT, "plain", { kind: "lark", ref: "c0ffee" })).toBe("via Example Bot · bot:a1b2c3d4 · cc:00000000 · lk:c0ffee");
   });
 
@@ -33,9 +31,9 @@ describe("Lark footer = Telegram's line + ' · lk:<ref>'", () => {
     );
   });
 
-  test("Telegram's and iMessage's lines are unchanged", () => {
+  test("Telegram's line is footer v3; iMessage's is unchanged", () => {
     process.env.CLAUDE_CODE_SESSION_ID = SID;
-    expect(footerLine(BOT)).toBe("<i>via Example Bot · bot:a1b2c3d4 · cc:00000000</i>");
+    expect(footerLine(BOT)).toBe("<i>Example Bot · cc:00000000</i>");
     expect(footerLine(null, "plain", { kind: "imessage", ref: "c0ffee" })).toBe("via Claude Code · cc:00000000 · im:c0ffee");
   });
 
