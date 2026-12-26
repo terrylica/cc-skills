@@ -2,8 +2,15 @@
 /**
  * Producer for the review-round gate.
  *
- *   bun review-round-cli.ts record [--base BRANCH] --file 'path=verdict' [--file 'path=verdict' …]
+ *   bun review-round-cli.ts record [--base BRANCH] --from FILE
  *   bun review-round-cli.ts status [--base BRANCH]
+ *
+ * FILE lies outside every git repository and holds one entry per changed file:
+ *   {"head": "<full commit>", "files": [{"path": "…", "verdict": "…", "opened": true}, …]}
+ * It is checked and read before the checkout is looked at, and nothing from it is printed, only
+ * counts and entry numbers: see review-round-record-file.ts. The record keeps the "opened" statements
+ * as counts checked against the session log (review-round-session-log.ts). Every output of this CLI,
+ * the gate and the per-turn status line reports a record by counts only, never by path.
  *
  * Run it in the checkout (worktree) of the branch being submitted. The base defaults to the remote's
  * default branch (the branch's upstream remote first, then `origin`, then any other remote; a local
@@ -16,58 +23,78 @@
  * cannot claim a commit it was not written against.
  */
 
-import {
-  MIN_VERDICT_CHARS,
-  sha256,
-  validateArtifact,
-  type ReviewRoundArtifact,
-} from "./review-round-artifact.ts";
-import { collectFacts, identifyRepo, writeArtifact } from "./review-round-state.ts";
+import { MIN_VERDICT_CHARS, recordFormHelp, describeOpened, sha256, uniqueRecordFile, validateArtifact } from "./review-round-artifact.ts";
+import { parseRecordFile, readRecordFile } from "./review-round-record-file.ts";
+import { checkOpened } from "./review-round-session-log.ts";
+import { collectFacts, identifyRepo, readArtifact, writeArtifactIfCurrent } from "./review-round-state.ts";
+
+/** How to record, with a temporary file name of its own. */
+function howToRecord(first: string): string {
+  const file = uniqueRecordFile();
+  return [first, ...recordFormHelp(undefined, file), `Then run: review-round-cli.ts record --from ${file}`].join("\n");
+}
+
+const USAGE = "usage: review-round-cli.ts record [--base BRANCH] --from FILE | status [--base BRANCH]";
 
 function fail(message: string): never {
   process.stderr.write(`${message}\n`);
   process.exit(1);
 }
 
-function parseFiles(argv: string[]): { path: string; verdict: string }[] {
-  const files: { path: string; verdict: string }[] = [];
-  for (let i = 0; i < argv.length; i++) {
-    if (argv[i] !== "--file") continue;
-    const spec = argv[i + 1];
-    if (spec === undefined) fail("--file needs a 'path=verdict' argument");
-    const eq = spec.indexOf("=");
-    if (eq <= 0) fail(`--file expects 'path=verdict', got: ${spec}`);
-    files.push({ path: spec.slice(0, eq).trim(), verdict: spec.slice(eq + 1).trim() });
-  }
-  return files;
-}
-
-function parseBase(argv: string[]): string | null {
-  for (let i = 0; i < argv.length; i++) {
-    if (argv[i] === "--base") {
-      const value = argv[i + 1];
-      if (value === undefined || value.startsWith("--")) fail("--base needs a branch name");
-      return value;
+/** One pass, in order; each option consumes its operand (the next word, or the text after `=`). */
+function parseOptions(args: readonly string[]): { base: string | null; from: string | null } {
+  const options = { base: null as string | null, from: null as string | null };
+  for (let i = 0; i < args.length; i++) {
+    const word = args[i]!;
+    const eq = word.startsWith("--") ? word.indexOf("=") : -1;
+    const name = eq > 0 ? word.slice(0, eq) : word;
+    if (name === "--file") {
+      fail(howToRecord("`record --file` is retired. Record from a file instead."));
     }
-    if (argv[i]?.startsWith("--base=")) return argv[i]!.slice("--base=".length) || null;
+    if (name !== "--from" && name !== "--base") continue;
+    const operand = eq > 0 ? word.slice(eq + 1) : args[++i];
+    if (eq < 0 && (operand === undefined || operand.startsWith("--"))) fail(`${name} needs a value`);
+    if (name === "--from") {
+      if (!operand) fail("--from needs a file");
+      if (options.from !== null) fail("--from may be given once");
+      options.from = operand;
+    } else {
+      options.base = operand || null;
+    }
   }
-  return null;
+  return options;
 }
 
 function main(): void {
   const argv = process.argv.slice(2);
   const sub = argv[0];
   const cwd = process.cwd();
+  if (sub !== "record" && sub !== "status") fail(USAGE);
+  const options = parseOptions(argv.slice(1));
+  if (sub === "record" && options.from === null) fail(howToRecord("record needs --from FILE."));
+
+  // THE FILE FIRST. `collectFacts` reads every untracked file of the checkout, so a record file that
+  // is going to be refused (one inside the checkout, say) must be refused before it runs.
+  let text = "";
+  if (sub === "record") {
+    const read = readRecordFile(options.from!, cwd);
+    if (!read.ok) fail(["Nothing was recorded:", `  - ${read.failure}`].join("\n"));
+    text = read.text;
+  }
 
   const repo = identifyRepo(cwd);
   if (repo === null) fail("not inside a git repository with a named branch");
 
-  const facts = collectFacts(cwd, parseBase(argv));
+  const facts = collectFacts(cwd, options.base);
   if (facts === null) {
     fail("could not resolve a base branch (tried <remote>/HEAD, <remote>/main, <remote>/master for every remote, then main, master)");
   }
 
   if (sub === "status") {
+    // Counts only, never a path: the paths are the reason a record is made from a file.
+    const artifact = readArtifact(repo);
+    const verdict = artifact === null ? null : validateArtifact(artifact, facts);
+    const opened = describeOpened(artifact);
     process.stdout.write(
       [
         `repo    ${repo.slug}`,
@@ -75,33 +102,24 @@ function main(): void {
         `head    ${facts.headSha.slice(0, 12)}`,
         `base    ${facts.baseSha.slice(0, 12)} (${facts.baseRef ?? "?"})`,
         `files   ${facts.changedPaths.length} changed since base`,
-        ...facts.changedPaths.map((p) => `        ${p}`),
+        `record  ${verdict === null ? "none" : verdict.ok ? "current for HEAD" : `not current for HEAD (${verdict.failures.length} problem(s))`}`,
+        ...(opened === null ? [] : [`        ${opened}`]),
       ].join("\n") + "\n",
     );
     return;
   }
 
-  if (sub !== "record") fail("usage: review-round-cli.ts record --file 'path=verdict' … | status");
+  const parsed = parseRecordFile(text, facts);
+  if (!parsed.ok) fail(["Nothing was recorded:", ...parsed.failures.map((f) => `  - ${f}`)].join("\n"));
 
-  const files = parseFiles(argv);
-  if (files.length === 0) {
-    fail(
-      [
-        "record needs at least one --file 'path=verdict'.",
-        "",
-        "Changed files needing a verdict:",
-        ...facts.changedPaths.map((p) => `  ${p}`),
-      ].join("\n"),
-    );
-  }
-
-  const artifact: ReviewRoundArtifact = {
+  const artifact = {
     schema: 1,
     head_sha: facts.headSha,
     base_sha: facts.baseSha,
     diff_sha256: sha256(facts.diffText),
     recorded_at: new Date().toISOString(),
-    files,
+    files: parsed.files.map(({ path, verdict }) => ({ path, verdict })),
+    opened: checkOpened(repo.root, parsed.files),
   };
 
   // Validate BEFORE writing. Writing an artifact the gate will reject teaches the operator that
@@ -119,9 +137,12 @@ function main(): void {
     );
   }
 
-  const path = writeArtifact(repo, artifact);
+  // The checkout may have moved since the facts were read; a record written now would be stale on
+  // arrival, or would overwrite a newer one. So the facts are read again, and must still match.
+  const path = writeArtifactIfCurrent(repo, artifact, () => collectFacts(cwd, options.base));
+  if (path === null) fail("Nothing was recorded: the checkout changed while the record was being made. Run it again.");
   process.stdout.write(
-    `recorded ${files.length} verdict(s) at ${facts.headSha.slice(0, 12)} against ${facts.baseRef ?? "?"}\n  ${path}\n`,
+    `recorded ${artifact.files.length} verdict(s) at ${facts.headSha.slice(0, 12)} against ${facts.baseRef ?? "?"}\n  ${path}\n  ${describeOpened(artifact)}\n`,
   );
 }
 

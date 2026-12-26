@@ -31,7 +31,7 @@
  * without touching disk.
  */
 
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 
 import { homedir } from "node:os";
 import { resolve as resolvePath } from "node:path";
@@ -755,6 +755,58 @@ export interface ReviewRoundArtifact {
   diff_sha256: string;
   recorded_at: string;
   files: { path: string; verdict: string }[];
+  /**
+   * What the session log says about the files the record covers, as counts only (see
+   * review-round-session-log.ts): `opened`, stated opened and found opened in this session's log;
+   * `not_confirmed`, stated opened but not found; `could_not_open`, stated not opened. When the log
+   * could not be checked, `opened` and `not_confirmed` are "unknown", never 0. Absent on records
+   * written before this field existed. It informs and never blocks: `validateArtifact` does not read
+   * it, so the schema number stays 1 and older records stay valid.
+   */
+  opened?: OpenedCounts;
+}
+
+export interface OpenedCounts {
+  opened: number | "unknown";
+  not_confirmed: number | "unknown";
+  could_not_open: number;
+}
+
+/** A temporary file name of its own, so that two sessions never write the same record file. */
+export function uniqueRecordFile(): string {
+  return `/tmp/review-record-${randomBytes(4).toString("hex")}.json`;
+}
+
+/** One shell word in single quotes, so a path with a space or a quote survives `cd`. */
+export function shellQuote(word: string): string {
+  return `'${word.replaceAll("'", `'\\''`)}'`;
+}
+
+/** The record form, shown wherever an agent is told how to record. One source for every message. */
+export function recordFormHelp(head = "<full commit of HEAD>", file = uniqueRecordFile()): string[] {
+  return [
+    `Write a JSON file OUTSIDE every git repository, for example ${file}, with one entry per changed file:`,
+    `  {"head": "${head}", "files": [{"path": "<path from the repository root>", "verdict": "<what you checked and what survived, 24+ characters>", "opened": true}]}`,
+    '"opened" is true when you opened that file with a file tool (Read, Edit, Write) in this session, false when you could not.',
+  ];
+}
+
+const isCount = (value: unknown): value is number => typeof value === "number" && Number.isInteger(value) && value >= 0;
+
+/**
+ * One line with the opened counts of a record, never a path. null for a record without them (one
+ * written before they existed). Counts that do not add up read as not known, never as 0.
+ */
+export function describeOpened(artifact: ReviewRoundArtifact | null): string | null {
+  if (artifact === null || !("opened" in artifact)) return null;
+  const total = Array.isArray(artifact.files) ? artifact.files.length : 0;
+  const counts = (artifact.opened ?? {}) as Partial<Record<keyof OpenedCounts, unknown>>;
+  const { opened, not_confirmed: notFound, could_not_open: couldNot } = counts;
+  if (!isCount(couldNot) || couldNot > total) return `of its ${total} file(s), how many were opened is not known`;
+  if (isCount(opened) && isCount(notFound) && opened + notFound + couldNot === total) {
+    return `of its ${total} file(s), ${opened} opened (found in this session's log), ${notFound} stated opened but not found in the log, ${couldNot} could not be opened`;
+  }
+  return `of its ${total} file(s), ${couldNot} could not be opened; whether the other ${total - couldNot} were opened is not known (the session log could not be checked)`;
 }
 
 export interface RepoFacts {
@@ -826,12 +878,10 @@ export function validateArtifact(
   const changed = new Set(facts.changedPaths);
   const unexamined = [...changed].filter((p) => !recorded.has(p));
   const phantom = [...recorded].filter((p) => !changed.has(p));
-  if (unexamined.length > 0) {
-    failures.push(`${unexamined.length} changed file(s) have no recorded verdict: ${unexamined.slice(0, 3).join(", ")}`);
-  }
-  if (phantom.length > 0) {
-    failures.push(`${phantom.length} recorded file(s) are not in the diff: ${phantom.slice(0, 3).join(", ")}`);
-  }
+  // COUNTS ONLY. The gate's deny and `status` print these lines, and a record is made from a file so
+  // that its paths stay out of commands and output.
+  if (unexamined.length > 0) failures.push(`${unexamined.length} changed file(s) have no recorded verdict`);
+  if (phantom.length > 0) failures.push(`${phantom.length} recorded file(s) are not in the diff`);
 
   // S4 -- a verdict has to say something.
   const tooShort = artifact.files.filter((f) => f.verdict.trim().length < MIN_VERDICT_CHARS);

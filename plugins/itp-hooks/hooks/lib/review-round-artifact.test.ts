@@ -455,7 +455,7 @@ describe("commandDirectories and runsRecordStep: the chained-record push (2026-1
   const H = "/home/u";
   const INCIDENT =
     'cd ~/wt && R="$(cc-plugin-root itp-hooks)/hooks/lib/review-round-cli.ts"; args=(); for f in $(git diff --name-only); ' +
-    'do case $f in a.txt) v="x";; *) v="y";; esac; args+=(--file "$f=$v"); done; bun "$R" record "${args[@]}" 2>&1 | tail -3 && git push';
+    'do case $f in a.txt) v="x";; *) v="y";; esac; echo "$f=$v"; done; bun "$R" record --from /tmp/review-record.json 2>&1 | tail -3 && git push';
 
   test("the incident command is not located, which is why the gate needs the candidates", () => {
     expect(gatedCommandDirectory(INCIDENT, S, H)).toBeNull();
@@ -474,7 +474,7 @@ describe("commandDirectories and runsRecordStep: the chained-record push (2026-1
 
   test.each([
     [INCIDENT, true],
-    ["bun /p/hooks/lib/review-round-cli.ts record --file 'a=b' && git push", true],
+    ["bun /p/hooks/lib/review-round-cli.ts record --from /tmp/review-record.json && git push", true],
     ["bun /p/hooks/lib/review-round-cli.ts status; git push", false],
     ["git push # record later", false],
   ])("runsRecordStep %j → %s", (command, expected) => {

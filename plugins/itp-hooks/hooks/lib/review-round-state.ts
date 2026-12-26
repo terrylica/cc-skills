@@ -17,7 +17,7 @@ import { type Dirent, existsSync, mkdirSync, readdirSync, readFileSync, statSync
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 
-import type { RepoFacts, ReviewRoundArtifact } from "./review-round-artifact.ts";
+import { sha256, type RepoFacts, type ReviewRoundArtifact } from "./review-round-artifact.ts";
 
 /**
  * Budgets for a test run only: a test raises them through these variables so a loaded machine cannot turn a
@@ -331,6 +331,11 @@ export function resolveBase(cwd: string, baseBranch: string | null = null): Reso
   return null;
 }
 
+/** Git's `-z` output: one name per NUL, exactly as stored, nothing quoted or trimmed. */
+function splitNul(out: string): string[] {
+  return out.split("\0").filter((name) => name !== "");
+}
+
 /**
  * `baseBranch` is the PR's base when the caller knows it (`--base`, or `baseRefName` from GitHub);
  * the record CLI accepts the same value through `--base`, so the producer and the gate measure the
@@ -346,10 +351,11 @@ export function collectFacts(cwd: string, baseBranch: string | null = null): Rep
     // Working tree INCLUDED: `git diff <base>` (no `..HEAD`) spans committed and uncommitted work,
     // so an artifact cannot be satisfied by recording a pass and then editing before pushing.
     let diffText = git(["diff", base], cwd);
-    const tracked = git(["diff", "--name-only", base], cwd)
-      .split("\n")
-      .map((s) => s.trim())
-      .filter(Boolean);
+    // NUL-DELIMITED, never line output. Line output is git's DISPLAY spelling: a name with non-ASCII,
+    // a quote, a backslash or a control character arrives C-quoted ("caf\303\251.txt"), and trimming
+    // cut leading and trailing spaces. That spelling is no file, so an untracked file with such a name
+    // was hashed as "unreadable" and could change without making its record stale.
+    const tracked = splitNul(git(["diff", "--name-only", "-z", base], cwd));
 
     // UNTRACKED FILES ARE PART OF THE CHANGE, and `git diff` cannot see them.
     //
@@ -364,10 +370,7 @@ export function collectFacts(cwd: string, baseBranch: string | null = null): Rep
     // forces repo-root-relative paths to match `git diff --name-only`, which is root-relative
     // regardless of cwd; without it, running from a subdirectory produced two different spellings
     // of the same file and the set comparison failed for a reason that had nothing to do with review.
-    const untracked = git(["ls-files", "--others", "--exclude-standard", "--full-name"], cwd)
-      .split("\n")
-      .map((s) => s.trim())
-      .filter(Boolean);
+    const untracked = splitNul(git(["ls-files", "-z", "--others", "--exclude-standard", "--full-name"], cwd));
 
     // Hash the CONTENT rather than inlining it: a new file may be binary or large, and all the
     // artifact needs is a value that changes when the file changes.
@@ -435,6 +438,23 @@ export function readArtifact(id: RepoIdentity): ReviewRoundArtifact | null {
     // Unparseable is NOT the same as absent, but both must deny; returning null routes both to S0.
     return null;
   }
+}
+
+/**
+ * Writes the record only if the checkout still has the facts it was validated against: the same
+ * head, base and diff. `recollect` reads them again; null from it counts as changed. Returns the
+ * path written, or null when nothing was written.
+ */
+export function writeArtifactIfCurrent(
+  id: RepoIdentity,
+  artifact: ReviewRoundArtifact,
+  recollect: () => RepoFacts | null,
+): string | null {
+  const now = recollect();
+  if (now === null) return null;
+  if (now.headSha !== artifact.head_sha || now.baseSha !== artifact.base_sha) return null;
+  if (sha256(now.diffText) !== artifact.diff_sha256) return null;
+  return writeArtifact(id, artifact);
 }
 
 export function writeArtifact(id: RepoIdentity, artifact: ReviewRoundArtifact): string {
