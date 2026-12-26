@@ -755,6 +755,28 @@ export interface ReviewRoundArtifact {
   diff_sha256: string;
   recorded_at: string;
   files: { path: string; verdict: string }[];
+  /**
+   * Present only on a record written by `record --from FILE`: how many of its paths the repository's
+   * own Read hooks refuse, or "unknown" when that could not be learned. Unknown is never written as 0.
+   * Absent on a `--file` record (the command itself names every path) and on records written before
+   * this field existed. It informs and never blocks: `validateArtifact` does not read it, so the
+   * schema number stays 1 and older records stay valid.
+   */
+  from_file?: { protected_paths: number | "unknown" };
+}
+
+/**
+ * One line saying that a record came from a file and how many of its paths are protected, as a count
+ * only, never a path. null for a record that did not come from a file. A malformed count reads as not
+ * known, never as 0.
+ */
+export function describeRecordSource(artifact: ReviewRoundArtifact | null): string | null {
+  if (artifact === null || !("from_file" in artifact)) return null;
+  const total = Array.isArray(artifact.files) ? artifact.files.length : 0;
+  const count = (artifact.from_file as { protected_paths?: unknown } | null)?.protected_paths;
+  return typeof count === "number" && Number.isInteger(count) && count >= 0 && count <= total
+    ? `recorded from a file; ${count} of its ${total} path(s) are protected by this repository's own hook`
+    : `recorded from a file; how many of its ${total} path(s) are protected is not known`;
 }
 
 export interface RepoFacts {

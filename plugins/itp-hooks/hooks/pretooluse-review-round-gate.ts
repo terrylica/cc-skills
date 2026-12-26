@@ -22,6 +22,7 @@ import { isRemoteCommand } from "./lib/readonly-command-detector.ts";
 import {
   classify,
   commandDirectories,
+  describeRecordSource,
   gatedCommandDirectory,
   runsRecordStep,
   ghRepoFlag,
@@ -115,6 +116,7 @@ function denyMessage(
   failures: readonly string[],
   measured: string,
   notes: readonly string[] = [],
+  recordSource: string | null = null,
 ): string {
   const what =
     kind === "pr-ready"
@@ -134,12 +136,16 @@ function denyMessage(
     "Found:",
     ...failures.slice(0, 3).map((f) => `    ${f}`),
     ...(failures.length > 3 ? [`    …and ${failures.length - 3} more.`] : []),
+    // Informs, never decides: a count only, never a path.
+    ...(recordSource === null ? [] : [`    (the record on disk was ${recordSource})`]),
     "",
     `Matched: ${matched}`,
     measured,
     "",
     "Fix: audit the diff, then record it ON ITS OWN (local only, no network):",
     `    ${RECORD_COMMAND} --file 'path=what you checked and what survived' …`,
+    "  (a path that a hook keeps out of commands: write the verdicts to a file and use",
+    '  `record --from /tmp/FILE.json`, {"head": "<full commit>", "files": [{"path", "verdict"}, …]})',
     "  and only after it prints `recorded …`, re-run this command as a separate command.",
     "  Or keep it out of the queue for now:  gh pr create --draft …",
     limitsBlock(),
@@ -305,15 +311,19 @@ export async function main(): Promise<void> {
       const facts = collectFacts(dir, null);
       // No resolvable base branch: fail open for this checkout, as for a missing repo.
       if (facts === null) continue;
-      const verdict = validateArtifact(readArtifact(target), facts);
+      const artifact = readArtifact(target);
+      const verdict = validateArtifact(artifact, facts);
       if (!verdict.ok) {
         const where = pushCheckouts.length > 1 ? unlocatedNote(target.root) : [];
         return deny(
-          denyMessage(kind, matched, verdict.failures, measuredLine(target, facts.headSha, facts.baseRef, null), [
-            ...notes,
-            ...(notes.length > 0 && where.length > 0 ? [""] : []),
-            ...where,
-          ]),
+          denyMessage(
+            kind,
+            matched,
+            verdict.failures,
+            measuredLine(target, facts.headSha, facts.baseRef, null),
+            [...notes, ...(notes.length > 0 && where.length > 0 ? [""] : []), ...where],
+            describeRecordSource(artifact),
+          ),
         );
       }
     }
@@ -325,9 +335,19 @@ export async function main(): Promise<void> {
   // a remedy the operator cannot perform.
   if (facts === null) return allow();
 
-  const verdict = validateArtifact(readArtifact(repo), facts);
+  const artifact = readArtifact(repo);
+  const verdict = validateArtifact(artifact, facts);
   if (!verdict.ok) {
-    return deny(denyMessage(kind, matched, verdict.failures, measuredLine(repo, facts.headSha, facts.baseRef, baseBranch), notes));
+    return deny(
+      denyMessage(
+        kind,
+        matched,
+        verdict.failures,
+        measuredLine(repo, facts.headSha, facts.baseRef, baseBranch),
+        notes,
+        describeRecordSource(artifact),
+      ),
+    );
   }
 
   // Allowed, and the transition is now observable: remember that this branch is reviewable so

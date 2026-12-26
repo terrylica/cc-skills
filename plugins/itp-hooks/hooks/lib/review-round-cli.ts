@@ -3,7 +3,16 @@
  * Producer for the review-round gate.
  *
  *   bun review-round-cli.ts record [--base BRANCH] --file 'path=verdict' [--file 'path=verdict' …]
+ *   bun review-round-cli.ts record [--base BRANCH] --from FILE
  *   bun review-round-cli.ts status [--base BRANCH]
+ *
+ * `--from FILE` is for a change in a folder that a repository's hook keeps out of commands. FILE lies
+ * outside every git repository and holds
+ *   {"head": "<full commit>", "files": [{"path": "…", "verdict": "…"}, …]}
+ * Nothing from it is printed, only counts and entry numbers: see review-round-record-file.ts.
+ * Such a record also stores `from_file: {"protected_paths": N | "unknown"}`, how many of its paths the
+ * repository's own Read hooks refuse; `status`, the gate's deny and the per-turn status line show that
+ * count (never a path). It informs and never blocks.
  *
  * Run it in the checkout (worktree) of the branch being submitted. The base defaults to the remote's
  * default branch (the branch's upstream remote first, then `origin`, then any other remote; a local
@@ -18,11 +27,14 @@
 
 import {
   MIN_VERDICT_CHARS,
+  describeRecordSource,
   sha256,
   validateArtifact,
+  type RepoFacts,
   type ReviewRoundArtifact,
 } from "./review-round-artifact.ts";
-import { collectFacts, identifyRepo, writeArtifact } from "./review-round-state.ts";
+import { countProtected, parseRecordFile, readRecordFile } from "./review-round-record-file.ts";
+import { collectFacts, identifyRepo, readArtifact, writeArtifact } from "./review-round-state.ts";
 
 function fail(message: string): never {
   process.stderr.write(`${message}\n`);
@@ -54,6 +66,33 @@ function parseBase(argv: string[]): string | null {
   return null;
 }
 
+/** The path after `--from`, or null for the older form. */
+function parseFrom(argv: string[]): string | null {
+  const at = argv.findIndex((a) => a === "--from" || a.startsWith("--from="));
+  if (at < 0) return null;
+  const value = argv[at]!.startsWith("--from=") ? argv[at]!.slice("--from=".length) : argv[at + 1];
+  if (value === undefined || value === "" || value.startsWith("--")) fail("--from needs a file");
+  if (argv.some((a) => a === "--file" || a.startsWith("--file="))) fail("use --from or --file, not both: a record has one source");
+  if (argv.filter((a) => a === "--from" || a.startsWith("--from=")).length > 1) fail("--from may be given once");
+  return value;
+}
+
+function filesFrom(path: string, cwd: string, facts: RepoFacts): { path: string; verdict: string }[] {
+  const read = readRecordFile(path, cwd);
+  const result = read.ok ? parseRecordFile(read.text, facts) : { ok: false as const, failures: [read.failure] };
+  if (!result.ok) fail(["Nothing was recorded:", ...result.failures.map((f) => `  - ${f}`)].join("\n"));
+  return result.files;
+}
+
+/** The `record` line of `status`: whether a record exists and is current, and its source when a file. */
+function recordLine(artifact: ReviewRoundArtifact | null, facts: RepoFacts): string {
+  if (artifact === null) return "record  none";
+  const verdict = validateArtifact(artifact, facts);
+  const state = verdict.ok ? "current for HEAD" : `not current for HEAD (${verdict.failures.length} problem(s))`;
+  const source = describeRecordSource(artifact);
+  return `record  ${state}${source === null ? "" : `\n        ${source}`}`;
+}
+
 function main(): void {
   const argv = process.argv.slice(2);
   const sub = argv[0];
@@ -76,14 +115,16 @@ function main(): void {
         `base    ${facts.baseSha.slice(0, 12)} (${facts.baseRef ?? "?"})`,
         `files   ${facts.changedPaths.length} changed since base`,
         ...facts.changedPaths.map((p) => `        ${p}`),
+        recordLine(readArtifact(repo), facts),
       ].join("\n") + "\n",
     );
     return;
   }
 
-  if (sub !== "record") fail("usage: review-round-cli.ts record --file 'path=verdict' … | status");
+  if (sub !== "record") fail("usage: review-round-cli.ts record --file 'path=verdict' … | record --from FILE | status");
 
-  const files = parseFiles(argv);
+  const from = parseFrom(argv);
+  const files = from === null ? parseFiles(argv) : filesFrom(from, cwd, facts);
   if (files.length === 0) {
     fail(
       [
@@ -119,10 +160,24 @@ function main(): void {
     );
   }
 
+  // A record from a file says in itself how many of its paths are protected: the command no longer
+  // shows the paths, so the record is where a later reader learns that some of them were kept out.
+  // Counted only after the record is known to be valid, so an invalid one costs no hook runs.
+  if (from !== null) {
+    const kept = countProtected(repo.root, files.map((f) => f.path));
+    artifact.from_file = { protected_paths: kept ?? "unknown" };
+  }
+
   const path = writeArtifact(repo, artifact);
   process.stdout.write(
     `recorded ${files.length} verdict(s) at ${facts.headSha.slice(0, 12)} against ${facts.baseRef ?? "?"}\n  ${path}\n`,
   );
+  const source = describeRecordSource(artifact);
+  if (source === null) return; // the command itself names every path
+  const why = artifact.from_file?.protected_paths === "unknown"
+    ? ": this repository has no Read hook, a hook did not answer, or the count ran out of time"
+    : "";
+  process.stdout.write(`  ${source}${why}\n`);
 }
 
 main();
