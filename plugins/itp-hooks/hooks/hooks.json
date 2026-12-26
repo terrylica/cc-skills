@@ -1,5 +1,5 @@
 {
-  "description": "ITP workflow enforcement: PreToolUse guards for Bash, file edits, Read, WebFetch and AskUserQuestion; post-edit lint, type-check and docs reminders; Stop-time cleanup and lint.",
+  "description": "ITP workflow enforcement: PreToolUse guards for Bash, file edits, Read, WebFetch and AskUserQuestion; post-edit lint, type-check and docs reminders; Stop-time checks and lint.",
   "hooks": {
     "PreToolUse": [
       {
@@ -260,7 +260,7 @@
             "type": "command",
             "command": "bun \"${CLAUDE_PLUGIN_ROOT}\"/hooks/stop-orchestrator.ts",
             "timeout": 65,
-            "description": "Runs the five Stop hooks in sequence (subprocess-cleanup, error-summary, ty-check, markdown-lint, cf-sitemap-pending), each time-boxed and crash-isolated."
+            "description": "Runs the four Stop hooks in sequence (error-summary, ty-check, markdown-lint, cf-sitemap-pending), each time-boxed and crash-isolated."
           }
         ]
       }
