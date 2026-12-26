@@ -70,11 +70,17 @@ describe("what counts as opened", () => {
     expect(checkOpened(ROOT, [entry("read.md"), entry("written.md"), entry("book.ipynb")], env)).toEqual({ opened: 3, not_confirmed: 0, could_not_open: 0 });
   });
 
-  test("a denied Read, a failed Edit, a shell command, a call without result and another checkout never count", () => {
+  test("a denied Read, a failed Edit, a shell command and another checkout never count", () => {
     const env = config(log);
-    const stated = ["denied.md", "failed-edit.md", "shell.md", "no-result.md"].map((p) => entry(p));
-    expect(checkOpened(ROOT, stated, env)).toEqual({ opened: 0, not_confirmed: 4, could_not_open: 0 });
+    const stated = ["denied.md", "failed-edit.md", "shell.md"].map((p) => entry(p));
+    expect(checkOpened(ROOT, stated, env)).toEqual({ opened: 0, not_confirmed: 3, could_not_open: 0 });
     expect(checkOpened("/elsewhere-not", [entry("read.md")], env)).toEqual({ opened: 0, not_confirmed: 1, could_not_open: 0 });
+  });
+
+  test("a stated file whose call has no result is not known; the same call on another file changes nothing", () => {
+    const env = config(log);
+    expect(checkOpened(ROOT, [entry("no-result.md")], env)).toEqual({ opened: "unknown", not_confirmed: "unknown", could_not_open: 0 });
+    expect(checkOpened(ROOT, [entry("read.md"), entry("denied.md"), entry("no-result.md", false)], env)).toEqual({ opened: 1, not_confirmed: 1, could_not_open: 1 });
   });
 
   test("a subagent's Read counts", () => {
@@ -145,7 +151,9 @@ describe("only this session's own events count", () => {
       use("t2", "Read", { file_path: `${ROOT}/other-result.md` }),
       result("t2", other),
     ]);
-    expect(checkOpened(ROOT, [entry("other-call.md"), entry("other-result.md")], env)).toEqual({ opened: 0, not_confirmed: 2, could_not_open: 0 });
+    expect(checkOpened(ROOT, [entry("other-call.md")], env)).toEqual({ opened: 0, not_confirmed: 1, could_not_open: 0 });
+    // This session's own call, answered only on another session's line: its result is not recognised.
+    expect(checkOpened(ROOT, [entry("other-result.md")], env)).toEqual({ opened: "unknown", not_confirmed: "unknown", could_not_open: 0 });
   });
 
   test("a resumed session, the same id across a pause, still counts", () => {
@@ -209,5 +217,47 @@ describe("an incomplete scan gives unknown, never a definite number", () => {
     for (let i = 0; i < 4000; i++) mkdirSync(join(env.CLAUDE_CONFIG_DIR!, "projects", `other-${i}`));
     expect(checkOpened(ROOT, [entry("read.md")], env, { timeMs: 5, bytes: 1_000_000 })).toEqual(UNKNOWN);
     expect(checkOpened(ROOT, [entry("read.md")], env)).toEqual({ opened: 1, not_confirmed: 0, could_not_open: 0 });
+  });
+});
+
+describe("a stated file whose call of this session has no recognised result is unknown", () => {
+  const UNKNOWN: OpenedCounts = { opened: "unknown", not_confirmed: "unknown", could_not_open: 0 };
+  const call = use("t1", "Read", { file_path: `${ROOT}/read.md` });
+  const answer = (item: object, message: object = {}): string =>
+    JSON.stringify({ type: "user", sessionId: ID, message: { role: "user", content: [item], ...message } });
+
+  test("a result in an unfamiliar shape", () => {
+    const env = config([call, answer({ type: "tool_output", tool_use_id: "t1", content: "…" })]);
+    expect(checkOpened(ROOT, [entry("read.md")], env)).toEqual(UNKNOWN);
+  });
+
+  test("a result under an unfamiliar key", () => {
+    const env = config([call, answer({ type: "text", text: "…" }, { results: [{ type: "tool_result", tool_use_id: "t1", content: "…" }] })]);
+    expect(checkOpened(ROOT, [entry("read.md")], env)).toEqual(UNKNOWN);
+  });
+
+  test("a valid last line without its newline is used", () => {
+    const env = config([call, result("t1")], null, "");
+    expect(checkOpened(ROOT, [entry("read.md")], env)).toEqual({ opened: 1, not_confirmed: 0, could_not_open: 0 });
+  });
+
+  test("a half-written result as the last line", () => {
+    const env = config([call, result("t1").slice(0, 60)], null, "");
+    expect(checkOpened(ROOT, [entry("read.md")], env)).toEqual(UNKNOWN);
+  });
+
+  test("an unanswered call on a file that is not in the record changes nothing", () => {
+    const env = config([call, result("t1"), use("t2", "Read", { file_path: `${ROOT}/elsewhere.md` }), result("t2").slice(0, 60)], null, "");
+    expect(checkOpened(ROOT, [entry("read.md"), entry("denied.md")], env)).toEqual({ opened: 1, not_confirmed: 1, could_not_open: 0 });
+  });
+
+  test("a denied or failed result is an answer: not confirmed, not unknown", () => {
+    const env = config([call, result("t1", { toolDenialKind: "permission-rule" }, true)]);
+    expect(checkOpened(ROOT, [entry("read.md")], env)).toEqual({ opened: 0, not_confirmed: 1, could_not_open: 0 });
+  });
+
+  test("a message whose content is not a list but holds a tool event", () => {
+    const env = config([call, result("t1"), JSON.stringify({ type: "user", sessionId: ID, message: { content: { type: "tool_result", tool_use_id: "t9" } } })]);
+    expect(checkOpened(ROOT, [entry("read.md")], env)).toEqual(UNKNOWN);
   });
 });

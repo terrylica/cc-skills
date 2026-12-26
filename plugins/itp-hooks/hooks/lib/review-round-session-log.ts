@@ -15,9 +15,11 @@
  * `openedPaths`).
  *
  * WHEN IT CANNOT TELL, it says so: with no session id, no log, a folder or log that exists but cannot
- * be read, a log or event in a form it does not know, an event that names no session, or a limit
- * reached (the time limit starts before the search for the log), the confirmation is "unknown",
- * never 0 and never confirmed.
+ * be read, a log or event in a form it does not know, an event that names no session, a limit
+ * reached (the time limit starts before the search for the log), or a stated file that is not
+ * confirmed but has a call of this session whose result was not recognised, the confirmation is
+ * "unknown", never 0 and never confirmed. A last line without its newline is used when it is valid
+ * JSON and dropped when it is not (it is still being written).
  *
  * WHAT IT DOES NOT PROVE, stated rather than hidden:
  *   - a trace shows that a file was opened, not that it was understood;
@@ -117,13 +119,20 @@ function holdsToolEvent(value: unknown, depth = 0): boolean {
  * call or result counts only when its line has `sessionId` equal to `id` and no `forkedFrom`; a line
  * that names no session makes the answer unknown. A resumed session keeps its id, so its events count.
  *
- * Throws Incomplete for anything that leaves the scan incomplete: a complete line that is not JSON,
- * a tool event in an envelope this does not know, a file-tool event in a form it does not know, or a
- * limit reached. A final line still being written is dropped by `streamLines`, not counted as one.
+ * UNANSWERED CALLS. This session's own file calls whose result is not recognised (a result in a shape
+ * or under a key this does not know, or a half-written last line) are returned in `unanswered`;
+ * `checkOpened` turns a stated file that is not confirmed and has such a call into "unknown". A
+ * denied or failed result is a recognised answer. An unanswered call on any other file changes
+ * nothing, because interrupted calls are normal.
+ *
+ * Throws Incomplete for anything else that leaves the scan incomplete: a complete line that is not
+ * JSON, a tool event in an envelope this does not know (or in a message whose content is not a list),
+ * a file-tool call in a form it does not know, or a limit reached.
  */
-function openedPaths(files: readonly string[], id: string, deadline: number, bytes: number): Set<string> {
+function openedPaths(files: readonly string[], id: string, deadline: number, bytes: number): { opened: Set<string>; unanswered: Set<string> } {
   let budget = bytes;
   const opened = new Set<string>();
+  const unanswered = new Set<string>();
   let understood = 0;
 
   for (const file of files) {
@@ -143,7 +152,10 @@ function openedPaths(files: readonly string[], id: string, deadline: number, byt
         return;
       }
       const content = entry.message?.content;
-      if (!Array.isArray(content)) return;
+      if (!Array.isArray(content)) {
+        if (holdsToolEvent(content)) throw new Incomplete();
+        return;
+      }
       understood++;
       const named = typeof entry.sessionId === "string";
       const own = named && entry.sessionId === id && entry.forkedFrom === undefined;
@@ -152,22 +164,24 @@ function openedPaths(files: readonly string[], id: string, deadline: number, byt
           const path = item.input?.[FILE_TOOLS[item.name]!];
           if (typeof item.id !== "string" || typeof path !== "string" || !path.startsWith("/") || !named) throw new Incomplete();
           if (own) asked.set(item.id, resolve(path));
-        } else if (item?.type === "tool_result") {
-          if (typeof item.tool_use_id !== "string") throw new Incomplete();
+        } else if (item?.type === "tool_result" && typeof item.tool_use_id === "string") {
           const path = asked.get(item.tool_use_id);
           if (path === undefined) continue;
           if (!named) throw new Incomplete();
-          if (own && item.is_error !== true && entry.toolDenialKind === undefined) opened.add(path);
+          if (!own) continue;
+          asked.delete(item.tool_use_id); // answered: opened, or denied or failed
+          if (item.is_error !== true && entry.toolDenialKind === undefined) opened.add(path);
         }
       }
     };
     budget = streamLines(file, budget, deadline, take);
+    for (const path of asked.values()) unanswered.add(path);
   }
   if (understood === 0) throw new Incomplete();
-  return opened;
+  return { opened, unanswered };
 }
 
-/** Feeds each complete line to `take`; a final line without its newline (being written) is dropped. */
+/** Feeds each line to `take`. A last line without its newline is used when it is valid JSON, else dropped. */
 function streamLines(file: string, budget: number, deadline: number, take: (line: string) => void): number {
   if (!lstatSync(file).isFile()) throw new Incomplete();
   const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -179,7 +193,17 @@ function streamLines(file: string, budget: number, deadline: number, take: (line
     for (;;) {
       if (performance.now() > deadline) throw new Incomplete();
       const n = readSync(fd, chunk, 0, chunk.length, null);
-      if (n === 0) return budget;
+      if (n === 0) {
+        const last = rest + decoder.end();
+        if (last.trim() === "") return budget;
+        try {
+          JSON.parse(last);
+        } catch {
+          return budget; // still being written
+        }
+        take(last);
+        return budget;
+      }
       budget -= n;
       if (budget < 0) throw new Incomplete();
       const lines = (rest + decoder.write(chunk.subarray(0, n))).split("\n");
@@ -206,7 +230,7 @@ export function checkOpened(
   const unknown: OpenedCounts = { opened: "unknown", not_confirmed: "unknown", could_not_open };
   // One deadline for the whole check, the search for the logs included.
   const deadline = performance.now() + limits.timeMs;
-  let seen: Set<string>;
+  let seen: { opened: Set<string>; unanswered: Set<string> };
   try {
     const files = sessionLogFiles(env, deadline);
     if (files === null) return unknown;
@@ -214,6 +238,8 @@ export function checkOpened(
   } catch {
     return unknown;
   }
-  const opened = stated.filter((e) => seen.has(join(root, e.path))).length;
-  return { opened, not_confirmed: stated.length - opened, could_not_open };
+  const notFound = stated.filter((e) => !seen.opened.has(join(root, e.path)));
+  // A stated file that is not confirmed but has a call whose result was not recognised: not known.
+  if (notFound.some((e) => seen.unanswered.has(join(root, e.path)))) return unknown;
+  return { opened: stated.length - notFound.length, not_confirmed: notFound.length, could_not_open };
 }
