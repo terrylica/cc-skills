@@ -368,6 +368,56 @@ export const MARKETPLACE_WIDE_ESCAPE_HATCH_PRODUCER_MARKER_CANONICAL_REGISTRY: R
         "Suppress the broad process-signal guard (pretooluse-broad-process-signal-guard.ts, kill guard v2), which DENIES a kill/pkill/killall that is broad by construction: `kill -1` or `kill 0` as a target, a shared runtime or host program by name (`pkill node`, `killall bun`, `kill $(pgrep claude)`), a user-wide `-u` with no process name, or a pkill pattern with under five literal characters. It checks Bash commands and the text of shell scripts written with Write/Edit. Measured 2026-09-27: one pattern-aimed pkill SIGTERMed eight Claude Code sessions and every Electron app's crash reporter on the operator's Mac. A JUSTIFICATION IS MANDATORY: write `BROAD-PROCESS-SIGNAL-OK: <reason>` with at least 10 characters. You should almost never need it: signal the PID you started (`cmd & pid=$!; kill \"$pid\"`), or list with `pgrep -fl '<specific command line>'` and kill by PID. `kill -1 <pid>` (SIGHUP), `kill -0 <pid>` probes, `pgrep` alone and mere mentions are never flagged, so if you are reaching for this marker to unblock one of those, the guard has a bug and the right fix is a test. Spoke: plugins/itp-hooks/docs/broad-process-signal-guard.md.",
     },
     {
+      markerNameTokenIncludingSuffix: "PLAIN-TIMEOUT-OK",
+      consumerHookSourceFileRelativePath:
+        "plugins/itp-hooks/hooks/pretooluse-plain-timeout-guard.ts",
+      caseSensitivityModeDeclaredAtConsumerCallSite: "CASE_SENSITIVE",
+      windowSemanticsModeDeclaredAtConsumerCallSite: "FILE_WIDE",
+      minimumReasonCharacterCountRequiredAfterColonOrZeroForOptional: 10,
+      humanReadableEscapeHatchDescriptionForOperatorDocumentation:
+        "Suppress the plain-timeout guard (pretooluse-plain-timeout-guard.ts), which DENIES a Bash command that runs `timeout` or `gtimeout` without `--foreground`: a plain timeout puts its child in a new process group, so an interrupt no longer reaches the child. Write `# PLAIN-TIMEOUT-OK: <reason of 10+ characters>` anywhere in the command; the use is logged. Prefer `timeout --foreground <duration> <command>`, or background the command and kill it by PID.",
+    },
+    {
+      markerNameTokenIncludingSuffix: "IMSG-RAW-SEND-OK",
+      consumerHookSourceFileRelativePath:
+        "plugins/itp-hooks/hooks/pretooluse-imessage-raw-send-guard.ts",
+      caseSensitivityModeDeclaredAtConsumerCallSite: "CASE_SENSITIVE",
+      windowSemanticsModeDeclaredAtConsumerCallSite: "FILE_WIDE",
+      minimumReasonCharacterCountRequiredAfterColonOrZeroForOptional: 10,
+      humanReadableEscapeHatchDescriptionForOperatorDocumentation:
+        "Suppress the iMessage raw-send guard (pretooluse-imessage-raw-send-guard.ts), which DENIES a Bash command that sends an iMessage or SMS around tlg's imsg-say: `imsg send` and its other outgoing subcommands (edit, react, tapback, typing, unsend included), `imessage-reply` without --dry-run, `osascript` telling Messages to send, `shortcuts run` of a messaging shortcut, or interpreter code running one of those, also behind uv run, npx, find -exec, eval, a pipe into a shell, $(which imsg) or an alias. Every agent-sent iMessage carries the provenance footer with its im: reference, a ledger line and a chat.db confirmation, and only imsg-say does all three (owner, 2026-12-13). Write `# IMSG-RAW-SEND-OK: <reason of 10+ characters>` anywhere in the command; the use and the reason are logged. Prefer `bun \"$(cc-plugin-root tlg)/scripts/imsg-say.ts\" send|reply ...`.",
+    },
+    {
+      markerNameTokenIncludingSuffix: "LARK-RAW-SEND-OK",
+      consumerHookSourceFileRelativePath:
+        "plugins/itp-hooks/hooks/pretooluse-lark-raw-send-guard.ts",
+      caseSensitivityModeDeclaredAtConsumerCallSite: "CASE_SENSITIVE",
+      windowSemanticsModeDeclaredAtConsumerCallSite: "FILE_WIDE",
+      minimumReasonCharacterCountRequiredAfterColonOrZeroForOptional: 10,
+      humanReadableEscapeHatchDescriptionForOperatorDocumentation:
+        "Suppress the Lark raw-send guard (pretooluse-lark-raw-send-guard.ts), which DENIES a Bash command that posts a Lark message as the owner around tlg's lark-say: `lark-cli im +messages-send` or `+messages-reply` as the user or with no --as, `lark-cli api POST /open-apis/im/v1/messages...` the same way, the owner's local lark-send.mjs, lark-msg.mjs send|reply|quote|thread and mcp-call.mjs call im.v1.message.create|reply, or interpreter code running one of those, also behind runners, a pipe into a shell, $(which lark-cli) or an alias. Every agent-sent Lark message posted as the owner carries the italic provenance footer with its lk: reference, a ledger line and a read-back confirmation, and only lark-say does all three (owner, 2026-12-13). `--as bot` and `--dry-run` pass without it. Write `# LARK-RAW-SEND-OK: <reason of 10+ characters>` anywhere in the command; the use and the reason are logged. Prefer `bun \"$(cc-plugin-root tlg)/scripts/lark-say.ts\" send|reply ...`.",
+    },
+    {
+      markerNameTokenIncludingSuffix: "LONG-JOB-OK",
+      consumerHookSourceFileRelativePath:
+        "plugins/itp-hooks/hooks/pretooluse-long-job-pueue-guard.ts",
+      caseSensitivityModeDeclaredAtConsumerCallSite: "CASE_SENSITIVE",
+      windowSemanticsModeDeclaredAtConsumerCallSite: "FILE_WIDE",
+      minimumReasonCharacterCountRequiredAfterColonOrZeroForOptional: 10,
+      humanReadableEscapeHatchDescriptionForOperatorDocumentation:
+        "Suppress the long-job guard (pretooluse-long-job-pueue-guard.ts), active only on a host that opts in (ITP_HOOKS_REQUIRE_PUEUE=1 or an itp-hooks/require-pueue config file), which DENIES a training or backfill script, a whole-suite pytest, `cargo build --release` or a long download started outside pueue. Write `# LONG-JOB-OK: <reason of 10+ characters>` anywhere in the command; the use is logged. Prefer `pueue add -- memjob <command>`.",
+    },
+    {
+      markerNameTokenIncludingSuffix: "UV-PYTHON-OK",
+      consumerHookSourceFileRelativePath:
+        "plugins/itp-hooks/hooks/pretooluse-uv-python-pin-guard.ts",
+      caseSensitivityModeDeclaredAtConsumerCallSite: "CASE_SENSITIVE",
+      windowSemanticsModeDeclaredAtConsumerCallSite: "FILE_WIDE",
+      minimumReasonCharacterCountRequiredAfterColonOrZeroForOptional: 10,
+      humanReadableEscapeHatchDescriptionForOperatorDocumentation:
+        "Suppress the uv Python pin guard (pretooluse-uv-python-pin-guard.ts), which DENIES a Bash command that sets UV_PYTHON (export, prefix or env) or runs `uv run|sync --python` / `-p` inside a repository that pins its own Python (.python-version, uv.lock, .venv or requires-python). Write `# UV-PYTHON-OK: <reason of 10+ characters>` anywhere in the command; the use is logged. Prefer plain `uv run`; see the python-toolchain skill.",
+    },
+    {
       markerNameTokenIncludingSuffix: "HAIKU-MONITOR-SKIP",
       consumerHookSourceFileRelativePath:
         "plugins/itp-hooks/hooks/pretooluse-long-runtime-haiku-monitor-reminder.ts",

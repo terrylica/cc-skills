@@ -165,10 +165,11 @@ Route scrape requests based on URL pattern. See [url-routing.md](./references/ur
 
 ```
 chatgpt.com/share/<id> (or chat.openai.com/share/<id>)
-  → Skill(chatgpt-archive:chatgpt-conversation-extract), Mode A: curl + decode the page's own stream.
+  → Skill(chatgpt-archive:chatgpt-conversation-extract), Mode A: curl of ChatGPT's own share JSON
+    (backend-api/share/<id>, no login), graded against a chrome-headless-shell render (witness-render).
     Lossless: widget source and state, turn roles, citation URLs, models, timestamps. Archive its conversation.md
-    as the body and keep conversation.json beside it. Firecrawl's markdown loses widget state and the
-    "You said" / "ChatGPT said" markers (measured 2026-12-03, see the evolution log).
+    as the body and keep conversation.json beside it. Never Firecrawl or Jina for these (2026-12-05, see the
+    evolution log).
 
 Any other JS-rendered share link (gemini.google.com/share/, claude.ai/artifacts/)
   → Firecrawl public API (POST https://api.firecrawl.dev/v2/scrape)
@@ -178,7 +179,7 @@ Simple static page
   → Either works. Jina Reader (https://r.jina.ai/{URL}) is one GET and fine here.
 ```
 
-**Default to Firecrawl.** Measured 2026-08-13 on two `chatgpt.com/share/*` links, Jina returned **17% and 12%** of Firecrawl's content and truncated mid-sentence; Firecrawl reached the true page footer both times. Jina also needs `-H "x-timeout: 30"` or it returns ~321 bytes of login chrome.
+**Default to Firecrawl for the other JS-rendered shares; never Jina for a chat share.** Measured 2026-08-13 on two `chatgpt.com/share/*` links, Jina returned **17% and 12%** of Firecrawl's content and truncated mid-sentence; Firecrawl reached the true page footer both times. Jina also needs `-H "x-timeout: 30"` or it returns ~321 bytes of login chrome.
 
 ### Firecrawl Scrape
 

@@ -12,7 +12,7 @@ Send a message to the user's **Saved Messages** so the user can review it, optio
 
 > **Self-Evolving Skill**: This skill improves through use. If instructions are wrong, parameters drifted, or a workaround was needed — fix this file immediately, don't defer. Only update for real, reproducible issues.
 
-> **The draft carries a session footer (project policy).** The body posted to Saved Messages gets the provenance footer appended, so when the user copy-pastes it into the target chat the session reference travels with it — the intended behavior. Suppress with `--no-footer` (`--context` is accepted and no longer shown). The footer is one italic line right after the text; a bot session (`ORCA_BOT_NAME` / `ORCA_BOT_ID`) has its name in that line (`<i><name> · cc:<8 hex></i>`), and `--no-footer` is refused for it. See [send-message](../send-message/SKILL.md#session-reference-footer-automatic--project-policy).
+> **The draft carries a session footer (project policy).** The body posted to Saved Messages gets the provenance footer appended, so when the user copy-pastes it into the target chat the session reference travels with it — the intended behavior. Suppress with `--no-footer` (`--context` is accepted and no longer shown). The footer is one italic line right after the text; a bot session (`ORCA_BOT_NAME` / `ORCA_BOT_ID`) has its name in that line (`<i><name> · cc:<8 hex></i>`), and `--no-footer` is refused for it. Each draft message's footer ends with its own message ID (` · #<id>`), which is its number in Saved Messages, not in the target chat, and the post shows Telegram's "edited" mark; add `--no-msg-id` to leave the ID out of a draft meant for copy-paste. See [send-message](../send-message/SKILL.md#session-reference-footer-automatic--project-policy).
 
 > **Links are made exact (automatic).** Each bare link in the draft gets an explicit link that ends where its URL ends, so it never swallows the Chinese text after it, and the command exits 1 if Telegram stored one that does. See [send-message](../send-message/SKILL.md#exact-links-automatic--no-link-may-swallow-chinese-text).
 
@@ -90,6 +90,8 @@ Drafts are **your reviewer safety net** — a deliberate pause between AI author
 | message        | string     | Draft text (required)                                                   |
 | `--html`       | flag       | Parse message as HTML (bold/code/links)                                 |
 | `--show-url`   | flag       | Allow a bare GitHub URL or `#N` in the visible text (refused otherwise) |
+| `--attn`       | string     | Mentions added in front: `@user`, `ID` or `ID=Name`; for a name in the text use an inline anchor |
+| `--allow-bare-name` | flag  | Allow a bare first name addressing a member of the target chat          |
 | `-p/--profile` | string     | Account profile (`eon` default)                                         |
 
 ## Behavior Details
@@ -98,6 +100,7 @@ Drafts are **your reviewer safety net** — a deliberate pause between AI author
 - **Long drafts auto-split.** The body is auto-split at ~3900 plain chars per Telegram's 4096 hard limit. Split boundaries prefer `━━━━━━━━━━━━━━` separators, then paragraph breaks, then line breaks. Each continuation part is labelled `<i>(Part N/M)</i>`. See `send-message` SKILL.md "Auto-split for long messages" for the full algorithm.
 - **Formatting is preserved end-to-end.** HTML input → rendered Saved Messages entry → copy → rendered paste in the target chat's compose area.
 - **No cloud-draft race conditions.** Saved Messages is a regular chat, so messages propagate via normal sync paths and are not subject to the local-empty-draft overwrite bug that makes `SaveDraftRequest` unreliable.
+- **Mentions are checked against the target chat.** A draft that addresses a member of the target group by bare name is refused like a send, and its id mentions must resolve, so the pasted text notifies the person; see `send-message` SKILL.md "Native mentions".
 - **Silent from the target chat's perspective.** No one in the target chat is notified or sees any indication; the target only becomes aware when the user manually pastes and sends.
 
 ## Anti-Patterns

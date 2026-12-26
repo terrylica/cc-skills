@@ -36,6 +36,16 @@
  *   bun attribution-parse.ts --id <id> --token-cmd '...' --json
  */
 
+import {
+  PrivateListError,
+  PrivateMessageError,
+  assertMessageNotPrivate,
+  loadPrivateAddresses,
+  payloadText,
+  restThreadSource,
+  textIsPrivate,
+} from "./gmail-cli/lib/private-addresses.ts"
+
 type Seg = {
   text: string
   depth: number
@@ -66,6 +76,9 @@ if (import.meta.main && (has("-h") || has("--help") || args.length === 0)) {
       "  --plain <file>         use a local text/plain file instead of fetching",
       "  --marker <regex>       override marker detection (default: >>>XX / @@@ / [XX] / XX:)",
       "  --json                 machine-readable output",
+      "",
+      "--id refuses (exit 5) a message in a thread with a private address (gmail-cli/lib/private-addresses.ts),",
+      "and exit 6 when that list exists but cannot be read.",
       "",
       "Signals, in order of trust: quote depth (complete) > colour (html only) > typed marker.",
     ].join("\n"),
@@ -220,13 +233,21 @@ async function main() {
 
   if (id) {
     if (!tokenCmd) throw new Error("--id needs --token-cmd (a command that prints an access token)")
+    // Private addresses: an unreadable list refuses (exit 6) before the token command runs.
+    const privateList = loadPrivateAddresses()
     const tok = (await sh(tokenCmd)).split("\n").pop()!.trim()
     if (!tok) throw new Error("token command produced nothing — refusing to proceed blind")
-    const res = await fetch(`https://gmail.googleapis.com/gmail/v1/users/me/messages/${id}?format=full`, {
-      headers: { Authorization: `Bearer ${tok}` },
-    })
-    if (!res.ok) throw new Error(`Gmail API ${res.status} — ${await res.text()}`)
-    const msg = (await res.json()) as any
+    const get = async (path: string): Promise<Record<string, unknown>> => {
+      const res = await fetch(`https://gmail.googleapis.com/gmail/v1/users/me/${path}`, {
+        headers: { Authorization: `Bearer ${tok}` },
+      })
+      if (!res.ok) throw new Error(`Gmail API ${res.status} — ${await res.text()}`)
+      return (await res.json()) as Record<string, unknown>
+    }
+    // Decide from the thread's metadata before the body is fetched (exit 5 when private).
+    await assertMessageNotPrivate(restThreadSource(get), id, privateList)
+    const msg = (await get(`messages/${id}?format=full`)) as any
+    if (textIsPrivate(payloadText(msg.payload), privateList)) throw new PrivateMessageError(id)
     for (const p of walkParts(msg.payload)) {
       const data = p?.body?.data
       if (!data) continue
@@ -340,6 +361,6 @@ async function main() {
 if (import.meta.main) {
   main().catch((e) => {
     console.error(`attribution-parse: ${e.message}`)
-    process.exit(1)
+    process.exit(e instanceof PrivateMessageError || e instanceof PrivateListError ? e.exitCode : 1)
   })
 }

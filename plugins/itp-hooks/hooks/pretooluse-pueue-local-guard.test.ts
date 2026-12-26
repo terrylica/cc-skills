@@ -67,7 +67,7 @@ describe("remote-context indicators respect THIS machine", () => {
   test.if(localHome.startsWith("/home/") && existsSync(localHome))(
     "a local /home/<user> path (Linux host) is local",
     async () => {
-      const command = `pueue add -g analysis -w "${localHome}/eon" -- python ${localHome}/eon/x.py`;
+      const command = `pueue add -g analysis -w "${localHome}/work" -- python ${localHome}/work/x.py`;
       expect(remoteIndicatorsIn(command)).toEqual([]);
       expect(await decisionOf(command)).toBe("allow");
     },

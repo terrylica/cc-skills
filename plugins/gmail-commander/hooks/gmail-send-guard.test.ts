@@ -1,9 +1,9 @@
 // GMAIL-SEND-OK: test fixtures spell the send endpoint on purpose, to prove the guard denies it.
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { classify } from "./gmail-send-guard.ts";
+import { classify, SANCTIONED_SCRIPT_RE } from "./gmail-send-guard.ts";
 
 const HOOK = join(import.meta.dir, "gmail-send-guard.ts");
 const SEND_URL = "https://gmail.googleapis.com/gmail/v1/users/me/messages/send";
@@ -240,6 +240,60 @@ describe("Bash: token directory", () => {
         `bun ~/.claude/plugins/marketplaces/cc-skills/plugins/gmail-commander/scripts/gmail-accounts.ts --json`,
       ),
     ).toBe(false));
+
+});
+
+// 2026-12-07: `cc-plugin-root gmail-commander` returns the versioned install under plugins/cache/, and
+// the guard used to deny `bun <that>/scripts/gmail-cli/cli.ts` because only the marketplace layout was
+// sanctioned. Fixtures are real files whose source names the token directory, so the guard reads them.
+describe("Bash: the CLI from a versioned plugin install", () => {
+  const TOKEN_REF = `const dir = process.env.HOME + "/.claude/tools/${["gmail", "tokens"].join("-")}";\n`;
+  const fixture = (rel: string) => {
+    const abs = join(dir, rel);
+    mkdirSync(join(abs, ".."), { recursive: true });
+    writeFileSync(abs, TOKEN_REF);
+    return abs;
+  };
+  test("bun cli.ts from plugins/cache/<mp>/gmail-commander/<version>/ is allowed", () =>
+    expect(
+      bash(
+        `bun ${fixture("plugins/cache/cc-skills/gmail-commander/35.7.3/scripts/gmail-cli/cli.ts")} list -n 1`,
+      ),
+    ).toBe(false));
+  test("env-prefixed consent command the CLI prints is allowed", () =>
+    expect(
+      bash(
+        `env GMAIL_OP_UUID=abc bun "${fixture("plugins/cache/cc-skills/gmail-commander/35.7.3/scripts/gmail-cli/cli.ts")}" auth`,
+      ),
+    ).toBe(false));
+  test("a token reader under another plugin's cache is still denied", () =>
+    expect(
+      bash(`bun ${fixture("plugins/cache/cc-skills/other-plugin/35.7.3/scripts/reader.ts")}`),
+    ).toBe(true));
+  test("a lookalike directory without the version segment is still denied", () =>
+    expect(
+      bash(`bun ${fixture("plugins/cache/gmail-commander/scripts/reader.ts")}`),
+    ).toBe(true));
+  test("the launcher path (no script extension) is allowed", () =>
+    expect(
+      bash(
+        `GMAIL_OP_UUID=abc "$HOME/.claude/plugins/cache/cc-skills/gmail-commander/35.7.3/scripts/gmail-cli/gmail" list -n 1`,
+      ),
+    ).toBe(false));
+  test("sanctioned layouts, and only those", () => {
+    for (const p of [
+      "/Users/u/.claude/plugins/marketplaces/cc-skills/plugins/gmail-commander/scripts/gmail-cli/cli.ts",
+      "/Users/u/.claude/plugins/cache/cc-skills/gmail-commander/35.7.3/scripts/gmail-cli/cli.ts",
+      "/home/dev/src/repo/plugins/gmail-commander/scripts/gmail-accounts.ts",
+    ])
+      expect(SANCTIONED_SCRIPT_RE.test(p)).toBe(true);
+    for (const p of [
+      "/Users/u/.claude/plugins/cache/cc-skills/gmail-commander-evil/1.0.0/scripts/x.ts",
+      "/Users/u/.claude/plugins/cache/cc-skills/gmail-commander/1.0.0/hooks/x.ts",
+      "/tmp/scripts/x.ts",
+    ])
+      expect(SANCTIONED_SCRIPT_RE.test(p)).toBe(false);
+  });
 });
 
 describe("Read / Grep tools", () => {

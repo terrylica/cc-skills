@@ -28,6 +28,12 @@ export interface LexResult {
    * must fail closed should not trust them to be the whole story.
    */
   readonly incomplete: boolean;
+  /**
+   * Indexes into `commands` of the simple commands that run in the BACKGROUND: every command of an
+   * and-or list or pipeline closed by a single `&` (`a && b | c &` backgrounds all three). Added
+   * 2026-12-07 so a consumer can tell `timeout 5 cmd &` from `timeout 5 cmd`.
+   */
+  readonly backgrounded: ReadonlySet<number>;
 }
 
 type FrameKind = "top" | "substitution" | "backtick";
@@ -72,6 +78,9 @@ export function lexShellCommands(src: string): LexResult {
   const n = src.length;
   let i = 0;
   let incomplete = false;
+  const backgrounded = new Set<number>();
+  /** Index in `commands` where the current `;`/`&`/newline-separated list began. */
+  let listStart = 0;
 
   const top = (): Frame => stack[stack.length - 1];
 
@@ -327,13 +336,29 @@ export function lexShellCommands(src: string): LexResult {
       i++;
       continue;
     }
+    if (c === "&" && src[i + 1] === "&") {
+      endCommand();
+      i += 2;
+      continue;
+    }
+    if (c === "&" && src[i - 1] !== "|") {
+      endCommand();
+      if (stack.length === 1) {
+        for (let idx = listStart; idx < commands.length; idx++) backgrounded.add(idx);
+        listStart = commands.length;
+      }
+      i++;
+      continue;
+    }
     if (c === "(" || c === ";" || c === "&" || c === "|") {
       endCommand();
+      if (c === ";" && stack.length === 1) listStart = commands.length;
       i++;
       continue;
     }
     if (c === "\n") {
       endCommand();
+      if (stack.length === 1) listStart = commands.length;
       i++;
       if (pending.length > 0) consumeHeredocBodies();
       continue;
@@ -351,5 +376,5 @@ export function lexShellCommands(src: string): LexResult {
   if (stack.some((f) => f.inDoubleQuotes) || stack.length > 1 || pending.length > 0) incomplete = true;
   while (stack.length > 1) exitNested();
   endCommand();
-  return { commands, heredocs, incomplete };
+  return { commands, heredocs, incomplete, backgrounded };
 }

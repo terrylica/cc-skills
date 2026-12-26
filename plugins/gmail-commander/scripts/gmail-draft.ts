@@ -42,7 +42,11 @@
  * BODY CONVERSION (deliberately minimal + predictable, not a full markdown renderer):
  *   - Blank-line-separated blocks become paragraphs; single newlines INSIDE a block are unwrapped
  *     to spaces (this is what defeats formatter-wrapped sources).
- *   - HTML part: paragraphs → <p>; lists → <ul>; http(s) URLs auto-linked; **bold**, *italic* or _italic_, and `code`
+ *   - A LIST is `- `, `* `, `+ ` or `• ` at the start of a line, or numbers or letters in SEQUENCE (`1. 2.`,
+ *     `a. b.`, `i. ii.`). A lone "Dr.", "OK.", "No." or "1." opening a line is prose. The rule and its
+ *     evidence: `body-lists.ts`. Before upload findListProblems compares the finished html with the body:
+ *     the same number of list items, and a paragraph opening with a greeting or title is a <p>.
+ *   - HTML part: paragraphs → <p>; lists → <ul>, or <ol> when numbered; http(s) URLs auto-linked; **bold**, *italic* or _italic_, and `code`
  *     → real rich text (identifier-safe, see renderInlineEmphasis); everything entity-escaped first.
  *   - Named links `[link text](https://…)` → `<a href="URL">link text</a>`, so a long address never
  *     shows in the body. Only http://, https:// and mailto: targets are linked; any other scheme
@@ -128,8 +132,20 @@
  * check could not read the Drafts folder.
  */
 
-import { describe as describeDraft, findLingering, listDraftMeta } from "./lingering-drafts.ts";
+import { describe as describeDraft, findLingering, listDraftMeta, withoutPrivateThreads } from "./lingering-drafts.ts";
+import {
+  PRIVATE_EXIT,
+  PRIVATE_LIST_EXIT,
+  PrivateMessageError,
+  assertMessageNotPrivate,
+  loadPrivateAddresses,
+  privateThreads,
+  restThreadSource,
+  withheldLine,
+  type PrivateAddresses,
+} from "./gmail-cli/lib/private-addresses.ts";
 import { GITHUB_LOGIN, GITHUB_REPO_SLUG, prepareGithubLinks } from "./github-links.ts";
+import { bodyBlockLines, findBulletedGreetings, findListProblems, isQuoteBlock, listItemFlags, QUOTE_LINE_PATTERN } from "./body-lists.ts";
 import { addGoogleAuthuser, GOOGLE_AUTHUSER_EMAIL } from "./google-authuser.ts";
 import {
   ESCAPED_INLINE_QUOTE_MARKER,
@@ -221,7 +237,7 @@ export const MAX_ATTACHMENT_BYTES = 25 * 1024 * 1024;
 /**
  * Guess a MIME type from the file extension; anything unknown is `application/octet-stream`, which
  * Gmail shows as a plain download. The same table as `gmail-cli/lib/gmail-drafts.ts`, copied rather
- * than imported because this script deliberately imports no package (only its siblings `lingering-drafts.ts`, `github-links.ts`, `google-authuser.ts` and `gmail-cli/lib/inline-quotes.ts`, which have none): it must run with bare `bun` on a
+ * than imported because this script deliberately imports no package (only its siblings `body-lists.ts`, `lingering-drafts.ts`, `github-links.ts`, `google-authuser.ts` and `gmail-cli/lib/inline-quotes.ts`, which have none): it must run with bare `bun` on a
  * machine where the CLI's node_modules are missing (plugin updates delete them).
  */
 export function guessMimeType(filename: string): string {
@@ -294,17 +310,20 @@ export async function loadDraftParts(
   bodyText?: string,
 ): Promise<{ plain: string; html: string; authoredHtml?: string; blocks: BodyBlock[] }> {
   // bodyText: the body after the GitHub step (prepareGithubLinks); the file is read when it is absent.
-  const blocks = splitBodyIntoBlocks(bodyText ?? (await Bun.file(args.body).text()));
+  const source = bodyText ?? (await Bun.file(args.body).text());
+  const blocks = splitBodyIntoBlocks(source);
   // Throws on a stray or unmarked inline quotation (splitInlineQuotes), before any network call.
   const plain = blocksToPlainText(blocks);
   if (args.html === undefined) {
     const html = blocksToHtml(blocks);
     const quoteProblems = findQuotationProblems(html, plain, blocks);
     if (quoteProblems.length > 0) throw new Error(`REFUSED: quotations would not render as the house style requires:\n  ${quoteProblems.join("\n  ")}`);
+    const listProblems = findListProblems(html, source, visibleTextOfHtml, escapeAndLinkify);
+    if (listProblems.length > 0) throw new Error(`REFUSED: the html part shows a list the body does not have, or the reverse:\n  ${listProblems.join("\n  ")}`);
     return { plain, html, blocks };
   }
   const authoredHtml = await Bun.file(args.html).text();
-  const problems = [...findAuthoredHtmlProblems(authoredHtml, plain), ...findQuotationProblems(authoredHtml, plain, blocks, true)];
+  const problems = [...findAuthoredHtmlProblems(authoredHtml, plain), ...findQuotationProblems(authoredHtml, plain, blocks, true), ...findBulletedGreetings(authoredHtml, source, visibleTextOfHtml, escapeAndLinkify)];
   if (problems.length > 0) throw new Error(`REFUSED --html ${args.html}:\n  ${problems.join("\n  ")}`);
   return { plain, html: authoredHtml, authoredHtml, blocks };
 }
@@ -336,14 +355,6 @@ export async function api(at: string, path: string, method = "GET", body?: unkno
 
 // ── body conversion ──
 
-/**
- * A list item marker: `-`, `*`, `+`, `\u2022`, or an ordered form like `1.` `2)` `a.` `iv.`.
- *
- * Deliberately anchored and requiring trailing whitespace, so a sentence beginning "- " is a list
- * item but an em-dash aside or a negative number mid-prose is not.
- */
-const LIST_ITEM_MARKER_PATTERN = /^\s{0,3}(?:[-*+\u2022]|\d{1,2}[.)]|[a-z]{1,3}[.)])\s+/i;
-
 /** One rendered block: reflowed prose, a verbatim quotation, or a list whose items must each keep their own line. */
 export type BodyBlock =
   | { kind: "prose"; text: string }
@@ -351,18 +362,15 @@ export type BodyBlock =
   | { kind: "list"; leadIn: string | null; items: string[] };
 
 /**
- * A quotation line: Markdown's `> ` marker (up to three spaces of indent; the space after `>` is optional).
- *
- * THE CONVENTION. When a draft quotes someone (their own words, from a message being answered or any
- * other source), it quotes them VERBATIM, one `> ` block per passage, never paraphrased inside the
+ * THE QUOTATION CONVENTION (the marker itself is QUOTE_LINE_PATTERN in `body-lists.ts`). When a draft
+ * quotes someone (their own words, from a message being answered or any other source), it quotes them VERBATIM, one `> ` block per passage, never paraphrased inside the
  * marker. The text/plain part keeps the `> ` prefix (the plain-text mail convention); the text/html
  * part renders the passage as a <blockquote> in its own colour with a left bar, so the reader can tell
  * at a glance whose words are whose. A block counts as a quotation only when EVERY line of it carries
  * the marker; a block that merely contains a `>` (an arrow, a comparison) stays prose.
+ *
+ * Inline because Gmail drops <style> blocks; muted purple, italic, with a left bar.
  */
-const QUOTE_LINE_PATTERN = /^\s{0,3}>\s?/;
-
-/** Inline because Gmail drops <style> blocks; muted purple, italic, with a left bar. */
 export const QUOTE_BLOCK_STYLE =
   "margin:0 0 12px 0;padding:2px 0 2px 12px;border-left:3px solid #8e44ad;color:#6c3483;font-style:italic";
 
@@ -385,8 +393,8 @@ export const QUOTE_BLOCK_STYLE =
  *
  * THE LEAD-IN CASE, which is the one that is easy to get wrong: a block may begin with a sentence and
  * then continue into a list. Classifying the block by its FIRST line alone would treat the whole thing
- * as prose and fold the items back in. So the block is split at the FIRST line matching the marker
- * pattern: everything before it reflows as prose, everything from it on renders per item. (The
+ * as prose and fold the items back in. So the block is split at the FIRST list item
+ * (`listItemFlags`, body-lists.ts): everything before it reflows as prose, everything from it on renders per item. (The
  * notes-commander engine hit precisely this bug on 2026-07-27 and fixed it the same way; the rule is
  * duplicated here rather than shared because these two engines have no common package.)
  *
@@ -395,17 +403,18 @@ export const QUOTE_BLOCK_STYLE =
  */
 export function splitBodyIntoBlocks(md: string): BodyBlock[] {
   const blocks: BodyBlock[] = [];
-  for (const rawBlock of md.replaceAll("\r\n", "\n").split(/\n{2,}/)) {
-    const lines = rawBlock.split("\n").filter((l) => l.trim().length > 0);
-    if (lines.length === 0) continue;
+  const blockLines = bodyBlockLines(md);
+  const flags = listItemFlags(blockLines);
+  for (const [b, lines] of blockLines.entries()) {
+    const isItem = flags[b]!;
 
-    if (lines.every((l) => QUOTE_LINE_PATTERN.test(l))) {
+    if (isQuoteBlock(lines)) {
       const text = lines.map((l) => l.replace(QUOTE_LINE_PATTERN, "")).join(" ").replaceAll(/\s+/g, " ").trim();
       if (text) blocks.push({ kind: "quote", text });
       continue;
     }
 
-    const firstMarkerIndex = lines.findIndex((l) => LIST_ITEM_MARKER_PATTERN.test(l));
+    const firstMarkerIndex = isItem.indexOf(true);
     if (firstMarkerIndex === -1) {
       const text = lines.join(" ").replaceAll(/\s+/g, " ").trim();
       if (text) blocks.push({ kind: "prose", text });
@@ -416,8 +425,9 @@ export function splitBodyIntoBlocks(md: string): BodyBlock[] {
     const leadIn = leadInLines.join(" ").replaceAll(/\s+/g, " ").trim() || null;
 
     const items: string[] = [];
-    for (const line of lines.slice(firstMarkerIndex)) {
-      if (LIST_ITEM_MARKER_PATTERN.test(line)) {
+    for (const [l, line] of lines.entries()) {
+      if (l < firstMarkerIndex) continue;
+      if (isItem[l]) {
         items.push(line.trim());
       } else if (items.length > 0) {
         // A wrapped continuation of the previous item, not a new one.
@@ -651,11 +661,24 @@ export function blocksToHtml(blocks: BodyBlock[]): string {
       const numbered = b.items.map((item) => /^\s{0,3}(\d{1,2})[.)]\s+/.exec(item));
       if (numbered.every(Boolean)) {
         const first = Number(numbered[0]![1]);
-        const items = b.items.map((item) => `<li>${render(item.replace(/^\s{0,3}\d{1,2}[.)]\s+/, ""))}</li>`).join("\n");
+        // A number that is not the next one ("1." then "3.") is written out, or the client would renumber it. All "1." is
+        // Markdown's lazy numbering, meant to count up.
+        const values = numbered.map((m) => Number(m![1]));
+        const lazy = values.every((v) => v === 1);
+        const items = b.items
+          .map((item, i) => {
+            const jump = !lazy && i > 0 && values[i] !== values[i - 1]! + 1;
+            return `<li${jump ? ` value="${values[i]}"` : ""}>${render(item.replace(/^\s{0,3}\d{1,2}[.)]\s+/, ""))}</li>`;
+          })
+          .join("\n");
         return `${lead}<ol${first === 1 ? "" : ` start="${first}"`}>\n${items}\n</ol>`;
       }
+      // An item that keeps its own marker as text ("a.", or "2." among bullets) shows no bullet beside it.
       const items = b.items
-        .map((item) => `<li>${render(item.replace(/^\s{0,3}[-*+\u2022]\s+/, ""))}</li>`)
+        .map((item) => {
+          const bullet = /^\s{0,3}[-*+\u2022]\s+/;
+          return bullet.test(item) ? `<li>${render(item.replace(bullet, ""))}</li>` : `<li style="list-style-type:none">${render(item)}</li>`;
+        })
         .join("\n");
       return `${lead}<ul>\n${items}\n</ul>`;
     })
@@ -1464,7 +1487,16 @@ if (import.meta.main) {
     process.exit(1);
   }
   const { plain, html, authoredHtml, blocks } = parts;
+  // Private addresses (see gmail-cli/lib/private-addresses.ts): an unreadable list refuses the run.
+  let privateList: PrivateAddresses | null;
+  try {
+    privateList = loadPrivateAddresses();
+  } catch (e) {
+    console.error((e as Error).message);
+    process.exit(PRIVATE_LIST_EXIT);
+  }
   const at = await accessToken(args.account);
+  const screenThreads = (threadIds: string[]) => privateThreads(restThreadSource((path) => api(at, path)), threadIds, privateList);
 
   let threadId: string | undefined;
   let subject = args.subject;
@@ -1472,6 +1504,14 @@ if (import.meta.main) {
   let references: string | undefined;
   let inheritedTo: string | undefined;
   if (args.replyTo) {
+    // Refuse to reply into a private thread, decided from its metadata before the parent is read.
+    try {
+      await assertMessageNotPrivate(restThreadSource((path) => api(at, path)), args.replyTo, privateList);
+    } catch (e) {
+      if (!(e instanceof PrivateMessageError)) throw e;
+      console.error(e.message);
+      process.exit(PRIVATE_EXIT);
+    }
     const m = await api(
       at,
       `messages/${args.replyTo}?format=metadata&metadataHeaders=Message-ID&metadataHeaders=References&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=Reply-To`,
@@ -1591,20 +1631,24 @@ if (import.meta.main) {
   let related: ReturnType<typeof findLingering>["related"] = [];
   let lingeringError: string | null = null;
   try {
-    const all = await listDraftMeta((path) => api(at, path));
+    const all = await listDraftMeta((path) => api(at, path), 8, privateList);
     // Compare the draft as Gmail STORED it, not as it was asked for: Gmail rewrites a From that is
     // not one of the account's send-as aliases to the account's own address (measured 2026-11-21),
     // and the earlier versions were stored the same way.
     const stored = all.find((d) => d.id === createdDraftId);
     if (!stored) throw new Error(`the new draft ${createdDraftId} is not in the Drafts listing, so nothing could be compared with it`);
-    const found = findLingering(stored, all.filter((d) => d.id !== args.replace));
+    const raw = findLingering(stored, all.filter((d) => d.id !== args.replace));
+    // Only drafts outside private threads are ever printed or deleted; the rest are counted.
+    const found = { superseded: await withoutPrivateThreads(raw.superseded, screenThreads), related: await withoutPrivateThreads(raw.related, screenThreads) };
+    const withheld = all.filter((d) => d.private && d.id !== stored.id).length + raw.superseded.length - found.superseded.length + raw.related.length - found.related.length;
+    if (withheld > 0) console.error(withheldLine(withheld, "draft") + " They are neither listed nor pruned here.");
     related = found.related;
     if (args.pruneSuperseded) {
       for (const d of found.superseded) {
         await api(at, `drafts/${d.id}`, "DELETE");
         pruned.push(d.id);
       }
-      const left = new Set((await listDraftMeta((path) => api(at, path))).map((d) => d.id));
+      const left = new Set((await listDraftMeta((path) => api(at, path), 8, privateList)).map((d) => d.id));
       superseded = found.superseded.filter((d) => left.has(d.id));
     } else {
       superseded = found.superseded;

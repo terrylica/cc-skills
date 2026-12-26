@@ -1,6 +1,6 @@
 # Evidence for the claims this skill makes about the outside world
 
-Retrieved and checked verbatim on 2026-12-03 with `verify-citations.ts` (8 of 8 verbatim). Scope and direction were read against the surrounding file. The page-format claims are the operator's and the author's own measurements, backed by the saved fixture and the tests, not by a URL: see [FORMAT.md](./FORMAT.md).
+Retrieved and checked verbatim on 2026-12-03 with `verify-citations.ts` (8 of 8 verbatim; the two decoder citations were removed with the decoder on 2026-12-05). Scope and direction were read against the surrounding file. The page-format claims are the operator's and the author's own measurements, backed by the saved fixture and the tests, not by a URL: see [FORMAT.md](./FORMAT.md).
 
 ## Mode B endpoints
 
@@ -30,15 +30,14 @@ Scope: the gist does not send `chatgpt-account-id`; netr0m's script does. The pa
 
 The page gives the path as Settings, Data controls, Export data. It does not name the file; `conversations.json` and sharded `conversations-NNN.json` are the common names, which is why the CLI accepts any JSON file or a ZIP and picks `conversations*.json` from it.
 
-## The decoder
+## The share endpoint and the witness
 
-- **Claim.** A deferred line's array is appended to the shared value table, and the special indices are fixed numbers.
-- **Source.** remix-run/react-router `packages/react-router/vendor/turbo-stream-v2/unflatten.ts` and `utils.ts` at `570699ee01777de7ebc62f9b138f276a712df47e`.
-- **Verbatim.** "const startIndex = values.length;" and "export const NULL = -5;"
-- **Reproduce.** `curl -sL https://raw.githubusercontent.com/remix-run/react-router/570699ee01777de7ebc62f9b138f276a712df47e/packages/react-router/vendor/turbo-stream-v2/unflatten.ts | sed -n '39,45p'`
+- **Claim.** `GET https://chatgpt.com/backend-api/share/<id>` returns a public share's conversation as JSON with no login, and the share page returns a shell without data to a non-browser client.
+- **Source.** No published document; a live run on 2026-12-05 on the owner's Mac (the numbers are in [FORMAT.md](./FORMAT.md)), which anyone can repeat on a public share.
+- **Reproduce.** `curl -sS -o share.json -w '%{http_code} %{size_download}\n' https://chatgpt.com/backend-api/share/<id>` (200 and the JSON) and `curl -sS -A 'Mozilla/5.0' -o page.html -w '%{size_download}\n' https://chatgpt.com/share/<id>` (2,938 bytes on 2026-12-05).
 
-Scope: this is the encoding React Router vendors. The standalone `jacob-ebey/turbo-stream` repository is now a different, newer format (its type tags are `"$"`, `"b"` and so on) and must not be used as the reference for these pages.
+The witness engine is the fleet's own choice, not an outside claim: the 2026-11-07 decision "Headless browsers for Claude Code" in the operator's decision log names agent-browser driving chrome-headless-shell as the tier for a page Lightpanda cannot render, measured there at about 600 MB on lighter pages, and the owner chose it for this witness on 2026-12-05 (lowest resources, most native, most robust to reach 100%).
 
 ## Evidence against
 
-Searched the three sources and the OpenAI help page for a statement that scraping a share page's embedded stream is unsupported, forbidden or unstable: none says so, and none promises stability either. ChatGPT's page format is undocumented, so the decoder is a dated observation that fails loudly rather than a contract.
+Searched the three sources and the OpenAI help page for a statement that reading a share's JSON or rendering its page is unsupported, forbidden or stable: none says so either way. ChatGPT's share format is undocumented, so `share` is a dated observation that fails loudly rather than a contract.

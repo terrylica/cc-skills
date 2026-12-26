@@ -74,7 +74,10 @@ age/signing keys, client-confidential secrets) use a CROWN-STRICT vault scope:
 encrypted only to the owner's Secure Enclave key (Touch ID, enforced by the chip)
 plus an offline recovery key, never mirrored to the plain Keychain —
 `vault new-scope <name>` (name matched by the vault's `# tier: crown-strict`
-rule), then `vault set --stdin <name> <path>`. Inject at runtime with
+rule), then `vault set --stdin <name> <path>`; for SEVERAL paths of one scope
+pipe ONE JSON object `{"dot.path": "value", ...}` to
+`vault set --stdin --json <name>` (one decrypt: one Touch ID for the whole
+batch, never one `vault set` per path). Inject at runtime with
 `vault run <scope> -- <cmd>` (in-memory, nothing on disk; one Touch ID for a
 crown-strict scope).
 

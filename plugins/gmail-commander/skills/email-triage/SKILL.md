@@ -30,17 +30,13 @@ PLUGIN="$HOME/.claude/plugins/marketplaces/cc-skills/plugins/gmail-commander"
 ls -la "$PLUGIN/scripts/lib/triage.ts" 2>/dev/null || echo "TRIAGE_NOT_FOUND"
 ```
 
-### Step 2: Verify the Gmail CLI binary (the triage input comes from it)
+### Step 2: Verify the Gmail CLI entry point (the triage input comes from it)
 
 ```bash
-ls -la "$HOME/.claude/plugins/marketplaces/cc-skills/plugins/gmail-commander/scripts/gmail-cli/gmail" 2>/dev/null || echo "BINARY_NOT_FOUND"
+[ -x "$(cc-plugin-root gmail-commander)/scripts/gmail-cli/gmail" ] || echo "LAUNCHER_NOT_FOUND"
 ```
 
-**If BINARY_NOT_FOUND**: Build it from the committed lockfile:
-
-```bash
-cd "$HOME/.claude/plugins/marketplaces/cc-skills/plugins/gmail-commander/scripts/gmail-cli" && bun run build
-```
+The `gmail` launcher is tracked, so every install has it; it runs the compiled binary when built and current, else `bun cli.ts`, and needs no build. **If LAUNCHER_NOT_FOUND**, reinstall the plugin.
 
 ## Three-Category Triage System
 

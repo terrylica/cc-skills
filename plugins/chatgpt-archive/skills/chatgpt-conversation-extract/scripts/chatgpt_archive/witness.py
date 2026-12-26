@@ -1,7 +1,7 @@
 """Outside-witness cross-check: grade conversation.md against a copy of the share rendered by someone else.
 
 The completeness check proves the archive against its own source. A witness is an independent render of the
-same share (a Firecrawl markdown, or the text of a rendered DOM). Every substantive line of it must appear in
+same share: the text of the page as chrome-headless-shell rendered it (``witness-render``), or any other render. Every substantive line of it must appear in
 conversation.md after normalisation. A line that does not is a residual; it is accepted only by one of the
 explicit rules below, each with its own count, and every other residual is listed verbatim and fails the check.
 There is no blanket ignore: a rule names an artifact class and verifies against the archive what it can.
@@ -16,7 +16,21 @@ from urllib.parse import unquote
 
 MIN_ALNUM = 3  # a "substantive" line has at least this many letters or digits
 KATEX_GLYPHS = ("​", "⁡", "∣", "∗")  # zero-width space, function application, ∣, ∗: MathML's visible-glyph copy
-RULES = ("svg_data_uri", "katex_triple", "katex_inline_triple", "list_number", "widget_caption", "widget_computed_value", "widget_control_labels", "ui_chrome")
+RULES = ("svg_data_uri", "katex_triple", "katex_inline_triple", "list_number", "widget_caption", "widget_computed_value", "widget_control_labels",
+         "katex_rendered", "dil_link_title", "link_nbsp", "word_joiner", "widget_table_row", "widget_option_label", "widget_count_caption", "widget_text_value",
+         "ui_chrome")
+WORD_JOINER = "\u2060"
+LINK_RE = re.compile(r'<Link\b[^>]*?\btitle="([^"]*)"[^>]*/>')
+LATEX_WRAPPERS = re.compile(r"\\(?:text|textbf|textit|textrm|mathrm|mathbf|mathit|mathsf|mathtt|mathbb|mathcal|operatorname|boxed)\s*\{([^{}]*)\}")
+LATEX_LETTER_FONT = re.compile(r"\\(?:mathbb|mathcal|mathbf|mathrm)\s+([A-Za-z])")  # \mathbb E, without braces
+LATEX_SYMBOLS = {"rightarrow": "→", "to": "→", "leftarrow": "←", "Rightarrow": "⇒", "Leftarrow": "⇐", "leftrightarrow": "↔",
+                 "times": "×", "cdot": "⋅", "le": "≤", "leq": "≤", "ge": "≥", "geq": "≥", "neq": "≠", "approx": "≈", "in": "∈",
+                 "mid": "∣", "sum": "∑", "prod": "∏", "infty": "∞", "pm": "±", "partial": "∂", "nabla": "∇",
+                 "alpha": "α", "beta": "β", "gamma": "γ", "delta": "δ", "epsilon": "ϵ", "varepsilon": "ε", "theta": "θ", "lambda": "λ",
+                 "mu": "μ", "pi": "π", "rho": "ρ", "sigma": "σ", "tau": "τ", "phi": "ϕ", "varphi": "φ", "omega": "ω",
+                 "Gamma": "Γ", "Delta": "Δ", "Theta": "Θ", "Lambda": "Λ", "Sigma": "Σ", "Phi": "Φ", "Omega": "Ω"}
+KATEX_ONLY = set("−∣") | set(LATEX_SYMBOLS.values())  # glyphs prose does not type: a line holding one came from math
+NBSP = "\u00a0"
 
 # ChatGPT's own interface text, as rendered into a logged-out share page (measured 2026-12-03). Matched on the
 # folded line, anchored, one named pattern each.
@@ -116,6 +130,49 @@ def _declared(src: str) -> set[str]:
     names |= set(re.findall(r"const\s+([A-Za-z_]\w*)\s*=", src))
     names |= set(re.findall(r"\bas\s+([A-Za-z_]\w*)", src))
     return names
+
+
+def _dil_blocks(md: str) -> list[str]:
+    """The widget sources the Markdown shows, one per fenced ``dil`` block."""
+    return [b[1] for b in re.findall(r"^(`{3,})dil\n(.*?)\n\1$", md, re.S | re.M)]
+
+
+def latex_rendered(line: str) -> str:
+    """What KaTeX shows for a line of LaTeX: text wrappers unwrapped, named symbols as glyphs, spacing as spaces."""
+    s = re.sub(r"(?<!\\)\\[()\[\]]", "", line)  # \( \) \[ \] delimiters, not the row break \\ before a bracket
+    s = LATEX_LETTER_FONT.sub(r"\1", s)
+    while (t := LATEX_WRAPPERS.sub(r"\1", s)) != s:
+        s = t
+    s = re.sub(r"\\([A-Za-z]+)", lambda m: LATEX_SYMBOLS.get(m.group(1), m.group(0)), s)
+    s = re.sub(r"\\(?:q?quad\b|[,;:! ])", " ", s).replace("\\\\", "\n")
+    return re.sub(r"[{}&]", "", s)
+
+
+def _top_level_count(src: str, start: int) -> int | None:
+    """Elements of the array literal whose ``[`` is at ``src[start]``; None when it does not close."""
+    depth, count, seen, i = 0, 0, False, start
+    while i < len(src):
+        c = src[i]
+        if c in "\"'`":
+            j = i + 1
+            while j < len(src) and src[j] != c:
+                j += 2 if src[j] == "\\" else 1
+            i, seen = j + 1, True
+            continue
+        if c in "[{(":
+            depth += 1
+            if depth > 1:
+                seen = True
+        elif c in "]})":
+            depth -= 1
+            if depth == 0:
+                return count + (1 if seen else 0)
+        elif c == "," and depth == 1:
+            count, seen = count + 1, False
+        elif not c.isspace() and depth >= 1:
+            seen = True
+        i += 1
+    return None
 
 
 def _label_runs(md: str) -> list[list[str]]:
@@ -243,13 +300,149 @@ def check_witness(markdown: str, witness: str) -> WitnessReport:
         flat = fold(line).replace(" ", "")
         return any(len(labels) > 1 and flat in "".join(labels) and "" != flat for labels in label_runs)
 
+    latex_renders: list[str] | None = None
+    linked: tuple[str, set[str]] | None = None
+    dil = _dil_blocks(markdown)
+
+    def katex_rendered(line: str) -> bool:
+        """KaTeX's visible glyphs alone (a rendered DOM's text carries no MathML or annotation copy): accepted when the
+        line, without spaces, is part of what one of the archive's LaTeX lines renders to, and is at least 6 characters,
+        or 4 when it holds a glyph only math produces (KaTeX prints a minus as U+2212, ``\\mid`` as U+2223)."""
+        nonlocal latex_renders
+        if "\\" in line:
+            return False
+        if latex_renders is None:
+            # a display block renders row by row (rows break at \\, not at source lines), a line of inline math as itself
+            blocks = [b for b in re.findall(r"^\\\[\s*$(.*?)^\\\]\s*$", markdown, re.S | re.M)]
+            sources = [x for x in md_lines if re.search(r"\\[A-Za-z]{2,}", x)] + [" ".join(b.split("\n")) for b in blocks]
+            latex_renders = [squash(row).lower().replace("−", "-") for x in sources for row in latex_rendered(x).split("\n")]
+        sq = squash(line).lower().replace("−", "-")
+        least = 4 if any(c in KATEX_ONLY for c in line) else 6
+        return len(sq) >= least and any(sq in r for r in latex_renders)
+
+    def dil_link_title(line: str) -> bool:
+        """``<Link url="..." title="T"/>`` in the text is shown as T (the renderer pads it with a no-break space): the line
+        must hold one such title, and, spaces aside, be in the Markdown with each Link replaced by its title."""
+        nonlocal linked
+        if "<Link" not in markdown:
+            return False
+        if linked is None:
+            linked = (fold(LINK_RE.sub(lambda m: m.group(1), markdown)).replace(" ", ""), {fold(t) for t in LINK_RE.findall(markdown) if fold(t)})
+        f = fold(line)
+        return any(t in f for t in linked[1]) and f.replace(" ", "") in linked[0]
+
+    def link_nbsp(line: str) -> bool:
+        """A Markdown link the renderer ends with a no-break space before punctuation (``Sampling\u00a0.``): the text before
+        each such space ends the text of a link in the Markdown, and without those spaces the line is in the Markdown."""
+        if NBSP not in line:
+            return False
+        ends = [m.start() for m in re.finditer(NBSP + r"(?=[.,;:!?)\]]|\s*$)", line)]
+        if not ends:
+            return False
+        link_texts = {fold(t) for t in re.findall(r"(?<!!)\[([^\]]+)\]\([^)]*\)", markdown)} | (linked[1] if linked else set())
+        if not all(any(fold(line[:i]).endswith(t) for t in link_texts if t) for i in ends):
+            return False
+        return in_md(re.sub(NBSP + r"(?=[.,;:!?)\]]|\s*$)", "", line))
+
+    def word_joiner(line: str) -> bool:
+        """A link the renderer ends with U+2060 WORD JOINER (before its icon): without it the line is in the Markdown."""
+        return WORD_JOINER in line and in_md(line.replace(WORD_JOINER, ""))
+
+    def widget_table_row(line: str) -> bool:
+        """A widget's ``<table-row>`` shown as its cells joined by tabs: the cells equal one row of one widget source."""
+        if "\t" not in line:
+            return False
+        cells = [fold(c) for c in line.split("\t")]
+        for src in dil:
+            for row in re.findall(r"<table-row\b[^>]*>(.*?)</table-row>", src, re.S):
+                if [fold(c) for c in re.findall(r"<table-cell\b[^>]*>(.*?)</table-cell>", row, re.S)] == cells:
+                    return True
+        return False
+
+    def widget_option_label(line: str) -> bool:
+        """An option shown as ``label (recommended)``: the widget appends that literal to the option whose key is its
+        question's ``rec``. The label must be one ``["key","label"]`` pair of a widget, and ``key`` that question's rec."""
+        m = re.fullmatch(r"(.+?)\s*\(recommended\)", " ".join(line.split()))
+        if not m:
+            return False
+        label = fold(m.group(1))
+        for src in dil:
+            if '" (recommended)"' not in src or ".rec" not in src:
+                continue
+            for pm in re.finditer(r'\[\s*"(\w+)"\s*,\s*"((?:[^"\\]|\\.)*)"\s*\]', src):
+                if fold(pm.group(2)) != label:
+                    continue
+                rest = src[pm.end():]
+                nxt = re.search(r'\{\s*id\s*:', rest)
+                rec = re.search(r'\brec\s*:\s*"(\w+)"', rest[: nxt.start()] if nxt else rest)
+                if rec and rec.group(1) == pm.group(1):
+                    return True
+        return False
+
+    def widget_count_caption(line: str) -> bool:
+        """A count a widget computes (``{Object.keys(a).length} of {qs.length} questions answered``): every expression is
+        a ``.length``, every name is declared by the widget, the literal parts are at least three letters, each value
+        is a whole number; an array declared as a literal must hold exactly that many elements, and a count of keys may
+        not exceed it."""
+        text = " ".join(fold(line).split())
+        for pat, src, exprs, literal in templates:
+            m = pat.match(text)
+            if not m or literal < MIN_ALNUM or not exprs:
+                continue
+            forms = [re.fullmatch(r"\s*(?:Object\.keys\((\w+)\)|(\w+))\.length\s*", e) for e in exprs]
+            if not all(forms) or not all(v.isdigit() for v in m.groups()):
+                continue
+            declared, exact, keys = _declared(src), [], []
+            for f, v in zip(forms, m.groups()):
+                name = f.group(1) or f.group(2)
+                if name not in declared:
+                    break
+                if f.group(2):
+                    lit = re.search(rf"\bconst\s+{name}\s*=\s*\[", src)
+                    n = _top_level_count(src, lit.end() - 1) if lit else None
+                    if lit and n != int(v):
+                        break
+                    exact.append(int(v))
+                else:
+                    keys.append(int(v))
+            else:
+                if not exact or all(k <= max(exact) for k in keys):
+                    return True
+        return False
+
+    def widget_text_value(line: str) -> bool:
+        """A value a widget formats inside text, including a bare text line (``**${price.toFixed(2)}/kg**``) and a
+        literal part the normal form changes (``$``): the literal parts, in the normal form, frame the value; the one
+        expression's names are declared by the widget; the value has the formatted shape. Not recomputed."""
+        text = " ".join(fold(line).split())
+        for src in dil:
+            texts = re.findall(r">([^<>\n]*\{[^<>\n]*\}[^<>\n]*)<", src)
+            texts += [x.strip() for x in src.splitlines() if "{" in x and not x.strip().startswith(("<", "{@", "{#", "{/", "{:"))]
+            for t in texts:
+                exprs = re.findall(r"\{([^{}]*)\}", t)
+                parts = [" ".join(fold(p).split()) for p in re.split(r"\{[^{}]*\}", t)]
+                if len(exprs) != 1 or not any(parts):
+                    continue
+                m = re.fullmatch(r"\s*(.+?)\s*".join(re.escape(p) for p in parts), text)
+                if not m:
+                    continue
+                names = {n for n in re.findall(r"[A-Za-z_]\w*", exprs[0]) if n not in JS_NAMES}
+                digits = re.search(r"toFixed\((\d)\)", exprs[0])
+                shape = rf"-?\d[\d,]*\.\d{{{digits.group(1)}}}" if digits else r"-?\d[\d,]*(\.\d+)?"
+                if re.fullmatch(shape, m.group(1)) and names and names <= _declared(src):
+                    return True
+        return False
+
     def chrome(line: str) -> bool:
         f = fold(line)
         return any(p.fullmatch(f) for p in _CHROME_RES)
 
     ordered = (("svg_data_uri", svg), ("katex_triple", katex), ("katex_inline_triple", katex_inline),
                ("list_number", list_number), ("widget_caption", widget_caption),
-               ("widget_computed_value", computed_value), ("widget_control_labels", control_labels), ("ui_chrome", chrome))
+               ("widget_computed_value", computed_value), ("widget_control_labels", control_labels),
+               ("katex_rendered", katex_rendered), ("dil_link_title", dil_link_title), ("link_nbsp", link_nbsp), ("word_joiner", word_joiner),
+               ("widget_table_row", widget_table_row), ("widget_option_label", widget_option_label),
+               ("widget_count_caption", widget_count_caption), ("widget_text_value", widget_text_value), ("ui_chrome", chrome))
     for raw_line in witness.splitlines():
         for line in _split_chips(raw_line):
             if not _substantive(line):

@@ -95,3 +95,87 @@ export function remoteConsentHint(port: number): string {
     `ssh -L ${port}:localhost:${port} <this-host>, then keep that session open until the CLI says the token is saved.`
   );
 }
+
+/**
+ * A cached or stored client pair, or null unless both client_id and client_secret are non-empty strings.
+ *
+ * Why (2026-12-05): two token bases held a 2-byte app-credentials cache, `{}`, written when their 1Password item had
+ * no client_id or client_secret fields. The cache was returned because `{}` is truthy, client_id was undefined, and
+ * the CLI opened a consent URL with no client_id ("Error 400: invalid_request, Missing required parameter: client_id")
+ * in the owner's own Chrome, from a non-interactive agent loop.
+ */
+export function validClientPair(data: unknown): OAuthClient | null {
+  if (!data || typeof data !== "object") return null;
+  const { client_id, client_secret } = data as Record<string, unknown>;
+  if (typeof client_id !== "string" || typeof client_secret !== "string") return null;
+  const id = client_id.trim();
+  const secret = client_secret.trim();
+  return id && secret ? { client_id: id, client_secret: secret } : null;
+}
+
+/** The labels a 1Password item must carry, with non-empty values, to yield an OAuth client. */
+export const REQUIRED_OP_FIELDS = ["client_id", "client_secret"] as const;
+
+export type OpItemClient =
+  | { kind: "client"; client: OAuthClient; fields: Record<string, string> }
+  | { kind: "error"; reason: string };
+
+/**
+ * The OAuth client from the JSON of `op item get <uuid> --format json`. A missing or empty client_id or client_secret
+ * is an error naming the item and the missing labels, never a client: the caller must not cache or use it. The error
+ * names labels only, never a value.
+ */
+export function clientFromOpItem(item: unknown, uuid: string): OpItemClient {
+  const fields: Record<string, string> = {};
+  const list = (item as { fields?: unknown } | null)?.fields;
+  for (const field of Array.isArray(list) ? list : []) {
+    const f = field as { label?: unknown; id?: unknown; value?: unknown };
+    const key = typeof f.label === "string" && f.label ? f.label : typeof f.id === "string" ? f.id : "";
+    if (key && typeof f.value === "string" && f.value.trim()) fields[key] = f.value.trim();
+  }
+  const missing = REQUIRED_OP_FIELDS.filter((label) => !fields[label]);
+  if (missing.length > 0) {
+    return {
+      kind: "error",
+      reason:
+        `1Password item ${uuid} has no usable ${missing.join(" or ")} (missing or empty field${missing.length > 1 ? "s" : ""}: ` +
+        `${missing.join(", ")}). Add the OAuth client's ${missing.join(" and ")} to that item, or supply the client another way. ` +
+        `Nothing was cached.`,
+    };
+  }
+  return { kind: "client", client: { client_id: fields.client_id!, client_secret: fields.client_secret! }, fields };
+}
+
+/** The opt-in that lets a non-interactive process open a consent page anyway. */
+export const ENV_ALLOW_BROWSER_CONSENT = "GMAIL_ALLOW_BROWSER_CONSENT";
+
+/** Whether this process may open a browser consent page: a terminal on stdin, or the explicit opt-in set to 1. */
+export function browserConsentAllowed(isTTY: boolean | undefined, env: Env): boolean {
+  return isTTY === true || env[ENV_ALLOW_BROWSER_CONSENT]?.trim() === "1";
+}
+
+/**
+ * Why consent was refused in a non-interactive process, and how the operator completes it: the CLI's `auth` command in
+ * Orca's floating terminal (orca-tools floating-terminal skill), which is a real TTY the operator can see.
+ */
+export function nonInteractiveConsentMessage(base: string): string {
+  const auth = `env GMAIL_OP_UUID=${base} bun "$(cc-plugin-root gmail-commander)/scripts/gmail-cli/cli.ts" auth`;
+  return (
+    `Gmail account ${base} has no saved token and needs browser consent, but this process is not interactive ` +
+    `(stdin is not a terminal), so no consent page was generated or opened.\n` +
+    `  The operator completes it in Orca's floating terminal:\n` +
+    `    "$(cc-plugin-root orca-tools)/skills/floating-terminal/scripts/orca-float" run --title "Gmail consent: ${base}" -- ${auth}\n` +
+    `  Without Orca, the operator runs this in their own terminal: ${auth}\n` +
+    `  To allow consent from a non-interactive process anyway, set ${ENV_ALLOW_BROWSER_CONSENT}=1.`
+  );
+}
+
+/** Refuses to build a consent URL for a client with an empty client_id or client_secret. Names fields, never values. */
+export function assertConsentableClient(client: { client_id?: unknown; client_secret?: unknown }, base: string): void {
+  const missing = REQUIRED_OP_FIELDS.filter((k) => typeof client[k] !== "string" || !(client[k] as string).trim());
+  if (missing.length > 0) {
+    throw new Error(
+      `Gmail account ${base}: the OAuth client has an empty ${missing.join(" and ")}, so no consent page was generated or opened.`,
+    );
+  }
+}

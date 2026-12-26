@@ -4,7 +4,7 @@ set -euo pipefail
 
 ITER157_REPO_ROOT="${AUDIT_REPO_ROOT_OVERRIDE:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}"
 cd "$ITER157_REPO_ROOT"
-# The installed hook locates the iter-153 advisor in ~/work/cc-skills by default;
+# The installed hook locates the iter-153 advisor in the checkout it was installed from by default;
 # point it at the tree under test so a worktree or renamed script is what runs.
 export COMMITS_HOOK_CC_SKILLS_PATH="${COMMITS_HOOK_CC_SKILLS_PATH:-$ITER157_REPO_ROOT}"
 

@@ -14,7 +14,7 @@ Nothing in this plugin runs as a background job on a workstation any more. The l
 
 | Component           | Where it runs                                                                  | Entry point in this plugin                      |
 | ------------------- | ------------------------------------------------------------------------------ | ----------------------------------------------- |
-| Gmail CLI (`gmail`) | Interactively, wherever an agent or the operator calls it                      | `scripts/gmail-cli/` (compiled to `gmail`)      |
+| Gmail CLI (`gmail`) | Interactively, wherever an agent or the operator calls it                      | `scripts/gmail-cli/gmail` (tracked launcher)    |
 | Draft builder       | Interactively                                                                  | `scripts/gmail-draft.ts`                        |
 | Interactive bot     | A private Restate tenant on an always-on Mac mini (`GmailBot`, `GmailBotChat`) | `scripts/bot.ts` → `buildBot()`, `scripts/lib/` |
 | Scheduled digest    | The same tenant (`GmailDigest`), with its own implementation                   | none — see below                                |
@@ -24,12 +24,12 @@ The tenant is deployed from a **private repository**, and every operational task
 
 ### The contract the deployment depends on
 
-The deployment bundles this plugin's code at deploy time and ships the CLI binary, so the following are load-bearing. Changing them changes what runs in production, silently, on the next deploy:
+The deployment bundles this plugin's code at deploy time and ships the CLI, so the following are load-bearing. Changing them changes what runs in production, silently, on the next deploy:
 
 - `scripts/bot.ts` exports `buildBot()`, which returns `{ bot, state, config }` with every command, callback and the compose/reply session flow registered, and starts no transport. The tenant owns its own durable `getUpdates` chain and feeds each update in through `bot.handleUpdate()`.
 - Importing `scripts/bot.ts` must never take the PID lock or start polling. `main()` is guarded by `import.meta.main` for exactly that reason: Telegram permits one `getUpdates` consumer per token, and a second poller makes both unreliable (the tenant pages on the resulting `409 Conflict`).
 - `scripts/lib/*` is imported through `bot.ts` (bot factory, commands, callbacks, state, audit, Gmail client, formatting, chunking, agent router, circuit breaker, triage). Keep every export behaviour-identical.
-- `scripts/lib/gmail-client.ts` shells out to the `gmail` binary. `GMAIL_CLI_BIN` points it at the shipped copy; without it the default is the marketplace path, which exists only on a workstation.
+- `scripts/lib/gmail-client.ts` shells out to the `gmail` CLI. `GMAIL_CLI_BIN` points it at the shipped copy; without it the default is the marketplace path, which exists only on a workstation. Since 2026-12-07 `scripts/gmail-cli/gmail` is a tracked bash launcher and the compiled binary is `gmail-bin` beside it (`bun run build`); the launcher runs the binary when present and current, else `bun cli.ts`. `GMAIL_CLI_BIN` may name either file, but a deploy that copied the built `gmail` file alone now copies the launcher and must ship the whole `scripts/gmail-cli/` directory (or point at `gmail-bin`).
 - `scripts/gmail-cli/` is shipped as a directory. Its one runtime package, `@googleapis/gmail`, is vendored in `vendor/googleapis-gmail.js` (built from the committed `bun.lock` by `scripts/vendor-plugin-deps.ts`, #91), so `bun cli.ts` and `bun run build` need no install.
 
 The scheduled digest does **not** use this plugin's code.
@@ -78,6 +78,8 @@ The CLI uses a **two-file** strategy so repeated calls never prompt:
 
 **Without 1Password** (a Linux host has no 1Password desktop app): set `GMAIL_OAUTH_CLIENT_ID` + `GMAIL_OAUTH_CLIENT_SECRET`, or `GMAIL_OAUTH_CLIENT_FILE`, from whatever secret store the machine has. They are read before the cache and never written to disk, and `GMAIL_OP_UUID` then only names the token cache. The consent page opens with `xdg-open` in a Linux graphical session; over SSH the CLI prints the URL and the `ssh -L` port forward instead. Source: `scripts/gmail-cli/lib/credential-source.ts`; doc: [env-setup.md](./skills/gmail-access/references/env-setup.md#without-1password-for-example-on-linux).
 
+**Consent only for a person at a terminal (2026-12-05).** With no saved token, `getAuthClient` opens a consent page only when stdin is a TTY or `GMAIL_ALLOW_BROWSER_CONSENT=1` is set; otherwise it exits 1, before any 1Password read, naming the account and the `gmail auth` command to run in Orca's floating terminal. A cache or 1Password item without a non-empty `client_id` and `client_secret` is never cached, returned or turned into a consent URL. Why: an agent looping over every token base hit two bases with a `{}` cache and opened two `Missing required parameter: client_id` pages in the owner's Chrome. The bot's subprocess calls are non-interactive and so never consent; the deployment mints its own tokens (`GmailAuth`).
+
 To force a fresh 1Password lookup (e.g., after rotating OAuth app credentials):
 
 ```bash
@@ -90,22 +92,25 @@ When the refresh token expires, the CLI reports `invalid_grant`. Fix for the CLI
 
 ## Environment Variables
 
-| Variable                    | Read by                          | Required | Description                                                                   |
-| --------------------------- | -------------------------------- | -------- | ----------------------------------------------------------------------------- |
-| `GMAIL_OP_UUID`             | CLI, `lib/gmail-client.ts`       | Yes      | 1Password item UUID for OAuth credentials; also names the token cache file    |
-| `GMAIL_OP_VAULT`            | CLI                              | No       | 1Password vault (default: `Employee`)                                         |
-| `OP_SERVICE_ACCOUNT_TOKEN`  | `op` (first run only)            | No       | 1Password service account for biometric-free `op read`                        |
-| `GMAIL_OAUTH_CLIENT_ID`     | CLI                              | No       | OAuth client ID; with `GMAIL_OAUTH_CLIENT_SECRET`, replaces 1Password (Linux) |
-| `GMAIL_OAUTH_CLIENT_SECRET` | CLI                              | No       | OAuth client secret; set together with `GMAIL_OAUTH_CLIENT_ID`                |
-| `GMAIL_OAUTH_CLIENT_FILE`   | CLI                              | No       | Client JSON from Google Cloud Console; replaces 1Password                     |
-| `TELEGRAM_BOT_TOKEN`        | `lib/bot-factory.ts`, formatting | Bot      | Telegram bot token                                                            |
-| `TELEGRAM_CHAT_ID`          | `lib/bot-factory.ts`, formatting | Bot      | The one authorized chat ID                                                    |
-| `HAIKU_MODEL`               | `lib/agent-router.ts`, commands  | Bot      | Claude model for triage and free-text routing                                 |
-| `GMAIL_CLI_BIN`             | `lib/gmail-client.ts`            | No       | Path to the `gmail` binary (default: the marketplace path)                    |
-| `CLAUDE_BIN`                | agent router, commands           | No       | Explicit `claude` executable for the Agent SDK                                |
-| `AGENT_TIMEOUT_MS`          | `lib/agent-router.ts`            | No       | Per-query timeout for free-text routing                                       |
-| `AUDIT_DIR`                 | `bot.ts`, `lib/audit.ts`         | No       | NDJSON audit log directory                                                    |
-| `BOT_STATE_FILE`            | `bot.ts`, `lib/state.ts`         | No       | Bot state file path                                                           |
+| Variable                      | Read by                          | Required | Description                                                                   |
+| ----------------------------- | -------------------------------- | -------- | ----------------------------------------------------------------------------- |
+| `GMAIL_OP_UUID`               | CLI, `lib/gmail-client.ts`       | Yes      | 1Password item UUID for OAuth credentials; also names the token cache file    |
+| `GMAIL_OP_VAULT`              | CLI                              | No       | 1Password vault (default: `Employee`)                                         |
+| `OP_SERVICE_ACCOUNT_TOKEN`    | `op` (first run only)            | No       | 1Password service account for biometric-free `op read`                        |
+| `GMAIL_OAUTH_CLIENT_ID`       | CLI                              | No       | OAuth client ID; with `GMAIL_OAUTH_CLIENT_SECRET`, replaces 1Password (Linux) |
+| `GMAIL_OAUTH_CLIENT_SECRET`   | CLI                              | No       | OAuth client secret; set together with `GMAIL_OAUTH_CLIENT_ID`                |
+| `GMAIL_OAUTH_CLIENT_FILE`     | CLI                              | No       | Client JSON from Google Cloud Console; replaces 1Password                     |
+| `GMAIL_ALLOW_BROWSER_CONSENT` | CLI                              | No       | `1` lets a non-interactive process open the consent page                      |
+| `GMAIL_LAUNCHER_TRACE`        | `scripts/gmail-cli/gmail`        | No       | `1` prints which route the launcher took (binary or source) to stderr         |
+| `GMAIL_PRIVATE_ADDRESSES_FILE` | every read path                 | No       | Tests only: another private-address list than `~/.claude/tools/gmail-private-addresses.txt` |
+| `TELEGRAM_BOT_TOKEN`          | `lib/bot-factory.ts`, formatting | Bot      | Telegram bot token                                                            |
+| `TELEGRAM_CHAT_ID`            | `lib/bot-factory.ts`, formatting | Bot      | The one authorized chat ID                                                    |
+| `HAIKU_MODEL`                 | `lib/agent-router.ts`, commands  | Bot      | Claude model for triage and free-text routing                                 |
+| `GMAIL_CLI_BIN`               | `lib/gmail-client.ts`            | No       | Path to the `gmail` launcher or `gmail-bin` (default: the marketplace path)   |
+| `CLAUDE_BIN`                  | agent router, commands           | No       | Explicit `claude` executable for the Agent SDK                                |
+| `AGENT_TIMEOUT_MS`            | `lib/agent-router.ts`            | No       | Per-query timeout for free-text routing                                       |
+| `AUDIT_DIR`                   | `bot.ts`, `lib/audit.ts`         | No       | NDJSON audit log directory                                                    |
+| `BOT_STATE_FILE`              | `bot.ts`, `lib/state.ts`         | No       | Bot state file path                                                           |
 
 In the deployment these are injected from its own secret store at deploy time. None of them belongs in a workstation env file on the bot's behalf.
 
@@ -118,6 +123,8 @@ In the deployment these are injected from its own secret store at deploy time. N
 **Why:** Gmail hard-folds ingested `text/plain` at about 72 columns, so ad-hoc drafts show mid-paragraph breaks. The builder sends `multipart/alternative` with a `text/html` part, so the draft reflows like one composed in Gmail.
 
 **Write emphasis in Markdown; it arrives as rich text.** In the body file, `**bold**`, `*italic*` or `_italic_`, and `` `code` `` become real bold, italic and code in the HTML part, and the plain-text part drops the markers. Identifiers stay literal (`snake_case_name`, `2*3*4`). Never hand-write HTML or leave asterisks for the recipient to read.
+
+**An ordinary paragraph is never a list (2026-12-25).** `- `, `* `, `+ ` and `• ` always make an item; numbers and letters only in sequence (`1. 2.`, `a. b.`, `i. ii.`), so "Dr. Example," never gets a bullet. The rule is `scripts/body-lists.ts` alone: never add a second marker pattern, and never a list of titles to the rule. Its `findListProblems` checks the finished HTML against the body before upload. For authors: [`skills/gmail-access/SKILL.md`](./skills/gmail-access/SKILL.md) § "Lists".
 
 **Quote people verbatim in `>` blocks; they arrive in their own colour.** Every quotation in a draft is the other person's exact words, one `>` block per passage, with the reply outside it. The HTML part renders each block as a coloured, left-barred `<blockquote>` (`QUOTE_BLOCK_STYLE`); the plain-text part keeps `>`. This is the house style for every reply: one quoted passage, then the answer to it. An inline quotation is marked `<q>"exact words"</q>` and arrives italic with its quote marks upright; the marker reaches neither part, and the read-back proves both (since 2026-12-03, logic in `scripts/gmail-cli/lib/inline-quotes.ts`, shared by the CLI). The convention, the command and its edge cases (multi-line sign-off, quoting only the sender's own text) are in [`skills/gmail-access/SKILL.md`](./skills/gmail-access/SKILL.md) § "Replying to someone: the house style".
 
@@ -135,12 +142,16 @@ bun $HOME/.claude/plugins/marketplaces/cc-skills/plugins/gmail-commander/scripts
   [--github-access-ok '<reason>'] [--no-github-access-note]
   [--google-authuser <work address>]  # Google file links open in this signed-in account
 # stdout: {"draftId":"…","threadId":"…","account":"…","replaced":…,"attachments":[…],"pruned":[…],"superseded":[…],"related":[…],"lingeringCheck":"ok","githubAccess":{…},"accessNote":"…","googleAuthuser":{"email":"…","links":N}|null}
-# exit: 0 clean · 1 failed · 3 earlier versions still linger · 4 the lingering check could not read the folder
+# exit: 0 clean · 1 failed · 3 earlier versions still linger · 4 the lingering check could not read the folder · 5 --reply-to a private thread · 6 private-address list unreadable
 ```
 
 **GitHub issue links (2026-11-25).** Issue references become short links (`#12`, `acme/handbook#12`), every private repository linked is checked with `gh` for each `--github-reader` (the run refuses when one cannot open it), and the email gets a note that the links need access. Logic in `scripts/github-links.ts`; the rules: [`skills/gmail-access/SKILL.md`](./skills/gmail-access/SKILL.md) § "GitHub issue links".
 
 **No earlier version may linger (2026-11-21).** Every run compares the new draft with every other draft in the account (`scripts/lingering-drafts.ts`): the same sender, a shared recipient and the same subject, once Braille Tally cells and `Re:` are ignored, is an earlier version; another subject to the same people is reported as `related`. For a batch whose drafts in play are listed in a manifest, `scripts/gmail-drafts-audit.ts --account <tokenbase> --keep-file <manifest> [--prune]` flags everything else from the same sender to the same people. Procedure: [`skills/gmail-access/SKILL.md`](./skills/gmail-access/SKILL.md) § "No earlier version may linger".
+
+## Private addresses: mail only the owner reads (2026-12-25)
+
+Mail to, from or forwarded from an address listed in `~/.claude/tools/gmail-private-addresses.txt` (one bare address per line, `#` comments) is never shown to an agent by any tool here. Lists and searches leave out the whole thread and give only a count on stderr. A direct read or reply is refused with **exit 5**. A list file that exists but cannot be read or parsed refuses every read with **exit 6**. With no file, nothing changes. The decision is made from thread metadata (screened headers, no bodies or snippets) before a body or snippet is fetched. **This is a rule in the tool, not a lock**: the token can still read everything. Logic and adapters: `scripts/gmail-cli/lib/private-addresses.ts`, imported by the CLI library, `gmail-draft.ts`, `lingering-drafts.ts`, `gmail-drafts-audit.ts`, `attribution-parse.ts` and the bot's `lib/gmail-client.ts`. Any new read path must screen through it too. Tests: `scripts/gmail-cli/lib/private-addresses.test.ts` and `scripts/private-addresses.test.ts`. The headers, matching rules and per-path behaviour: [`skills/gmail-access/SKILL.md`](./skills/gmail-access/SKILL.md) § "Private addresses". Never commit a real address: tests and docs use example.com.
 
 ## Nothing here sends mail: send guard and the token directory
 
@@ -168,8 +179,8 @@ Gotcha the builder also absorbs: Gmail's `drafts.update` rejects with `400 Messa
 
 - **Hooks**: Use `$HOME`-based paths, never `$CLAUDE_PLUGIN_ROOT`
 - **Skills**: Follow Suite Pattern (Template F) with mandatory preflight
-- **CLI paths**: `$HOME/.claude/plugins/marketplaces/cc-skills/plugins/gmail-commander/scripts/gmail-cli/gmail`
-- **CLI build**: `bun run build` in `scripts/gmail-cli/` (no install: the dependency is vendored); the compiled binary itself is gitignored
+- **CLI entry point**: `"$(cc-plugin-root gmail-commander)/scripts/gmail-cli/gmail"`, a tracked launcher, so it exists in every install. Never document the compiled binary as the entry point: it is gitignored, so each plugin update installs a version directory without it (incidents after 35.6.1 and 35.7.2, 2026-12-07). Proved by `scripts/gmail-cli/launcher.test.ts`, which runs the launcher from a copy of only the tracked files laid out like a fresh cache
+- **CLI build (optional)**: `bun run build` in `scripts/gmail-cli/` writes the gitignored `gmail-bin` (no install: the dependency is vendored). It saves about 4 MB per run: 13 to 14 MB footprint against 16 to 18 MB for `bun cli.ts`, measured with `footprint` on 2026-12-07. The launcher skips a binary older than any source file, and never builds one itself
 - **Sender alignment**: Auto-detect for replies, AskUserQuestion for new emails
 
 ## Skills

@@ -8,9 +8,18 @@
 
 import { auditLog } from "./audit.js";
 import { join } from "path";
+import { PRIVATE_EXIT, PRIVATE_LIST_EXIT } from "../gmail-cli/lib/private-addresses.ts";
 
 /**
- * Resolve the gmail CLI binary.
+ * Private addresses: the CLI leaves private mail out of every list (a count on stderr) and refuses a
+ * direct read with PRIVATE_EXIT. The bot shows that refusal as a message, never an empty read view.
+ */
+export const PRIVATE_READ_MESSAGE = "This message is private: only the owner reads it.";
+export const PRIVATE_LIST_MESSAGE = "The private-address list cannot be read, so no mail is shown until it is fixed.";
+
+/**
+ * Resolve the gmail CLI: scripts/gmail-cli/gmail, the tracked launcher that runs the compiled gmail-bin
+ * when it is built and current and `bun cli.ts` otherwise.
  *
  * GMAIL_CLI_BIN overrides the location. The default below assumes a marketplace-installed plugin on
  * the operator's own Mac, which is true for interactive use and FALSE anywhere the plugin is merely
@@ -96,7 +105,12 @@ export async function fetchRecentEmails(hours: number): Promise<Email[]> {
 }
 
 export async function readEmail(messageId: string): Promise<string> {
-  const { stdout } = await runGmailCli(["read", messageId]);
+  const { stdout, exitCode } = await runGmailCli(["read", messageId]);
+  if (exitCode === PRIVATE_EXIT) {
+    auditLog("gmail.read_private", { messageId });
+    throw new Error(PRIVATE_READ_MESSAGE);
+  }
+  if (exitCode === PRIVATE_LIST_EXIT) throw new Error(PRIVATE_LIST_MESSAGE);
   return stdout;
 }
 

@@ -1,3 +1,358 @@
+## [35.13.1](https://github.com/terrylica/cc-skills/compare/v35.13.0...v35.13.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* **gmail-commander:** a greeting never gets a bullet ([#69](https://github.com/terrylica/cc-skills/issues/69)) ([606282b](https://github.com/terrylica/cc-skills/commit/606282b1c8983efb196597983d425a3dc7779687))
+
+The draft builder took any one to three letters followed by "." or ")" at the start of a line for a list marker. "Dr. Example," became a one-item list and arrived with a bullet in front of it, and so did "OK. We agree", a lone "1." and a wrapped line that happened to begin that way. One line cannot tell a marker from the end of a sentence, so the rule now asks for evidence: `-`, `*`, `+` and `•` are explicit, while numbers and letters count only in sequence.
+
+- New scripts/body-lists.ts holds the one rule. There is no list of titles in it; a word is never evidence.
+- Sequences are 1. 2., a. b. or i. ii., laid out as a list: starting at the first value, opening the paragraph, or after a colon. They may span blank lines, wrapped lines, bullets and a nested sequence. Initials in front of names are not a list.
+- An item that keeps its letter or number as text shows no bullet beside it. A numbered list with gaps keeps the numbers written; it used to be renumbered.
+- Before upload the finished html is compared with the body: the same list items in number, words and order, and a paragraph opening with a greeting or title must be a paragraph. With --html only a bulleted greeting is refused. A refusal says what to change.
+- The draft guard's test gate runs the new suite and refuses when a suite file is missing. The gmail CLI's own draft command makes no lists and needed no change; a test now says so.
+
+# [35.13.0](https://github.com/terrylica/cc-skills/compare/v35.12.0...v35.13.0) (2026-12-25)
+
+
+### Features
+
+* **gmail-commander:** private addresses, mail only the owner reads ([#68](https://github.com/terrylica/cc-skills/issues/68)) ([0a7d7a2](https://github.com/terrylica/cc-skills/commit/0a7d7a2335ff2b12307d2d8aade265f65bfc79f4))
+
+Mail to, from or forwarded from an address listed in a private local file (~/.claude/tools/gmail-private-addresses.txt, one bare address per line, # comments) is never shown to an agent by any tool in the plugin. The decision is made from thread metadata (screened headers, no body or snippet) before anything else is fetched, and a thread holding one such message is skipped whole. Lists and searches leave it out and print only a count; a direct read or reply is refused with exit 5; a list file that exists but cannot be read or parsed refuses with exit 6; no file means no change. This is a rule in the tool, not a lock: the token can still read everything.
+
+- New scripts/gmail-cli/lib/private-addresses.ts (Node built-ins only): file loading, matching (case, plus-addressing, gmail.com dots, encoded display names, quoted forwards), thread screening over the googleapis client or raw REST.
+- gmail CLI: list, search, read (with images and attachments), export, drafts and draft --reply-to all screen through it.
+- gmail-draft.ts --reply-to refuses a private thread; the lingering check and gmail-drafts-audit.ts never compare, list, flag or prune a private draft.
+- attribution-parse.ts --id refuses before the body is fetched; the bot shows a refusal as a message, never an empty read view.
+- Offline tests for every path, including that ordinary mail still comes through and that no private body or snippet is fetched.
+
+# [35.12.0](https://github.com/terrylica/cc-skills/compare/v35.11.1...v35.12.0) (2026-12-23)
+
+
+### Features
+
+* **notes-commander:** draft-park new --no-footer ([#67](https://github.com/terrylica/cc-skills/issues/67)) ([5a2141b](https://github.com/terrylica/cc-skills/commit/5a2141bdf34062417cf8c6642bafe709ca2a11dd))
+
+* feat(notes-commander): draft-park new --no-footer
+
+A parked note ends with a provenance footer. When a person copies the whole note and pastes it into a chat, that line goes out with it. `new --no-footer` leaves the footer out: the note holds the title and the body only, with no separator and no trailing blank line. The session, project and time are printed to stderr instead, so the caller can still log them. Without the option the note is unchanged.
+
+- A body that already carries a footer is refused with `--no-footer`, so piping `get` output back in cannot bring the line along.
+- `get --body-only`, `--for` and `--copy` still refuse a note without a footer unless `--no-footer` is passed to `get` too; the message now says why.
+- An unknown option, a stray word or an option standing where a value or the title belongs now stops the run with exit 2 before Notes is touched. Unknown options used to be skipped in silence, and `new` ignored `--no-footer` the same way.
+
+* test(gmail-commander): consent test runs on Linux
+
+The browser-consent test faked only macOS's `open`. On Linux the CLI uses `xdg-open`, and only when a display is set, so the test timed out there and `repo:check` could not pass. The fixture now fakes both openers and sets DISPLAY; the fake comes first on PATH, so no real browser is opened.
+
+* test(tlg): stopped-send tests wait on a marker file
+
+The tests that stop a send half-way polled the fixture database to learn when the fake tool had written its rows. On a busy machine the poll met the fake's write lock and failed with "database is locked", which made `repo:check` red; it could also see the text row before the attachment row. The fake now writes a marker file once every row is in, and the tests wait for that.
+
+* test(notes-commander): allow slow process starts
+
+The whole-command draft-park tests start several processes each, so on a busy machine they could pass the 5 s default limit. They get 30 s, as the tlg command tests do.
+
+## [35.11.1](https://github.com/terrylica/cc-skills/compare/v35.11.0...v35.11.1) (2026-12-15)
+
+
+### Bug Fixes
+
+* **tlg:** delete, forward, relink and pin take every message id given ([#66](https://github.com/terrylica/cc-skills/issues/66)) ([103c731](https://github.com/terrylica/cc-skills/commit/103c73198b7235d2fc0ca8003f85bea90bd9f216))
+
+* fix(tlg): delete, forward, relink and pin take every message id given
+
+`tg-cli delete <chat> <id1> <id2>` deleted only the first id: the handler read one positional argument and split it on commas, so a second id given as its own argument was dropped without a word, the command printed "Deleted 1 message(s) ... (for everyone)" and exited 0, and the second message was still there on a re-read. The help line, `delete <chat> <ids>`, reads as several ids. `forward <from> <ids> <to>` had the same parsing and a worse result: `forward a 1 2 b` forwarded message 1 to a chat named "2". All id-taking commands now share one parser in `scripts/message-ids.ts` that checks every id before anything reaches Telegram, and delete and forward report what was done against what was asked.
+
+Fixed:
+- `delete <chat> <ids...>` takes ids as separate arguments, comma-separated, or both (`1 2 3` = `1,2,3`).
+- `forward <from> <ids...> <to>`: the ids are everything between the source chat and the last argument, which is always the destination.
+- `relink <chat> <ids...>` takes the same id list.
+- `pin <chat> [id]` refuses a second id or a non-numeric one instead of ignoring it or pinning NaN.
+
+Added:
+- A non-numeric, zero, empty (`1,,2`) or repeated id stops the command with exit 2 before it connects, so nothing is deleted or forwarded.
+- `delete` reads the messages back before and after the delete and prints `deleted N of M message(s) asked`, naming any id not found before the delete and any id still there after it; it exits 1 when N differs from M. Telegram skips an id it may not delete without returning an error, so the read-back is the count to trust.
+- `forward` prints `forwarded N of M message(s) asked` from the messages Telegram returns and exits 1 when they differ.
+- `message-ids.test.ts`: 20 offline tests of the parser, the reports, and the CLI refusing bad ids with exit 2 before connecting. Nothing is sent to or deleted from Telegram.
+
+Changed:
+- The usage text, the tlg CLAUDE.md quick reference and the delete-messages and forward-message skills describe the id list, the counts and the exit codes.
+
+* fix(tlg): a short forward says to read the destination before retrying
+
+A forward that reports fewer messages than asked may still have delivered some of them, so forwarding again would duplicate those. The mismatch output now says to read the destination first.
+
+# [35.11.0](https://github.com/terrylica/cc-skills/compare/v35.10.1...v35.11.0) (2026-12-14)
+
+
+### Features
+
+* **tlg:** imsg-say sends files and posts to group chats ([#65](https://github.com/terrylica/cc-skills/issues/65)) ([874a3be](https://github.com/terrylica/cc-skills/commit/874a3be35392d3558c3ac9d66da029be6b47516b)), closes [#64](https://github.com/terrylica/cc-skills/issues/64)
+
+Since 35.10.0 imsg-say is the only allowed sender for agent-sent iMessages, and the itp-hooks guard denies raw `imsg send`. But imsg-say could only send one-to-one text, so an agent on a guarded machine had no way to send a photo or a PDF, or to post in a group chat. imsg-say 1.3.0 takes over both capabilities, with the same footer, ledger and chat.db confirmation as a text message, so nothing an agent did with `imsg send` needs it any more (owner, 2026-12-14: "migrate features capability from imsg send to imsg-say and retire and prune imsg send globally"). The design follows imsg 0.22.0's own source: it accepts one --file per call and sends the text and then the file as two separate Messages sends, so chat.db gets a text row and then an attachment row with no caption. The footer and its im: reference therefore ride on the text row (a file sent alone gets a text part that is the footer line only), and the attachment row is confirmed separately. Nothing was sent to anyone while building this: the tests use a fake imsg and a fixture chat.db, and the live check on this Mac used --dry-run.
+
+Added:
+- `imsg-say send --file <path>`, once per send, with or without --text-file. A second --file is refused (imsg would silently keep only the last), as is a missing, unreadable, empty or directory path (exit 2, nothing sent). The path is resolved with realpath(3) (symlinks, then ..), copied into a private snapshot that is hashed and handed to imsg, and removed afterwards, so the file sent is exactly the one the ledger describes.
+- Confirmation of the attachment row: outgoing, in the text row's own chat (by chat ROWID), inserted after the text row and within 60 s of it, attachment.transfer_name equal to the file's name, marked sent with no error. Two such rows are ambiguous, never guessed. Anything short of exactly one good row is exit 3 (the text went out), so the same request is refused as a retry until --resend-after-check.
+- `imsg-say send --chat-guid | --chat-id | --chat-identifier` instead of --to (exactly one target). The chat is resolved in chat.db before the send (an unknown chat, or a chat identifier naming two chats, is refused), imsg gets the resolved GUID, rows are confirmed in that chat, and the ledger records it under `chat`. --service goes with --to only. `reply` stays one-to-one and text-only, because imessage-reply takes a one-to-one handle.
+- Ledger (schema 1, new fields optional so older lines stay valid): `chat`, `request.files` (name, size, SHA-256, never the content), `result.attachments` (the attachment row per file, with a candidates count). The ledger argv keeps a --file value as its file name only. Retry matching includes the files and the chat. Reconcile settles a stopped file send only when its attachment row is there too, and never credits one row to two attempts.
+- `ledger show` lists the chat and the files; `spec` lists the new flags and says what each exit code means for a file send.
+
+Changed:
+- imsg-say.ts is split: imsg-confirm.ts holds the chat.db confirmation and reconcile (re-exported from imsg-say.ts), imsg-attach.ts the file checks and attachment matching. The tests share imsg-say.fixture.ts; the 1.3.0 cases are in imsg-say-files.test.ts (24 new tests: text plus file, file alone, a group by each of the three flags, a file to a group, missing, unreadable, empty and directory paths, an unknown or ambiguous chat, a missing, unsent, failed and duplicated attachment row, an attachment in a sibling chat, a symlinked path with .., reconcile of a stopped file send, and no file content in the ledger).
+- classify checks that a row is this message (outgoing, its footer, its chat) before reading its error, so a row imsg reported for some other message can no longer turn a possible send into "failed".
+- The guard's deny message and its spoke name the new flags, with a table of each raw command and the imsg-say flag that replaces it; the tlg:imessage-send skill and the tlg CLAUDE.md describe files and group chats.
+
+Reviewed by OpenAI Codex (read-only, two passes). Its findings were fixed: attachment attribution (chat anchoring, ROWID order, time window, exact name, ambiguity), a file hashed differently from the file sent, an attachment lookup error that could end in exit 0, a partial send reported as exit 1 that let a retry resend the text, paths kept in the ledger argv, a deadline check that was too strict for short --timeout-s, and snapshot cleanup. One limit remains and is documented: imsg reports no identifier for the attachment row, so a single file of the same name sent into the same chat from another device within 60 s, while this send's own attachment never appears, would be credited to this send.
+
+* **tlg:** lark-say sender for Lark, request ledger and raw-send guard ([#63](https://github.com/terrylica/cc-skills/issues/63)) ([40f1a79](https://github.com/terrylica/cc-skills/commit/40f1a79a99e945195fb4e62b4195c3da66ad6694)), closes [#id](https://github.com/terrylica/cc-skills/issues/id)
+
+## [35.10.1](https://github.com/terrylica/cc-skills/compare/v35.10.0...v35.10.1) (2026-12-14)
+
+
+### Bug Fixes
+
+* **release:** verify counts stale command copies without dying on none ([#62](https://github.com/terrylica/cc-skills/issues/62)) ([e263774](https://github.com/terrylica/cc-skills/commit/e263774707217fc946c8d6799fd4207e1aaacbbc))
+
+The v35.10.0 release stopped in Phase 4 after its tag and GitHub release were already published. tasks/release/verify counted stale skill copies in ~/.claude/commands/ with `grep -l … | wc -l` inside a command substitution under `set -euo pipefail`. grep exits 1 when nothing matches, which is the normal state since cleanup-copied-commands.sh removed the copies, so pipefail failed the assignment and set -e ended the phase with no message. The count now lives in a small function that treats "no match" as 0 and only a real grep error as a failure.
+
+- tasks/lib/stale-command-copies.sh: count_stale_command_copies DIR prints 0 for a missing directory, no .md files or no marker, the number of marked files otherwise, and returns non-zero only when grep fails with status 2 (an unreadable file); the caller's nullglob setting is restored.
+- tasks/release/verify sources it; a read error now prints a warning instead of ending the phase.
+- tasks/tests/test-release-verify-stale-command-copies.sh (picked up by repo:test-hooks) runs under set -euo pipefail: a witness that the old line exits non-zero on no match, none found (0), some found (2 of 3), a marker inside a line (0), no .md files, a missing directory, nullglob left off, an unreadable file (status 2), and that verify calls the function.
+- Reproduced on this Mac against the live v35.10.0 install: the old verify exits 1 at that check; the new one prints "Release v35.10.0 verified" and exits 0.
+
+# [35.10.0](https://github.com/terrylica/cc-skills/compare/v35.9.0...v35.10.0) (2026-12-13)
+
+
+### Features
+
+* **tlg:** imsg-say sender, request ledger and raw-send guard ([#61](https://github.com/terrylica/cc-skills/issues/61)) ([7ac2873](https://github.com/terrylica/cc-skills/commit/7ac2873df21d906ffa96f1c3d351e7187a9b9b5c))
+
+Every agent-sent iMessage now goes through one sender, imsg-say, so each message carries the same provenance footer as Telegram, can be traced to the session and bot that sent it, and is proven in chat.db rather than assumed. The owner asked on 13 Dec 2026 for "an idiomatic and hard convention ... thoroughly hardened and anti-fragile ... with full request telemetry". iMessage has no message ID before a send and no edit with SIP on, so imsg-say mints a short im: reference before sending, prints it in the footer, and its local ledger maps the reference to chat.db's ROWID and GUID afterwards. A new itp-hooks guard denies the direct doors around the sender. Three independent reviews drove the hardening: no real send is ever reported as failed, a killed run is settled from chat.db instead of being sent again, and the guard sees sends behind runners, pipes, loops and quoting.
+
+Added:
+- tlg imsg-say (send wraps imsg send; reply wraps imessage-reply for a native threaded reply), with --dry-run, --json, spec, --timeout-s (default 100 s), --retry-ref and --resend-after-check.
+- Footer via Claude Code · cc:&lt;8 hex> · im:&lt;6 hex>, or via &lt;bot> · bot:&lt;8 hex> · cc:&lt;8 hex> · im:&lt;6 hex>, from the shared session-footer module through a new channel parameter; Telegram output is unchanged.
+- Request ledger at XDG_DATA_HOME/imsg-say/sent.jsonl: an intent line before each send and a result line after it, request telemetry, the text's SHA-256 and length and never the text; JSON Schema imsg-ledger.schema.json; ledger show, path, reconcile and migrate.
+- Exit codes 0 sent and confirmed (or already_sent for a retry of an attempt that went out), 1 failed, 2 refused before sending, 3 sent or possibly sent but unconfirmed, 4 sent and confirmed but the ledger line could not be written, 5 ledger reconcile could not write the ledger.
+- itp-hooks imessage-raw-send-guard: denies imsg send and its outgoing siblings, imessage-reply without --dry-run, osascript sends to Messages, messaging shortcuts and interpreter code doing the same, also behind uv run, npx, find -exec, script, parallel, eval, pipes into a shell, $(which imsg), variables, aliases and quote-split names. Reading passes.
+- Skill tlg:imessage-send and the spoke docs/imessage-raw-send-guard.md, including what a text-matching guard cannot catch.
+
+Fixed:
+- The shared shell invocation walker no longer takes do, then, else, elif, if, while, until, { or ! as the program, so every guard built on it, plain-timeout included, now sees loop and branch bodies.
+
+Known follow-ups (from the third review, not blockers):
+- function f { imsg send …; }; f still passes: the walker reports function as the program (the f() { …; } form is denied). Skip function &lt;name> next to the reserved words.
+- A quoted 'do' or 'if' at the start of a command is skipped as a reserved word, though the shell would run it as a program name. Harmless in practice.
+
+# [35.9.0](https://github.com/terrylica/cc-skills/compare/v35.8.1...v35.9.0) (2026-12-12)
+
+
+### Bug Fixes
+
+* **itp-hooks:** Stop formatter never pads agent instruction files ([#60](https://github.com/terrylica/cc-skills/issues/60)) ([c0ccfc7](https://github.com/terrylica/cc-skills/commit/c0ccfc75ebe88df3ad27d1d0d96591a8a69ce8fb))
+
+stop-markdown-lint.ts runs prettier --write on every changed .md, and prettier pads every table cell to the widest cell of its column. On an agent instruction file that padding is not harmless: agents load CLAUDE.md and AGENTS.md whole into every session, and Claude Code warns when a CLAUDE.md passes 40,000 characters, spaces included. The wide-table guard only refuses growth of 32 KiB or more, and a re-pad of a large instruction file adds 8-9 KB, so it went straight through. Measured: one CLAUDE.md went from 32,998 bytes to 40,812 characters in a single run, 57% of them padding; another regrew to 38,775 characters, 15,708 of them padding. The hook now sends these files to markdownlint only, never to prettier.
+
+- Matched by basename, case-insensitively, in any directory: CLAUDE.md, AGENTS.md, CLAUDE.local.md and &lt;topic>-CLAUDE.md spokes (isAgentInstructionFile).
+- Why a name match rather than running prettier and refusing a result that adds padding: no threshold to tune, no padding heuristic that wide characters, escaped pipes or tables inside lists and quotes could fool, and no extra prettier run. Prettier always aligns tables under --prose-wrap preserve, so the refusal would have fired on nearly every instruction file with a table anyway.
+- markdownlint --fix still runs on them and never aligns a table: MD060 can only fix towards the compact or tight style. An unpadded table stays unpadded; an already-padded one is left as it was.
+- The broken-table gate and .prettierignore handling run first and are unchanged, so an ignored or broken instruction file is still withheld from both formatters. The wide-table guard now measures only the files prettier may format.
+- The report adds "prettier: skipped N agent instruction file(s)", and "auto-formatted N file(s)" counts only files prettier actually formatted.
+- docs/markdown-table-guard.md gains "Agent instruction files skip prettier".
+
+Verified with hooks/stop-markdown-lint.test.ts (26 tests, 10 new). A synthetic 33,503-byte instruction file with six unpadded tables, which prettier alone grows by 8,850 bytes to 42,353 (under both oversize thresholds, past 40,000), stays byte-identical as CLAUDE.md, AGENTS.md, CLAUDE.local.md, a -CLAUDE.md spoke and nested copies, while the same content as notes.md is still padded. markdownlint still fixes an instruction file without padding its table, and the .prettierignore and broken-table paths still hold. Against the previous hook, 3 of the new tests fail, because it pads every instruction file. Also run: moon run repo:check and tsc on both files.
+
+
+
+### Features
+
+* **ssh-tunnel-companion:** launchd starts a signed runner ([#59](https://github.com/terrylica/cc-skills/issues/59)) ([138a5c6](https://github.com/terrylica/cc-skills/commit/138a5c6095efeacd627366c10d3be3a777fb0921))
+
+System Settings > General > Login Items & Extensions labels each background row by the executable launchd starts. The agent started libexec/ssh-tunnel-companion-runner, a bash script, so its row showed an unsigned script. install.sh now builds a small ad-hoc signed runner (identifier com.cc-skills.ssh-tunnel-companion-runner) and launchd starts that. The runner execs the same bash runner, which still owns the host, the forwards and the ssh options and still execs ssh, so launchd's pid is the ssh pid and KeepAlive supervises the tunnel exactly as before.
+
+- runners/SshTunnelCompanionRunner.swift: execs argv[1] (the bash runner) as itself and passes the rest on; --runner-dry-run prints the command as one JSON line without running it.
+- scripts/install.sh: builds it into ~/Library/Application Support/ssh-tunnel-companion/ as a new file renamed into place, dry-checks it, and fills both paths into the plist. Without swiftc it falls back to starting the bash runner directly, as before. The agent is now booted out and its plist deleted 2 s before the new one is written, and loaded with launchctl bootstrap: Background Task Management keeps the old executable when a loaded plist is only rewritten.
+- launchd plist: ProgramArguments [signed runner, bash runner] in place of Program.
+- scripts/uninstall.sh removes the signed runner; CLAUDE.md describes it.
+
+* **web-forge:** passwordless --org-unit acts on one child organizational unit ([#58](https://github.com/terrylica/cc-skills/issues/58)) ([21b4822](https://github.com/terrylica/cc-skills/commit/21b48223a99022715fe1209cf783feb9bd042662))
+
+Skip passwords can be wanted for one unit only (for example a unit of shared mailboxes) while the rest of the tenant keeps passwords. The recipe acted only on the top unit the page opens with. --org-unit &lt;name> now picks the unit by its name in the page's unit tree and refuses to go on unless the page then says it shows that unit's settings. The change is saved with Save or Override (a child unit's panel says Override), and it is read back on a fresh load of the same unit. Measured live: each tree entry's text starts with icon glyphs from a private-use range and ends with a period, and regex escapes in page code do not survive the trip to the page, so the matching there uses no regex. Tests cover the flag and the tree-text rule.
+
+## [35.8.1](https://github.com/terrylica/cc-skills/compare/v35.8.0...v35.8.1) (2026-12-09)
+
+
+### Bug Fixes
+
+* **tlg:** edit refuses --attn; inline anchors keep the wording ([#56](https://github.com/terrylica/cc-skills/issues/56)) ([dfb9795](https://github.com/terrylica/cc-skills/commit/dfb9795cda3fc62060aa37344ea044bed6233127))
+
+--attn puts the mentions in front of the text. That suits a new message, but on an edit it rewrote the wording: "Welcome Alex and Sam" edited with --attn for Alex read "Alex Welcome Alex and Sam". edit now refuses --attn (exit 2, nothing changed), as send-file already did, through one pure attnRefusal in mentions.ts, tested. The usage text, plugins/tlg/CLAUDE.md and the send-message and draft-message skills say that --attn adds a leading mention on send and draft, and that a name inside the text, and every edit, uses an inline &lt;a href="tg://user?id=ID">Name&lt;/a> anchor with --html (or @username) where the name stands, which keeps the wording.
+
+# [35.8.0](https://github.com/terrylica/cc-skills/compare/v35.7.3...v35.8.0) (2026-12-09)
+
+
+### Bug Fixes
+
+* **chrome-profiles:** opt-in reminder trace, prune markers after 7 days ([a6d0291](https://github.com/terrylica/cc-skills/commit/a6d0291d0f7ae2285de27d1efb8580a47a7a90c5))
+
+The browser-MCP reminder hook runs on every prompt and on every Bash tool call, and it appended a trace line to its state folder on each run with no cap or rotation. It grew without bound, to tens of megabytes within weeks, and nothing in this repository or in ~/.claude reads it, so the trace is now opt-in instead of capped. The once-per-session marker files it leaves behind were never removed either; the hook now prunes its own markers older than seven days, with one find on UserPromptSubmit that never leaves its state folder. What the hook prints and its exit code are unchanged.
+
+- Trace: written only when BROWSER_MCP_REMINDER_TRACE=1. Off by default, which also saves a date fork on every PreToolUse Bash call.
+- State folder: BROWSER_MCP_REMINDER_STATE_DIR overrides the default ~/.claude/hooks/state/browser-mcp-config-reminder.
+- Prune: only in prompt mode; top level of the state folder only (-mindepth 1 -maxdepth 1 -type f); only *.prompt and *.pretool; -mtime +7. A failed prune cannot change the exit code. Cost: about 1 ms per prompt call with a few hundred markers present.
+- Test: points the hook at a temporary state folder (and a temporary HOME) and removes both on exit. New cases check that the trace is off by default and on with the variable, that pretool mode never prunes, and that a prune removes only old top-level markers. trace.log, other files, a subfolder's marker, a folder named like a marker and a marker outside the state folder are all kept. It prints a preview of what would be pruned before pruning, and passes on bash 5 and on the stock macOS /bin/bash 3.2.
+- Existing traces are left alone: remove ~/.claude/hooks/state/browser-mcp-config-reminder/trace.log by hand if it is large.
+
+* **itp-hooks:** long-job guard defers to what the pueue-wrap guard queues ([dab8416](https://github.com/terrylica/cc-skills/commit/dab8416c60cac7dccd8db2d32a2e18d226406eac))
+
+The wrap guard rewrites its allowlist into pueue add through updatedInput, but a deny from the orchestrator beats any rewrite. The long-job guard now allows a command shouldWrap() accepts (daemon up, group not paused) and a backgrounded cargo build, and denies the rest, including wrap-eligible commands when the daemon is down. Tests spawn both real hooks against a fake pueue on PATH.
+
+
+
+### Features
+
+* **itp-hooks:** add plain-timeout and long-job-outside-pueue guards ([602d55a](https://github.com/terrylica/cc-skills/commit/602d55a3a1722bc429d60f0662c5a7ca072efd04))
+
+A plain timeout puts its child in a new process group, so an interrupt no longer reaches it; the plain-timeout guard denies it unless --foreground (or -f) is given, the command is backgrounded with an ampersand, or timeout is only mentioned. The long-job guard is off by default; a host that sets ITP_HOOKS_REQUIRE_PUEUE=1 or creates itp-hooks/require-pueue gets denials for training and backfill scripts, whole-suite pytest, cargo build --release and long downloads started outside pueue. The lexer now reports backgrounded commands and the walker exposes the full command words. Escapes: PLAIN-TIMEOUT-OK and LONG-JOB-OK, each with a 10-character reason.
+
+* **itp-hooks:** add uv-python-pin guard for UV_PYTHON and --python in pinned repos ([28dd8e2](https://github.com/terrylica/cc-skills/commit/28dd8e2c6a2c511d331dadad9f104c6fdebe4032))
+
+uv owns the interpreter and a repository's own pin wins. The guard denies UV_PYTHON set for a command (export, prefix, env) and uv run or uv sync with --python or -p when the working directory, a cd target or --directory is inside a repository with .python-version, uv.lock, a .venv or requires-python. Greenfield directories may use --python. A sibling of the uv-enforcement guard, which stays untouched. Escape UV-PYTHON-OK with a reason, logged.
+
+* **release:** stop copying skills into ~/.claude/commands ([d4ac86c](https://github.com/terrylica/cc-skills/commit/d4ac86c88ae07c063af2064e26ea61e059a0f1e9))
+
+Every release used to copy each plugin's skills/&lt;name>/SKILL.md to ~/.claude/commands/&lt;plugin>:&lt;skill>.md, stamped with a "# cc-skills-marketplace: &lt;plugin>/&lt;skill>" marker. The copy was added in February 2026 (and rewired when the commands/ layer was removed) to get around Claude Code's plugin cache not refreshing after an update (anthropics/claude-code#17361 and #14061, both still open). It never fixed the cache: a command file named like the plugin skill shadows it, so agents saw whatever the last release wrote. Between releases the copies drift, and one host measured 30 of 216 differing from the plugins two days after a sync. Plugins already expose every skill as &lt;plugin>:&lt;skill>, so the copies are removed and the release no longer writes any.
+
+- scripts/sync-commands-to-settings.sh is replaced by scripts/cleanup-copied-commands.sh, run by release:presync and release:sync; it copies nothing from the plugins.
+- It deletes only top-level *.md files in ~/.claude/commands whose line 2 or 3 is exactly the "# cc-skills-marketplace: &lt;plugin>/&lt;skill>" marker; unmarked user commands, files that merely mention the marker, non-.md files and subfolders are never touched.
+- Before deleting it snapshots the files into ~/.claude/backups/commands.&lt;timestamp>/ (newest CC_SKILLS_BACKUP_RETENTION kept), so the cleanup is undone by copying them back; with nothing to remove it makes no snapshot, so it is idempotent and safe on every release.
+- release:verify now warns if marked copies remain, instead of warning when none exist.
+- tasks/tests/test-cleanup-copied-commands.sh covers marked-only removal, surviving user commands, idempotence, the snapshot and undo, and that nothing is copied.
+- docs/RELEASE.md, CLAUDE.md, README.md and the skill-architecture skill describe the new flow and drop the "automated install path" row.
+
+Upgrade note: ~/.claude/commands/&lt;plugin>:&lt;skill>.md copies are no longer written, and existing marked copies are deleted on the next release sync. Skills come from the installed plugins, so run claude plugin update to refresh them.
+
+* **tlg:** native mentions with --attn and a bare-name refusal ([#55](https://github.com/terrylica/cc-skills/issues/55)) ([d744a69](https://github.com/terrylica/cc-skills/commit/d744a69d862ded48619489397bd7f85ba86bf962))
+
+* feat(tlg): native mentions with --attn and a bare-name refusal
+
+A message that wants a person's attention must mention them natively, so Telegram notifies them (also in a forum topic or a muted group). A first name typed as plain text notifies nobody, and "@Name" typed for someone whose username differs notifies a stranger or nobody.
+
+- scripts/mentions.ts (new, pure, tested in mentions.test.ts): parseAttn/mentionMarkup/withAttn build @username, or in HTML a tg://user?id= mention (GramJS's default markdown has no link syntax, so markdownIdLink finds a [Name](tg://user?id=) that would arrive as literal text and tg-cli refuses it); bareNameAddresses finds a line addressing a chat member by bare first name (start of line or sentence, optional greeting, then , : or !) or "@FirstName" that is not their username, when the message mentions that member nowhere; storedMentionIds reads mentions back.
+- tg-cli send, draft and edit take --attn @user|ID|ID=Name (comma-separated) and put the mentions in front of the text.
+- send, draft, edit and send-file captions refuse (exit 2, nothing sent) a text that addresses a member of the target group by bare name; the members are listed from the chat (at most 200, no bots, not ourselves); --allow-bare-name overrides. A chat whose members cannot be listed gets an Advice line.
+- Every tg://user mention is resolved before the send (GramJS drops one it cannot resolve, silently; listing the members first loads them into its cache); after the send each is read back, exit 1 if Telegram did not store it.
+- Documented in plugins/tlg/CLAUDE.md (standing policy) and the send-message, draft-message and send-media skills.
+
+* fix(tlg): send HTML id mentions with a real InputUser
+
+GramJS's own tg://user conversion drops a mention it cannot resolve without a word and puts an InputPeerUser in the InputUser slot of InputMessageEntityMentionName. tg-cli now parses an HTML text with an id mention itself (outgoing, mentions.ts mentionEntities) and sends entities with a real InputUser, refusing an unresolvable user before anything is sent. scripts/mention-request.test.ts records the messages.SendMessage both paths build, with a never-connected client and made-up ids, so no chat is touched.
+
+## [35.7.3](https://github.com/terrylica/cc-skills/compare/v35.7.2...v35.7.3) (2026-12-07)
+
+
+### Bug Fixes
+
+* **gmail-commander:** track a gmail launcher for fresh installs ([421fe2f](https://github.com/terrylica/cc-skills/commit/421fe2f94c14a01149dbe51fc5ea6ca370ec56c9))
+
+The compiled CLI binary was gitignored and built by `bun run build`, so every plugin update installed a new cache version without it, and every caller of "$(cc-plugin-root gmail-commander)/scripts/gmail-cli/gmail" failed (after 35.6.1 and again after 35.7.2). The fallback, `bun <cache>/scripts/gmail-cli/cli.ts`, was denied by gmail-send-guard, whose sanctioned-script pattern only knew the marketplace layout, not plugins/cache/&lt;mp>/gmail-commander/&lt;version>/.
+
+- scripts/gmail-cli/gmail is now a tracked bash launcher: it execs the compiled gmail-bin when it exists and is newer than every source file, otherwise `bun cli.ts` (the dependency is vendored, so no install). It never builds anything itself.
+- `bun run build` now writes the gitignored gmail-bin. Measured with footprint on a live process: 13-14 MB for the binary against 16-18 MB for `bun cli.ts`; the launcher adds nothing standing because it execs.
+- gmail-send-guard sanctions the plugin's scripts under the versioned install too (SANCTIONED_SCRIPT_RE, exported and tested; another plugin's cache and lookalike paths stay denied).
+- launcher.test.ts copies only the git-tracked files into a fresh-cache layout and proves --help, a full no-token run (no op, no browser), symlinks, the missing-bun error, binary preference, stale-binary skip and exit-code pass-through.
+- Skills and CLAUDE.md name "$(cc-plugin-root gmail-commander)/scripts/gmail-cli/gmail" as the entry point; building is documented as optional.
+- vendor/googleapis-gmail.* regenerated only because package.json (an input of its freshness hash) changed; no code change.
+
+## [35.7.2](https://github.com/terrylica/cc-skills/compare/v35.7.1...v35.7.2) (2026-12-07)
+
+
+### Bug Fixes
+
+* neutralize names in skill docs and hook defaults ([24dc521](https://github.com/terrylica/cc-skills/commit/24dc52175b528f8458984ffc05e27415890f6658))
+
+The owner decided on 2026-12-07 that this public repository's current files carry no names, paths or host labels tied to a party outside the project. Docs, tests and comments now use neutral placeholders (a ~/work folder, "gpu-host", "fleet-repo", "Acme Labs"). Hooks that needed a fixed workspace folder now read it from a private setting instead of shipping it in the code, so behaviour on the owner's own machines stays the same once that setting is in place. Git history is unchanged.
+
+- itp-hooks, dotfiles-tools, bin: the TypeScript drift guard, the chezmoi-sync exclusion, the review-round clone search and the glossary sync read workspace roots from CC_WORKSPACE_ROOTS (colon-separated, ~ expanded); the drift guard always adds ~/gh, and a root nested inside another is dropped
+- scripts/iter157-commit-msg-hook.sh: with no override or git config, the hook finds the cc-skills checkout from its own location instead of a fixed home path
+- unlimited-ocr: the batch parser calls the sibling unlimited_ocr.py in its own scripts folder, wherever the plugin lives
+- docs, skills, tests, CHANGELOG and past release notes: placeholders replace the old folder, host and organisation names; two touched paragraphs are now one line each
+
+## [35.7.1](https://github.com/terrylica/cc-skills/compare/v35.7.0...v35.7.1) (2026-12-07)
+
+
+### Bug Fixes
+
+* **pushover-commander:** inbox ack endpoint, exact ids ([02a7405](https://github.com/terrylica/cc-skills/commit/02a740547dbd67fa6185b0452c021b8b97bf966b))
+
+The Pushover inbox reader never cleared the receive device's queue: every pull returned the same first 50 messages. Two causes, both fixed.
+
+The ack posted to /devices/&lt;id>/update_highest.json, a route Pushover does not have, so each ack failed with "resource not found". The documented endpoint (https://pushover.net/api/client) is update_highest_message.json.
+
+Message ids are above 2^53, and r.json() rounded them to the nearest double (stored ids ended in 00). The messages response is now parsed with the JSON source-text reviver (parseExactIds), which keeps id and umid as exact digit strings and throws instead of rounding when a runtime lacks the source text. highestId picks the batch maximum by BigInt and that exact string is sent.
+
+pull now appends only messages the inbox JSONL does not hold. New rows store string ids and match exactly; rows written by v35.7.0 hold a rounded number and match on the rounded id plus the same date and message text, and are left unchanged on disk. pull --json adds fetched, skipped_duplicates and acked_up_to.
+
+pushover_inbox.test.ts adds eight tests with ids above 2^53; the end-to-end case mocks fetch and asserts the posted URL and exact id. Against v35.7.0's code it posts 1210485779482763500 and fails.
+
+A live pull on 2026-12-07 acked 1210485779482763538 with status 1 and skipped all 50 queued messages as duplicates of the legacy rows.
+
+# [35.7.0](https://github.com/terrylica/cc-skills/compare/v35.6.1...v35.7.0) (2026-12-06)
+
+
+### Features
+
+* **tlg:** every sent footer ends with its own Telegram message ID ([82e9ce9](https://github.com/terrylica/cc-skills/commit/82e9ce97e53ee8c8101b0363aa536e1a8ff17763))
+
+The owner decided on 2026-12-06 that every footered tlg send shows its own Telegram message ID in the footer, so a reader can see the number on the message itself: `via Example Bot · bot:a1b2c3d4 · cc:00000000 · #12`. Telegram assigns the ID only after the send, so tg-cli sends as before, reads each message back, and edits it once to append ` · #<id>`, keeping the text and every entity byte-identical apart from the suffix (the footer's italic grows over it). A second read-back exits 1, naming the message, if the footer does not end with the ID or anything else changed; a failed edit leaves the sent message in the output.
+
+- scripts/msg-id.ts: stampMessageIds, stampedContent, stampProblem
+- scripts/split-message.ts: the splitter moved out of tg-cli.ts; each chunk of a split message now gets its own footer and room for the ID
+- session-footer.ts: the footer patterns accept the suffix; a caller's footer that already names an ID is refused
+- --no-msg-id skips the ID; --no-footer sends carry none
+- tests: scripted client for send, edit, read-back, split, both flags and edit failure
+- docs: plugin CLAUDE.md, send-message, send-media, draft-message; release notes 35.7.0
+
+## [35.6.1](https://github.com/terrylica/cc-skills/compare/v35.6.0...v35.6.1) (2026-12-05)
+
+
+### Bug Fixes
+
+* **gmail-commander:** no consent page without a client or a TTY ([ea48e31](https://github.com/terrylica/cc-skills/commit/ea48e31a39badae41127f81da360b8147cc04b1d))
+
+On 2026-12-05 an agent ran the gmail CLI in a loop over every token base. Two bases had a 2-byte `{}` app-credentials cache, written months earlier when their 1Password item had no client_id or client_secret: `saveAppCredentials` stringified undefined values, `loadAppCredentials` returned the truthy `{}`, and with no token `getAuthClient` built a consent URL without a client_id and ran `open` on it. Two "Error 400: invalid_request, Missing required parameter: client_id" tabs opened in the owner's Chrome from a non-interactive run, each waiting 120 s.
+
+- loadAppCredentials treats a cache without non-empty string client_id and client_secret as a miss, with one stderr line naming the file.
+- The 1Password path validates the item (clientFromOpItem): a missing or empty field throws an error naming the item UUID and the missing labels, never a value, and nothing is cached. saveAppCredentials refuses an incomplete pair.
+- getAuthClient refuses browser consent when stdin is not a TTY unless GMAIL_ALLOW_BROWSER_CONSENT=1, before any 1Password read or browser launch, and prints the account base and the `gmail auth` command to run in Orca's floating terminal (orca-float run).
+- assertConsentableClient: no consent URL is ever generated for an empty client_id or client_secret.
+- New `gmail auth` command: completes consent (or proves the token works) and prints the mailbox address.
+- Tests: auth.test.ts drives getAuthClient in a subprocess with a temp HOME and fake `op` and `open`; credential-source.test.ts covers the pure helpers.
+
+# [35.6.0](https://github.com/terrylica/cc-skills/compare/v35.5.0...v35.6.0) (2026-12-05)
+
+
+### Features
+
+* **chatgpt-archive:** share JSON source, headless-shell witness ([f35397a](https://github.com/terrylica/cc-skills/commit/f35397a2940b53c05492d0d44211f138f663ba71))
+
+ChatGPT's share page now returns a 2,938-byte shell to any non-browser client, so `share <url>` failed with "no streamController.enqueue(...) call found in the page". The owner chose (2026-12-05) ChatGPT's own share JSON, https://chatgpt.com/backend-api/share/&lt;id>, fetched with plain curl and no login, as the primary source, and the page rendered by Google's chrome-headless-shell under Vercel's agent-browser as the outside witness.
+
+- share: fetches the share JSON, stores it as share.json and re-reads it in the check; `share --json FILE` reads a saved one. The turbo-stream page decoder, its tests, the client-bootstrap scrub and `scrub-html` are removed.
+- witness-render: renders the share, visits every transcript turn (the page virtualises user turns as empty data-transcript-spacer placeholders), saves the transcript text as witness.txt and every image, inline SVG and canvas under assets/ with a SHA-256 manifest; checks the archive when the directory holds one. --no-sandbox is refused in code for anything but a chatgpt.com/share URL and is on by default only where AppArmor blocks Chrome's sandbox.
+- widgets: a &lt;CodeBlock> is code to &lt;/CodeBlock> or the end of the message (as ChatGPT renders it), fixing the two parse errors on that share.
+- witness: eight new named rules (katex_rendered, dil_link_title, link_nbsp, word_joiner, widget_table_row, widget_option_label, widget_count_caption, widget_text_value), each with accept and reject tests; no existing rule widened.
+- fixtures: the two owner shares as share JSON (xz) with headless-shell witnesses; per-rule counts re-pinned.
+- routing: firecrawl-research-patterns, research-archival and agent-reach send ChatGPT shares to chatgpt-archive and never to Firecrawl, Jina or agent-reach's web channel.
+
+The 276-node test share (2026-12-05): before, INCOMPLETE (2 widget parse errors, 41 unexplained witness lines); after, COMPLETE 28/28 and the witness AGREES, 3,987 lines, 0 unexplained.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+
 # [35.5.0](https://github.com/terrylica/cc-skills/compare/v35.4.2...v35.5.0) (2026-12-05)
 
 
@@ -3779,15 +4134,15 @@ Closes #41.
 
 fix(hooks): a quoted env assignment blinded four guards
 
-`GH_ORGS="Example Org" gh pr comment …` matched no command position and the citation guard silently ALLOWED it — the check was skipped entirely, before a body was even collected. Flagged when it defeated the review-round gate in #125; this fixes it at the source and at every other site of the same defect.
+`GH_ORGS="Acme Labs" gh pr comment …` matched no command position and the citation guard silently ALLOWED it — the check was skipped entirely, before a body was even collected. Flagged when it defeated the review-round gate in #125; this fixes it at the source and at every other site of the same defect.
 
-REPRODUCED, not inferred. The identical PR-review body is DENIED as `gh pr comment 12 --body '…'` and ALLOWED as `GH_ORGS="Example Org" gh pr comment 12 --body '…'`. `FOO=bar` works either way, which is exactly why every existing test case missed it.
+REPRODUCED, not inferred. The identical PR-review body is DENIED as `gh pr comment 12 --body '…'` and ALLOWED as `GH_ORGS="Acme Labs" gh pr comment 12 --body '…'`. `FOO=bar` works either way, which is exactly why every existing test case missed it.
 
 FOUR SITES, and the count came from widening the grep, not the first search. Searching for `\S*` found two. The defect is spelled three different ways:
 
 pretooluse-pr-citation-evidence-guard.ts:86 =\S*DENY BYPASS git-worktree-guard-patterns.ts:83 token-based DENY BYPASS lib/sigpipe-under-pipefail-detector:321 =[^ \t]* missed advisory devops-tools/…/1password-pattern-reminder.sh =\S* (ERE) missed advisory
 
-THE WORKTREE GUARD ONE IS THE WORST, and it was not on the original list. Its tokenizer splits on bare whitespace, so `GH_ORGS="Example Org" git checkout -b x` became ['GH_ORGS="Example', 'Org"', 'git', …]: the first token was consumed as an assignment, the second did not look like one, and the scan stopped with `Labs"` in the command position. The guard never saw `git` at all, so worktree-per-branch — a CRITICAL policy — went unenforced for any quoted assignment with a space. Confirmed by running its real tokenizer, not by reading it.
+THE WORKTREE GUARD ONE IS THE WORST, and it was not on the original list. Its tokenizer splits on bare whitespace, so `GH_ORGS="Acme Labs" git checkout -b x` became ['GH_ORGS="Acme', 'Labs"', 'git', …]: the first token was consumed as an assignment, the second did not look like one, and the scan stopped with `Labs"` in the command position. The guard never saw `git` at all, so worktree-per-branch — a CRITICAL policy — went unenforced for any quoted assignment with a space. Confirmed by running its real tokenizer, not by reading it.
 
 Two sites already had the correct idiom (headless-claude-p-patterns.ts, review-round-artifact.ts). Five hand-rolled command-position peelers now agree.
 

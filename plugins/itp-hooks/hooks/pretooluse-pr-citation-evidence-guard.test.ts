@@ -30,9 +30,9 @@ describe("surface scoping", () => {
     // body was even collected. Reproduced end-to-end: the identical body was DENIED unquoted and
     // ALLOWED with the quoted prefix. The unquoted case two lines down passes either way, which is
     // exactly why it never caught this.
-    ['GH_ORGS="Example Org" gh pr comment 12 --body \'x\'', true],
-    ["GH_ORGS='Example Org' gh pr review 12 -b 'x'", true],
-    ['env GH_ORGS="Example Org" sudo gh pr comment 12 --body \'x\'', true],
+    ['GH_ORGS="Acme Labs" gh pr comment 12 --body \'x\'', true],
+    ["GH_ORGS='Acme Labs' gh pr review 12 -b 'x'", true],
+    ['env GH_ORGS="Acme Labs" sudo gh pr comment 12 --body \'x\'', true],
     // THREE BYPASSES THAT EXISTED WHILE THIS FILE KEPT A PRIVATE COPY OF COMMAND_POSITION.
     // Each returned FALSE before the copy was deleted in favour of importing the shared pattern,
     // which means the citation requirement was skipped entirely, before a body was collected.

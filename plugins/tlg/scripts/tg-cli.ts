@@ -35,7 +35,7 @@ import { Logger, LogLevel } from "./vendor/telegram.js";
 import { StringSession } from "./vendor/telegram.js";
 import { OP_SA_TOKEN_UNCONFIGURED_HINT, resolveOpSaToken } from "./op-sa-token.ts";
 import { PROFILES_RELATIVE_PATH, unknownProfileMessage } from "./profile-hint.ts";
-import { applyFooter, FooterError, isBotSession, loadBotRegistry, resolveBot } from "./session-footer.ts";
+import { applyFooter, FooterError, isBotSession, loadBotRegistry, resolveBot, writesFooterLine } from "./session-footer.ts";
 import {
   badLinks,
   bareLinks,
@@ -48,6 +48,30 @@ import {
 } from "./safe-links.ts";
 import { climb, formatLine, type LineOptions, recordOf, viewOf } from "./message-format.ts";
 import { editableEntities, inputUserFromPeer, relinkedEntities, withExactLinkEntities } from "./link-entities.ts";
+import { describeStampFailures, stampMessageIds } from "./msg-id.ts";
+import {
+  deleteReport,
+  forwardReport,
+  MessageIdError,
+  parseMessageIds,
+  parseOptionalId,
+  splitForwardArgs,
+} from "./message-ids.ts";
+import {
+  bareNameAddresses,
+  describeBareNames,
+  type Member,
+  attnRefusal,
+  markdownIdLink,
+  MentionError,
+  mentionEntities,
+  mentionMarkup,
+  mentionUserIds,
+  parseAttnList,
+  storedMentionIds,
+  withAttn,
+} from "./mentions.ts";
+import { effectiveLen, footeredChunks, MSG_ID_ROOM } from "./split-message.ts";
 
 // ── Enums ─────────────────────────────────────────────────
 
@@ -114,9 +138,6 @@ const DEFAULT_PROFILE = LOADED_PROFILES.defaultProfile;
 const SESSION_DIR = join(homedir(), ".local/share/gramjs");
 const DEFAULT_OP_VAULT = "Claude Automation";
 
-// Telegram's hard limit is 4096 post-parse chars; 3900 leaves margin for a
-// "(Part i/n)" header prepended to continuation chunks.
-const TELEGRAM_MAX_PLAIN_CHARS = 3900;
 // A media caption's limit without Premium, and with it (Telegram's caption_length_limit_default / _premium).
 const TELEGRAM_MAX_CAPTION_CHARS = 1024;
 const TELEGRAM_MAX_CAPTION_CHARS_PREMIUM = 4096;
@@ -127,12 +148,6 @@ function captionTooLong(length: number, max: number): string {
     "own message (send --reply-to the file's id) or shorten the caption."
   );
 }
-const SPLIT_SEPARATORS = [
-  "\n\n━━━━━━━━━━━━━━\n\n",
-  "\n━━━━━━━━━━━━━━\n",
-  "\n\n",
-  "\n",
-] as const;
 
 // ── Errors ────────────────────────────────────────────────
 
@@ -261,81 +276,6 @@ function parseEntity(value: string): string | number {
   return /^-?\d+$/.test(value) ? Number(value) : value;
 }
 
-/** Approximate Telegram's post-parse char count for an HTML message. */
-function plainLen(html: string): number {
-  return html
-    .replace(/<[^>]+>/g, "")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&amp;/g, "&").length;
-}
-
-function effectiveLen(text: string, parseMode: string | undefined): number {
-  return parseMode === "html" ? plainLen(text) : text.length;
-}
-
-function trySplitAt(
-  message: string,
-  separator: string,
-  parseMode: string | undefined,
-  maxChars: number,
-): string[] | null {
-  const sections = message.split(separator);
-  const chunks: string[] = [];
-  let current: string[] = [];
-  const size = (parts: string[]): number => effectiveLen(parts.join(separator), parseMode);
-  for (const section of sections) {
-    if (effectiveLen(section, parseMode) > maxChars) {
-      return null;
-    }
-    if (current.length === 0) {
-      current = [section];
-    } else if (size([...current, section]) <= maxChars) {
-      current.push(section);
-    } else {
-      chunks.push(current.join(separator));
-      current = [section];
-    }
-  }
-  if (current.length > 0) {
-    chunks.push(current.join(separator));
-  }
-  return chunks;
-}
-
-/** Split a long message into Telegram-sendable chunks, preserving formatting. */
-function splitLongMessage(message: string, parseMode: string | undefined): string[] {
-  if (effectiveLen(message, parseMode) <= TELEGRAM_MAX_PLAIN_CHARS) {
-    return [message];
-  }
-  for (const sep of SPLIT_SEPARATORS) {
-    if (!message.includes(sep)) {
-      continue;
-    }
-    const chunks = trySplitAt(message, sep, parseMode, TELEGRAM_MAX_PLAIN_CHARS);
-    if (chunks !== null) {
-      return chunks;
-    }
-  }
-  process.stderr.write(
-    `Warning: no clean split boundary found; hard-chunking at ${TELEGRAM_MAX_PLAIN_CHARS} chars.\n`,
-  );
-  const out: string[] = [];
-  for (let i = 0; i < message.length; i += TELEGRAM_MAX_PLAIN_CHARS) {
-    out.push(message.slice(i, i + TELEGRAM_MAX_PLAIN_CHARS));
-  }
-  return out;
-}
-
-function annotatePart(chunk: string, index: number, total: number, parseMode: string | undefined): string {
-  if (total === 1) {
-    return chunk;
-  }
-  return parseMode === "html" ? `<i>(Part ${index}/${total})</i>\n\n${chunk}` : `(Part ${index}/${total})\n\n${chunk}`;
-}
-
 /** Append the session-reference footer (policy in session-footer.ts) unless opted out. */
 function withFooter(message: string, flags: Flags, mode: string | undefined): string {
   try {
@@ -384,6 +324,146 @@ export function exactOutgoing(client: TelegramClient, text: string, mode: string
   return formattingEntities === undefined
     ? { message: text, ...(mode ? { parseMode: mode } : {}) }
     : { message: raw, formattingEntities };
+}
+
+/** GramJS's HTML parser, taken from the client without changing the client's own parse mode. */
+function htmlParser(client: TelegramClient): { parse(text: string): [string, Api.TypeMessageEntity[]] } {
+  const c: any = client;
+  const previous = c._parseMode; // a parser class, which setParseMode would refuse to take back
+  c.setParseMode("html");
+  const parser = c.parseMode;
+  c._parseMode = previous;
+  return parser;
+}
+
+/**
+ * exactOutgoing, with each HTML id mention built by tg-cli itself: the text is parsed here and every tg://user link
+ * becomes an InputMessageEntityMentionName with a real InputUser (mentions.ts mentionEntities), sent as entities.
+ * GramJS's own conversion would drop a mention it cannot resolve silently, and puts an InputPeerUser where Telegram's
+ * schema has InputUser (mention-request.test.ts). A text without an id mention goes exactly as before.
+ */
+export async function outgoing(client: TelegramClient, text: string, mode: string | undefined): Promise<Outgoing> {
+  const out = exactOutgoing(client, text, mode);
+  if (mode !== "html" || !/tg:\/\/user\?id=\d+/.test(out.message)) {
+    return out;
+  }
+  const [raw, entities] = htmlParser(client).parse(out.message);
+  try {
+    const formattingEntities = await mentionEntities(entities, async (id) =>
+      inputUserFromPeer(await client.getInputEntity(Number(id) as any)),
+    );
+    return { message: raw, formattingEntities };
+  } catch (e) {
+    throw e instanceof MentionError ? new UsageError(`${e.message}; nothing was sent`) : e;
+  }
+}
+
+/**
+ * The people a message to this chat may address: the members of a group or supergroup (at most 200, no bots, not
+ * ourselves). A private chat or a broadcast channel has none to mention. Listing the members also loads them into
+ * GramJS's entity cache, which an id mention needs. A chat whose members cannot be listed (hidden members) gets an
+ * Advice line on stderr and no bare-name check.
+ */
+async function chatMembers(client: TelegramClient, peer: unknown): Promise<Member[]> {
+  let entity: any;
+  try {
+    entity = await client.getEntity(peer as any);
+  } catch {
+    return [];
+  }
+  if (entity instanceof Api.User || (entity instanceof Api.Channel && entity.broadcast)) {
+    return [];
+  }
+  try {
+    const list: any[] = await client.getParticipants(peer as any, { limit: 200 });
+    return list
+      .filter((u) => u instanceof Api.User && !u.bot && !u.deleted && !u.self)
+      .map((u) => ({ id: String(u.id), firstName: u.firstName ?? "", ...(u.username ? { username: u.username } : {}) }));
+  } catch (e) {
+    process.stderr.write(
+      `Advice: could not list the chat's members (${e instanceof Error ? e.message : String(e)}); the bare-name check was skipped.\n`,
+    );
+    return [];
+  }
+}
+
+/**
+ * Native mentions (mentions.ts), before anything is sent: put the --attn mentions in front of the text, refuse a text
+ * that addresses a chat member by bare name (unless --allow-bare-name), and make sure every tg://user mention resolves
+ * (GramJS would otherwise drop it silently). Returns the text to send and the user ids it must mention.
+ */
+async function prepareMentions(
+  client: TelegramClient,
+  peer: unknown,
+  text: string,
+  mode: string | undefined,
+  flags: Flags,
+): Promise<{ text: string; ids: string[] }> {
+  const md = mode === "html" ? "html" : "markdown";
+  const literal = md === "markdown" ? markdownIdLink(text) : undefined;
+  if (literal) {
+    throw new UsageError(
+      `"${literal}" would arrive as literal text: the default mode has no link syntax. Send with --html and <a href="tg://user?id=ID">Name</a>, or use --attn; nothing was sent`,
+    );
+  }
+  const members = await chatMembers(client, peer);
+  let composed = text;
+  try {
+    const markups: string[] = [];
+    for (const t of parseAttnList(flags.get("--attn") ?? "")) {
+      if (t.username || t.name) {
+        markups.push(mentionMarkup(t, md));
+        continue;
+      }
+      const user: any = await client.getEntity(Number(t.id) as any).catch(() => undefined);
+      if (!(user instanceof Api.User)) {
+        throw new MentionError(`cannot mention user ${t.id}: this account cannot see them (no shared chat)`);
+      }
+      markups.push(mentionMarkup(user.username ? { username: user.username } : { id: t.id as string, name: user.firstName || "" }, md));
+    }
+    composed = withAttn(text, markups);
+  } catch (e) {
+    throw e instanceof MentionError ? new UsageError(`${e.message}; nothing was sent`) : e;
+  }
+  if (!flags.has("--allow-bare-name")) {
+    const bare = bareNameAddresses(composed, members, md);
+    if (bare.length > 0) {
+      throw new UsageError(
+        `refusing to address a chat member by bare name: a plain name notifies nobody; nothing was sent.\n${describeBareNames(bare, members)}\n  --allow-bare-name sends it anyway`,
+      );
+    }
+  }
+  // Only HTML turns a tg://user link into a mention; markdown links were refused above.
+  const ids = md === "html" ? mentionUserIds(composed) : [];
+  for (const id of ids) {
+    try {
+      await client.getInputEntity(Number(id) as any);
+    } catch {
+      throw new UsageError(`cannot mention user ${id}: this account cannot see them (no shared chat); nothing was sent`);
+    }
+  }
+  return { text: composed, ids };
+}
+
+/** After a send: every id mention the text asked for must be stored as a mention; exit 1 naming any that is not. */
+async function checkedMentions(
+  client: TelegramClient,
+  peer: unknown,
+  msgIds: readonly number[],
+  wanted: readonly string[],
+  result: RunResult,
+): Promise<RunResult> {
+  if (wanted.length === 0) {
+    return result;
+  }
+  const msgs: any[] = await client.getMessages(peer as any, { ids: [...msgIds] });
+  const stored = new Set(msgs.filter(Boolean).flatMap((m) => storedMentionIds(m)));
+  const missing = wanted.filter((id) => !stored.has(id));
+  if (missing.length === 0) {
+    return result;
+  }
+  process.stderr.write(`Error: the message was sent, but Telegram did not store a mention of user(s) ${missing.join(", ")}; they were not notified.\n`);
+  return { ...result, exitCode: ExitCode.Failure };
 }
 
 /**
@@ -439,6 +519,39 @@ async function checkedResult(
   }
   process.stderr.write(`Error: Telegram stored a link that covers more than its URL; fix it with \`relink\`.\n${problems}\n`);
   return { ...result, exitCode: ExitCode.Failure };
+}
+
+/**
+ * Does this send stamp each message's own ID into its footer? Every footered send, unless --no-msg-id. A person's session
+ * with no CLAUDE_CODE_SESSION_ID writes no footer line (v3), so it has none to stamp.
+ */
+function stampsMsgId(flags: Flags): boolean {
+  const botFlags = { botName: flags.get("--bot-name"), botId: flags.get("--bot-id") };
+  return writesFooterLine(process.env, botFlags) && !flags.has("--no-footer") && !flags.has("--no-msg-id");
+}
+
+/**
+ * After a composed send: edit each footered message once so its footer ends with ` · #<id>` (msg-id.ts), then check its
+ * links. A message sent but not stamped stays in the result and is named on stderr, and the run exits 1.
+ */
+async function finishSend(
+  client: TelegramClient,
+  peer: unknown,
+  ids: readonly number[],
+  flags: Flags,
+  result: RunResult,
+  alsoCheck: readonly number[] = [],
+): Promise<RunResult> {
+  let failed = false;
+  if (stampsMsgId(flags)) {
+    const failures = describeStampFailures(await stampMessageIds(client as any, peer, ids), peer);
+    if (failures !== undefined) {
+      process.stderr.write(`Error: a sent message's footer does not carry its own message ID; the message itself was sent.\n${failures}\n`);
+      failed = true;
+    }
+  }
+  const checked = await checkedResult(client, peer, [...alsoCheck, ...ids], result);
+  return failed ? { ...checked, exitCode: ExitCode.Failure } : checked;
 }
 
 function entityLabel(entity: any, fallback: string): string {
@@ -505,6 +618,17 @@ function countFlag(flags: Flags, name: string, fallback: number): number {
   return n;
 }
 
+/** The ids among `ids` that read back as messages in `chat` (a deleted or foreign id reads back empty). */
+async function readableIds(client: TelegramClient, chat: string | number, ids: readonly number[]): Promise<Set<number>> {
+  if (ids.length === 0) {
+    return new Set();
+  }
+  const msgs: any[] = await client.getMessages(chat as any, { ids: [...ids] });
+  return new Set(
+    msgs.filter((m) => m && m.className !== "MessageEmpty" && typeof m.id === "number").map((m) => Number(m.id)),
+  );
+}
+
 /** One message by id, or undefined when it is deleted or not in this chat. */
 async function fetchMessage(client: TelegramClient, chat: string | number, id: number): Promise<any | undefined> {
   const r: any = await client.getMessages(chat as any, { ids: id });
@@ -525,10 +649,12 @@ const BOOLEAN_FLAGS = new Set([
   "--admins",
   "--no-media",
   "--no-footer",
+  "--no-msg-id",
   "--json",
   "--utc",
   "--replies",
   "--show-url",
+  "--allow-bare-name",
 ]);
 const FLAG_ALIASES: Record<string, string> = {
   "-c": "--caption",
@@ -621,30 +747,31 @@ interface Ctx {
 
 async function handleSend({ profile, pos, flags }: Ctx): Promise<RunResult> {
   const recipient = parseEntity(requirePos(pos, 0, "recipient"));
-  const text = requirePos(pos, 1, "message");
+  const given = requirePos(pos, 1, "message");
   const mode = htmlParseMode(flags);
-  const message = withFooter(text, flags, mode);
   const replyTo = optNum(flags, "--reply-to");
   const client = await connectAuthed(profile);
   try {
+    const { text, ids: mentionIds } = await prepareMentions(client, recipient, given, mode, flags);
     checkLinkedText(client, text, mode, flags);
-    const chunks = splitLongMessage(message, mode);
+    // Each chunk of a split message is a message of its own, with its own footer (and so its own ID).
+    const chunks = footeredChunks(text, mode, (c) => withFooter(c, flags, mode));
     const ids: number[] = [];
-    for (let i = 0; i < chunks.length; i += 1) {
-      const body = annotatePart(chunks[i] ?? "", i + 1, chunks.length, mode);
+    for (const body of chunks) {
       const sent: any = await client.sendMessage(recipient as any, {
-        ...(exactOutgoing(client, body, mode) as any),
+        ...((await outgoing(client, body, mode)) as any),
         ...(replyTo !== undefined ? { replyTo } : {}),
       });
       ids.push(Number(sent.id));
     }
     const replyNote = replyTo ? ` reply_to=${replyTo}` : "";
-    return await checkedResult(client, recipient, ids, {
+    const result = await finishSend(client, recipient, ids, flags, {
       text:
         chunks.length === 1
           ? `[${profile}] Sent to ${recipient}${replyNote}: id=${ids[0]}`
           : `[${profile}] Sent to ${recipient}${replyNote} in ${chunks.length} parts: ids=[${ids.join(", ")}]`,
     });
+    return await checkedMentions(client, recipient, ids, mentionIds, result);
   } finally {
     await client.disconnect();
   }
@@ -652,10 +779,13 @@ async function handleSend({ profile, pos, flags }: Ctx): Promise<RunResult> {
 
 async function handleDraft({ profile, pos, flags }: Ctx): Promise<RunResult> {
   const recipient = parseEntity(requirePos(pos, 0, "recipient"));
-  const message = requirePos(pos, 1, "message");
+  const given = requirePos(pos, 1, "message");
   const mode = htmlParseMode(flags);
   const client = await connectAuthed(profile);
   try {
+    // Checked against the chat the draft is for: its members are the people it may address.
+    const { text: message, ids: mentionIds } = await prepareMentions(client, recipient, given, mode, flags);
+    const chunks = footeredChunks(message, mode, (c) => withFooter(c, flags, mode));
     checkLinkedText(client, message, mode, flags);
     let label = String(recipient);
     try {
@@ -667,18 +797,17 @@ async function handleDraft({ profile, pos, flags }: Ctx): Promise<RunResult> {
     const header: any = await client.sendMessage(me.id, {
       ...(exactOutgoing(client, `<b>Draft → ${label}</b>`, "html") as any),
     });
-    const ids: number[] = [Number(header.id)];
-    const chunks = splitLongMessage(withFooter(message, flags, mode), mode);
-    for (let i = 0; i < chunks.length; i += 1) {
-      const sent: any = await client.sendMessage(me.id, {
-        ...(exactOutgoing(client, annotatePart(chunks[i] ?? "", i + 1, chunks.length, mode), mode) as any),
-      });
+    const ids: number[] = [];
+    for (const body of chunks) {
+      const sent: any = await client.sendMessage(me.id, { ...((await outgoing(client, body, mode)) as any) });
       ids.push(Number(sent.id));
     }
     const partsNote = chunks.length > 1 ? ` in ${chunks.length} parts` : "";
-    return await checkedResult(client, me.id, ids, {
+    // The header ("Draft → …") carries no footer: its links are checked, but only the draft's own messages are stamped.
+    const result = await finishSend(client, me.id, ids, flags, {
       text: `[${profile}] Draft for '${label}' saved to Saved Messages${partsNote} (${message.length} chars). Open Saved Messages → copy → paste into the target chat.`,
-    });
+    }, [Number(header.id)]);
+    return await checkedMentions(client, me.id, ids, mentionIds, result);
   } finally {
     await client.disconnect();
   }
@@ -697,12 +826,16 @@ async function handleSendFile({ profile, pos, flags }: Ctx): Promise<RunResult> 
     : withFooter(flags.get("--caption") ?? "", flags, htmlParseMode(flags)).replace(/^\n+/, "");
   // Telegram cuts nothing silently here: it refuses a caption over its limit (MEDIA_CAPTION_TOO_LONG) after the
   // upload. Check first, with the footer counted (an --html caption by its visible length).
-  const captionLen = caption ? effectiveLen(caption, htmlParseMode(flags)) : 0;
+  const captionLen = caption ? effectiveLen(caption, htmlParseMode(flags)) + (stampsMsgId(flags) ? MSG_ID_ROOM : 0) : 0;
   if (captionLen > TELEGRAM_MAX_CAPTION_CHARS_PREMIUM) {
     throw new UsageError(captionTooLong(captionLen, TELEGRAM_MAX_CAPTION_CHARS_PREMIUM));
   }
+  if (flags.get("--attn") !== undefined) {
+    throw new UsageError(attnRefusal("send-file") ?? "");
+  }
   const client = await connectAuthed(profile);
   try {
+    const { ids: mentionIds } = await prepareMentions(client, recipient, flags.get("--caption") ?? "", htmlParseMode(flags), flags);
     checkLinkedText(client, flags.get("--caption") ?? "", htmlParseMode(flags), flags);
     if (captionLen > TELEGRAM_MAX_CAPTION_CHARS) {
       const me: any = await client.getMe();
@@ -710,7 +843,7 @@ async function handleSendFile({ profile, pos, flags }: Ctx): Promise<RunResult> 
         throw new UsageError(captionTooLong(captionLen, TELEGRAM_MAX_CAPTION_CHARS));
       }
     }
-    const out = caption ? exactOutgoing(client, caption, htmlParseMode(flags)) : undefined;
+    const out = caption ? await outgoing(client, caption, htmlParseMode(flags)) : undefined;
     const sent: any = await client.sendFile(recipient as any, {
       file,
       ...(out
@@ -724,22 +857,28 @@ async function handleSendFile({ profile, pos, flags }: Ctx): Promise<RunResult> 
       videoNote: flags.has("--video-note"),
       forceDocument: flags.has("--document"),
     });
-    return await checkedResult(client, recipient, [Number(sent.id)], {
-      text: `[${profile}] Sent file to ${recipient}: ${basename(file)}`,
+    // Only a --no-footer file can lack a caption, and it is not stamped.
+    const result = await finishSend(client, recipient, [Number(sent.id)], flags, {
+      text: `[${profile}] Sent file to ${recipient}: ${basename(file)} id=${Number(sent.id)}`,
     });
+    return await checkedMentions(client, recipient, [Number(sent.id)], mentionIds, result);
   } finally {
     await client.disconnect();
   }
 }
 
 async function handleForward({ profile, pos }: Ctx): Promise<RunResult> {
-  const fromChat = parseEntity(requirePos(pos, 0, "from_chat"));
-  const ids = requirePos(pos, 1, "message_ids").split(",").map((x) => Number(x.trim()));
-  const toChat = parseEntity(requirePos(pos, 2, "to_chat"));
+  const args = splitForwardArgs(pos);
+  const fromChat = parseEntity(args.from);
+  const { ids } = args;
+  const toChat = parseEntity(args.to);
   const client = await connectAuthed(profile);
   try {
-    await client.forwardMessages(toChat as any, { messages: ids, fromPeer: fromChat as any });
-    return { text: `[${profile}] Forwarded ${ids.length} message(s) → ${toChat}` };
+    const sent: unknown[] = await client.forwardMessages(toChat as any, { messages: ids, fromPeer: fromChat as any });
+    // One entry per source chat, each a message or a list with a hole for every id Telegram did not forward.
+    const forwarded = sent.flat(2).filter((m: any) => m && typeof m.id === "number" && m.className !== "MessageEmpty");
+    const report = forwardReport(ids, forwarded.length, `[${profile}] ${fromChat} → ${toChat}`);
+    return { text: report.text, exitCode: report.ok ? ExitCode.Ok : ExitCode.Failure };
   } finally {
     await client.disconnect();
   }
@@ -748,18 +887,24 @@ async function handleForward({ profile, pos }: Ctx): Promise<RunResult> {
 async function handleEdit({ profile, pos, flags }: Ctx): Promise<RunResult> {
   const chat = parseEntity(requirePos(pos, 0, "chat"));
   const msgId = Number(requirePos(pos, 1, "message_id"));
-  const newText = requirePos(pos, 2, "new_text");
+  const given = requirePos(pos, 2, "new_text");
+  // --attn would put the mention in front and change the edited wording; inline anchors keep it (mentions.ts).
+  if (flags.get("--attn") !== undefined) {
+    throw new UsageError(attnRefusal("edit") ?? "");
+  }
   const client = await connectAuthed(profile);
   try {
+    const { text: newText, ids: mentionIds } = await prepareMentions(client, chat, given, htmlParseMode(flags), flags);
     checkLinkedText(client, newText, htmlParseMode(flags), flags);
-    const out = exactOutgoing(client, newText, htmlParseMode(flags));
+    const out = await outgoing(client, newText, htmlParseMode(flags));
     await client.editMessage(chat as any, {
       message: msgId,
       text: out.message,
       ...(out.parseMode ? { parseMode: out.parseMode as any } : {}),
       ...(out.formattingEntities ? { formattingEntities: out.formattingEntities } : {}),
     });
-    return await checkedResult(client, chat, [msgId], { text: `[${profile}] Edited message ${msgId} in ${chat}` });
+    const result = await checkedResult(client, chat, [msgId], { text: `[${profile}] Edited message ${msgId} in ${chat}` });
+    return await checkedMentions(client, chat, [msgId], mentionIds, result);
   } finally {
     await client.disconnect();
   }
@@ -768,7 +913,7 @@ async function handleEdit({ profile, pos, flags }: Ctx): Promise<RunResult> {
 /** Re-edit sent messages so each link covers exactly its URL; the text and other entities stay. */
 async function handleRelink({ profile, pos }: Ctx): Promise<RunResult> {
   const chat = parseEntity(requirePos(pos, 0, "chat"));
-  const ids = requirePos(pos, 1, "message_ids").split(",").map((x) => Number(x.trim()));
+  const ids = parseMessageIds(pos.slice(1));
   const client = await connectAuthed(profile);
   try {
     const msgs: any[] = await client.getMessages(chat as any, { ids });
@@ -804,12 +949,19 @@ async function handleRelink({ profile, pos }: Ctx): Promise<RunResult> {
 
 async function handleDelete({ profile, pos, flags }: Ctx): Promise<RunResult> {
   const chat = parseEntity(requirePos(pos, 0, "chat"));
-  const ids = requirePos(pos, 1, "message_ids").split(",").map((x) => Number(x.trim()));
+  const ids = parseMessageIds(pos.slice(1));
   const revoke = !flags.has("--self-only");
   const client = await connectAuthed(profile);
   try {
-    await client.deleteMessages(chat as any, ids, { revoke });
-    return { text: `[${profile}] Deleted ${ids.length} message(s) from ${chat} (for ${revoke ? "everyone" : "self"})` };
+    // Telegram skips an id it cannot delete without an error, so the count comes from reading the messages back.
+    const present = await readableIds(client, chat, ids);
+    if (present.size > 0) {
+      await client.deleteMessages(chat as any, [...present], { revoke });
+    }
+    const remaining = await readableIds(client, chat, [...present]);
+    const head = `[${profile}] ${chat} (for ${revoke ? "everyone" : "self"})`;
+    const report = deleteReport(ids, present, remaining, head);
+    return { text: report.text, exitCode: report.ok ? ExitCode.Ok : ExitCode.Failure };
   } finally {
     await client.disconnect();
   }
@@ -817,7 +969,7 @@ async function handleDelete({ profile, pos, flags }: Ctx): Promise<RunResult> {
 
 async function handlePin({ profile, pos, flags }: Ctx): Promise<RunResult> {
   const chat = parseEntity(requirePos(pos, 0, "chat"));
-  const msgId = pos[1] ? Number(pos[1]) : 0;
+  const msgId = parseOptionalId(pos.slice(1), "pin");
   const client = await connectAuthed(profile);
   try {
     if (flags.has("--unpin")) {
@@ -1475,11 +1627,20 @@ Messaging:   send <to> <text> [--html] [--reply-to ID] | draft <to> <text> [--ht
              [--bot-name N --bot-id ID]  an Orca bot's send (or ORCA_BOT_NAME / ORCA_BOT_ID): footer <name> · cc:<8 hex>
              [--bot-registry FILE]  (or TLG_BOT_REGISTRY) a TOML bot list ([[bot]] id, name): the name comes from the bot id
              send-file <to> <path> [-c CAP] [--html] [--voice|--video-note|--document]
-             forward <from> <ids> <to> | edit <chat> <id> <text> [--html]
-             relink <chat> <ids>   (make every link in sent messages cover exactly its URL)
+             forward <from> <ids...> <to> | edit <chat> <id> <text> [--html]
+             relink <chat> <ids...>   (make every link in sent messages cover exactly its URL)
+             --attn @user|ID|ID=Name[,…]  send and draft only: adds the mentions IN FRONT of the text (a mention
+             notifies, a plain name does not; a user without a username needs --html). For a name inside the
+             text, and for every edit, write <a href="tg://user?id=ID">Name</a> with --html (or @username)
+             where the name stands: the wording is kept. edit and send-file refuse --attn. send, draft, edit and send-file
+             captions refuse a text addressing a group member by bare first name ("Name, …") with no native
+             mention of them; --allow-bare-name sends it anyway
              send, draft, edit and send-file captions refuse a bare GitHub URL or #N outside a link label:
              write <a href="https://github.com/o/r/issues/36">Title (#36)</a>; --show-url sends it anyway
-             delete <chat> <ids> [--self-only] | pin <chat> [id] [--unpin] [--silent]
+             delete <chat> <ids...> [--self-only] | pin <chat> [id] [--unpin] [--silent]
+             <ids...> = message ids as separate arguments, comma-separated, or both (1 2 3 = 1,2,3); a bad or
+             repeated id stops the command before anything is done (exit 2). delete and forward print the count
+             done against the count asked and exit 1 when they differ
 Reading:     read <chat> [-n N] [--preview C] [--around ID | --after ID | --before ID] [--topic ID] [--json] [--utc]
              thread <chat> <id> [--depth N] [--replies] [--scan N] [--preview C] [--json] [--utc]
              search <q> [--chat C] [--from U] [-n N] [--preview C] [--json] [--utc]
@@ -1523,7 +1684,7 @@ if (import.meta.main) {
     .catch((error: unknown) => {
       const message = error instanceof Error ? error.message : String(error);
       process.stderr.write(`Error: ${message}\n`);
-      const code = error instanceof UsageError ? ExitCode.Usage : ExitCode.Failure;
+      const code = error instanceof UsageError || error instanceof MessageIdError ? ExitCode.Usage : ExitCode.Failure;
       process.exit(code);
     });
 }

@@ -14,15 +14,31 @@
 #   prompt    UserPromptSubmit — prompt mentions browser/Chrome work AND this session was not
 #             started with --mcp-config → stdout becomes context for Claude.
 #   pretool   PreToolUse(Bash) — the command takes the Allow-dialog route → additionalContext.
-# Each mode speaks at most once per session. Every invocation appends a trace line first.
+# Each mode speaks at most once per session, remembered by an empty marker file <session_id>.<mode>.
+#
+# Environment:
+#   BROWSER_MCP_REMINDER_TRACE=1      append one trace line per invocation to $state_dir/trace.log.
+#                                     Off by default: nothing reads it, and always-on it grew without
+#                                     bound (tens of MB within weeks; 2026-12-08).
+#   BROWSER_MCP_REMINDER_STATE_DIR    state folder override (tests); default below.
+#   BROWSER_MCP_REMINDER_STOP_PID     test seam for the ancestry walk (see launched_with_browser_config).
 set -euo pipefail
 
 mode="${1:-prompt}"
-state_dir="$HOME/.claude/hooks/state/browser-mcp-config-reminder"
+state_dir="${BROWSER_MCP_REMINDER_STATE_DIR:-$HOME/.claude/hooks/state/browser-mcp-config-reminder}"
 mkdir -p "$state_dir"
 input="$(cat)"
 session_id="$(jq -r '.session_id // empty' <<<"$input" 2>/dev/null || true)"
-printf '%s mode=%s session=%s\n' "$(date -u +%FT%TZ)" "$mode" "$session_id" >>"$state_dir/trace.log"
+if [ "${BROWSER_MCP_REMINDER_TRACE:-}" = 1 ]; then
+  printf '%s mode=%s session=%s\n' "$(date -u +%FT%TZ)" "$mode" "$session_id" >>"$state_dir/trace.log"
+fi
+
+# Prune this hook's own once-per-session markers older than 7 days. Only on UserPromptSubmit (far rarer than
+# PreToolUse Bash), one find, top level of $state_dir only, and only files named like a marker: never trace.log,
+# never a subfolder, never anything outside $state_dir. Advisory hook: a failed prune must not change the exit code.
+if [ "$mode" = prompt ] && [ -d "$state_dir" ]; then
+  find "$state_dir" -mindepth 1 -maxdepth 1 -type f \( -name '*.prompt' -o -name '*.pretool' \) -mtime +7 -delete 2>/dev/null || :
+fi
 
 # Was this Claude Code process started with --mcp-config <…mcp-browser.json>? Walk the ancestry.
 launched_with_browser_config() {

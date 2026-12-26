@@ -25,8 +25,9 @@ SCRIPT="$ROOT/scripts/tg-cli.ts"
 # Forward single message
 bun "$SCRIPT" forward <from_chat> <message_id> <to_chat>
 
-# Forward multiple messages (comma-separated IDs)
-bun "$SCRIPT" forward 2124832490 471920,471921 90417581
+# Forward multiple messages: the IDs go between the two chats, as separate arguments, commas, or both
+bun "$SCRIPT" forward <from_chat> 101 102 <to_chat>
+bun "$SCRIPT" forward <from_chat> 101,102 <to_chat>
 
 # Get message IDs first with read command
 bun "$SCRIPT" read <chat> -n 5
@@ -43,8 +44,10 @@ EOF
 | Parameter   | Type       | Description                    |
 | ----------- | ---------- | ------------------------------ |
 | from_chat   | string/int | Source chat                    |
-| message_ids | string     | Message ID(s), comma-separated |
+| message_ids | int...     | Message ID(s), spaces/commas   |
 | to_chat     | string/int | Destination chat               |
+
+The last argument is always the destination. The output is `forwarded N of M message(s) asked`; the command exits `1` when fewer were forwarded than asked and `2` (nothing forwarded) for a non-numeric, empty or repeated id.
 
 ## Post-Execution Reflection
 

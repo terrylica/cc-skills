@@ -133,9 +133,9 @@ test("a wrapped continuation line rejoins its own item rather than becoming a ne
 });
 
 test("ordered and lettered markers count as list items too", () => {
-  for (const marker of ["1.", "2)", "a.", "iv."]) {
-    const blocks = splitBodyIntoBlocks(`${marker} one\n${marker} two`);
-    expect(blocks[0]?.kind).toBe("list");
+  for (const [first, second] of [["1.", "2."], ["2)", "3)"], ["a.", "b."], ["A)", "B)"], ["i.", "ii."], ["1.", "1."]]) {
+    const blocks = splitBodyIntoBlocks(`${first} one\n${second} two`);
+    expect(blocks).toEqual([{ kind: "list", leadIn: null, items: [`${first} one`, `${second} two`] }]);
   }
 });
 
@@ -164,10 +164,11 @@ test("a numbered list that starts above 1 keeps its first number as start", () =
   expect(blocksToHtml(splitBodyIntoBlocks("3) third\n4) fourth"))).toContain('<ol start="3">\n<li>third</li>\n<li>fourth</li>\n</ol>');
 });
 
-test("a list mixing numbers and bullets stays a <ul> with its text unchanged", () => {
+test("a list mixing numbers and bullets stays a <ul>, and the numbered item shows its number and no bullet", () => {
   const html = blocksToHtml(splitBodyIntoBlocks("- first\n2. second"));
   expect(html).toContain("<ul>");
-  expect(html).toContain("<li>2. second</li>");
+  expect(html).toContain("<li>first</li>");
+  expect(html).toContain('<li style="list-style-type:none">2. second</li>'); // the number, and no bullet beside it
 });
 
 test("URLs inside list items are still linkified and text still escaped", () => {
@@ -256,12 +257,12 @@ function decodePart(mime: string, contentType: string): string {
 }
 
 /** A body shaped like the real client drafts: lead-in prose, then a list, then a closing line. */
-const CLINIC_BODY = [
+const SAMPLE_BODY = [
   "Hi {{CONTACT}} — three things from this morning, all checked before writing.",
   "",
-  "- Brianna's caveat is withdrawn; her recording was fine.",
+  "- Sam's caveat is withdrawn; the first copy was fine.",
   "- Three page defects, not two — I miscounted the first time.",
-  "- Tonsil values now print one way instead of eight.",
+  "- Table values now print one way instead of eight.",
   "",
   "Nothing here needs action from you today.",
 ].join("\n");
@@ -277,28 +278,28 @@ const assemble = (subject: string, md: string): string => {
 
 describe("end-to-end MIME assembly", () => {
   test("list bullets survive assembly as SEPARATE lines — the welded-paragraph defect", () => {
-    const plain = decodePart(assemble("Three things", CLINIC_BODY), 'text/plain; charset="UTF-8"');
+    const plain = decodePart(assemble("Three things", SAMPLE_BODY), 'text/plain; charset="UTF-8"');
     // The defect welded these into one run-on paragraph containing '. - '.
     expect(plain).not.toContain(". - ");
-    for (const bullet of ["Brianna's caveat", "Three page defects", "Tonsil values"]) {
+    for (const bullet of ["Sam's caveat", "Three page defects", "Table values"]) {
       const line = plain.split("\n").find((l) => l.includes(bullet));
       expect(line).toBeDefined();
       // each bullet is alone on its line, not carrying a sibling
-      expect(line!.includes("Three page defects") && line!.includes("Tonsil values")).toBe(false);
+      expect(line!.includes("Three page defects") && line!.includes("Table values")).toBe(false);
     }
   });
 
   test("the HTML part carries a real list, not paragraphs pretending to be one", () => {
-    const html = decodePart(assemble("Three things", CLINIC_BODY), 'text/html; charset="UTF-8"');
+    const html = decodePart(assemble("Three things", SAMPLE_BODY), 'text/html; charset="UTF-8"');
     expect(html).toContain("<ul>");
     expect(html.match(/<li>/g)).toHaveLength(3);
   });
 
   test("both alternatives carry the same three bullets — a fix to one part must not skip the other", () => {
-    const mime = assemble("Three things", CLINIC_BODY);
+    const mime = assemble("Three things", SAMPLE_BODY);
     const plain = decodePart(mime, 'text/plain; charset="UTF-8"');
     const html = decodePart(mime, 'text/html; charset="UTF-8"');
-    for (const bullet of ["Brianna", "Three page defects", "Tonsil values"]) {
+    for (const bullet of ["Sam", "Three page defects", "Table values"]) {
       expect(plain).toContain(bullet);
       expect(html).toContain(bullet);
     }
@@ -306,7 +307,7 @@ describe("end-to-end MIME assembly", () => {
 
   test("an em-dash Subject is RFC 2047 encoded in the header and decodes back intact", () => {
     const subject = "Correction — three things, one of them mine";
-    const mime = assemble(subject, CLINIC_BODY);
+    const mime = assemble(subject, SAMPLE_BODY);
     expect(mime).toContain("Subject: =?UTF-8?B?");
     expect(mime).not.toContain("â€”"); // the mojibake that actually shipped
     // The builder's own validator is the round-trip proof.
@@ -314,13 +315,13 @@ describe("end-to-end MIME assembly", () => {
   });
 
   test("an ASCII Subject is left alone rather than needlessly encoded", () => {
-    const mime = assemble("Plain ascii subject", CLINIC_BODY);
+    const mime = assemble("Plain ascii subject", SAMPLE_BODY);
     expect(mime).toContain("Subject: Plain ascii subject");
     expect(mime).not.toContain("=?UTF-8?B?");
   });
 
   test("the structure is a well-formed multipart/alternative with a closing boundary", () => {
-    const mime = assemble("Three things", CLINIC_BODY);
+    const mime = assemble("Three things", SAMPLE_BODY);
     const boundary = /boundary="(b[0-9a-f]{32})"/.exec(mime)?.[1];
     expect(boundary).toBeDefined();
     expect(mime.split(`--${boundary}`).length - 1).toBe(3); // two openers + the closer
@@ -339,17 +340,17 @@ describe("end-to-end MIME assembly", () => {
 describe("validateMimeBeforeUpload — proven in BOTH directions", () => {
   test("it PASSES a correctly assembled message", () => {
     const subject = "Correction — with an em dash";
-    expect(() => validateMimeBeforeUpload(assemble(subject, CLINIC_BODY), subject)).not.toThrow();
+    expect(() => validateMimeBeforeUpload(assemble(subject, SAMPLE_BODY), subject)).not.toThrow();
   });
 
   test("it THROWS when the Subject header is mojibake", () => {
     // Exactly the 2026-07-29 regression: UTF-8 bytes read as Latin-1 in a raw header.
-    const broken = assemble("x", CLINIC_BODY).replace("Subject: x", "Subject: Correction â€” three things");
+    const broken = assemble("x", SAMPLE_BODY).replace("Subject: x", "Subject: Correction â€” three things");
     expect(() => validateMimeBeforeUpload(broken, "Correction — three things")).toThrow(/LAYER 2 VALIDATION FAILED/);
   });
 
   test("it THROWS when the multipart boundary declaration is missing", () => {
-    const broken = assemble("x", CLINIC_BODY).replace('Content-Type: multipart/alternative; boundary=', "Content-Type: text/plain; x=");
+    const broken = assemble("x", SAMPLE_BODY).replace('Content-Type: multipart/alternative; boundary=', "Content-Type: text/plain; x=");
     expect(() => validateMimeBeforeUpload(broken, "x")).toThrow(/missing multipart\/alternative boundary/);
   });
 });

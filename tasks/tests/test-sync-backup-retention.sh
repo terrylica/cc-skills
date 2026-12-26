@@ -4,7 +4,7 @@
 # sync-hooks-to-settings.sh used to copy ~/.claude/settings.json on every release, even when there
 # was nothing to prune, and never removed the copies: 772 of them (22 MB) on one machine. It now
 # touches nothing when there is nothing to prune, and when it does copy, it shares the
-# CC_SKILLS_BACKUP_RETENTION cap (scripts/lib/backup-retention.sh) with sync-commands-to-settings.sh.
+# CC_SKILLS_BACKUP_RETENTION cap (scripts/lib/backup-retention.sh) with cleanup-copied-commands.sh.
 
 set -euo pipefail
 

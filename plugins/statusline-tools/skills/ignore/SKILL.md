@@ -33,7 +33,7 @@ Patterns use **substring matching**. A pattern matches if the workspace path con
 **Example**: Pattern `my-project` matches:
 
 - `/Users/user/projects/research-repo`
-- `/Users/user/work/research-repo.worktree-feature-x`
+- `~/work/research-repo.worktree-feature-x`
 - `/home/user/code/research-repo-v2`
 
 ## Ignore File Location

@@ -5,6 +5,13 @@
       "additionalProperties": false,
       "description": "Lossless extraction of a ChatGPT conversation (JSON + Markdown).",
       "properties": {
+        "--agent-browser": {
+          "description": "agent-browser binary (default: $CHATGPT_ARCHIVE_AGENT_BROWSER, then PATH)",
+          "type": "string",
+          "x-option-strings": [
+            "--agent-browser"
+          ]
+        },
         "--all": {
           "default": false,
           "description": "every conversation in the account",
@@ -28,11 +35,11 @@
             "--files"
           ]
         },
-        "--html": {
-          "description": "decode a saved page instead of fetching",
+        "--headless-shell": {
+          "description": "chrome-headless-shell binary (default: $CHATGPT_ARCHIVE_HEADLESS_SHELL, the fleet path, then PATH)",
           "type": "string",
           "x-option-strings": [
-            "--html"
+            "--headless-shell"
           ]
         },
         "--id": {
@@ -47,14 +54,6 @@
           "type": "boolean",
           "x-option-strings": [
             "--json"
-          ]
-        },
-        "--keep-bootstrap": {
-          "default": false,
-          "description": "keep the requesting client's IP/ids in raw.html",
-          "type": "boolean",
-          "x-option-strings": [
-            "--keep-bootstrap"
           ]
         },
         "--max": {
@@ -84,10 +83,27 @@
             "--mode"
           ]
         },
+        "--no-sandbox": {
+          "default": false,
+          "description": "run Chrome without its sandbox (chatgpt.com/share URLs only; default on where AppArmor blocks it)",
+          "type": "boolean",
+          "x-option-strings": [
+            "--no-sandbox"
+          ]
+        },
         "--out": {
+          "description": "directory for witness.txt, render.json and assets/ (an archive directory: it is then checked)",
           "type": "string",
           "x-option-strings": [
             "--out"
+          ]
+        },
+        "--sandbox": {
+          "default": false,
+          "description": "keep Chrome's sandbox even where AppArmor is detected",
+          "type": "boolean",
+          "x-option-strings": [
+            "--sandbox"
           ]
         },
         "--witness": {
@@ -101,10 +117,6 @@
           "type": "string",
           "x-positional": true
         },
-        "dst": {
-          "type": "string",
-          "x-positional": true
-        },
         "files": {
           "type": "string",
           "x-positional": true
@@ -114,22 +126,24 @@
           "type": "string",
           "x-positional": true
         },
-        "src": {
-          "type": "string",
-          "x-positional": true
-        },
         "target": {
           "description": "https://chatgpt.com/share/<id> or the bare id",
           "type": "string",
           "x-positional": true
         },
+        "url": {
+          "description": "https://chatgpt.com/share/<id> or the bare id",
+          "type": "string",
+          "x-positional": true
+        },
         "witness": {
-          "description": "Firecrawl markdown or a rendered DOM's text of the same share",
+          "description": "the rendered page's text of the same share (witness-render writes it)",
           "type": "string",
           "x-positional": true
         }
       },
       "required": [
+        "--out",
         "--out",
         "--out"
       ],

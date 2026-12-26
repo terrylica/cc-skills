@@ -14,17 +14,14 @@ Read and search Gmail programmatically via Claude Code.
 
 **CRITICAL**: You MUST complete this preflight checklist before running any Gmail commands. Do NOT skip steps.
 
-### Step 1: Check CLI Binary Exists
+### Step 1: Resolve the CLI entry point
 
 ```bash
-ls -la "$HOME/.claude/plugins/marketplaces/cc-skills/plugins/gmail-commander/scripts/gmail-cli/gmail" 2>/dev/null || echo "BINARY_NOT_FOUND"
+GMAIL_CLI="$(cc-plugin-root gmail-commander)/scripts/gmail-cli/gmail"
+[ -x "$GMAIL_CLI" ] || echo "LAUNCHER_NOT_FOUND"
 ```
 
-**If BINARY_NOT_FOUND**: Build it first:
-
-```bash
-cd ~/.claude/plugins/marketplaces/cc-skills/plugins/gmail-commander/scripts/gmail-cli && bun run build
-```
+`scripts/gmail-cli/gmail` is a tracked launcher, so it exists in every install, including a fresh one after a plugin update. It runs the compiled `gmail-bin` when that is built and newer than the sources, and `bun cli.ts` otherwise; the output and exit codes are the same. No build is needed. Building (`cd "$(dirname "$GMAIL_CLI")" && bun run build`) only trims about 4 MB of memory per run. **If LAUNCHER_NOT_FOUND**, the install is incomplete: reinstall the plugin rather than building by hand.
 
 ### Step 2: Check GMAIL_OP_UUID Environment Variable
 
@@ -88,7 +85,7 @@ echo "Token file: $([ -f "$TOKEN_FILE" ] && echo "EXISTS" || echo "MISSING")"
 echo "App credentials: $([ -f "$APP_CREDS" ] && echo "CACHED" || echo "MISSING — will need 1Password on first run")"
 ```
 
-**If token file is MISSING**: First run will open a browser for OAuth consent. This is expected. **If app credentials are MISSING**: 1Password will be called once to cache `client_id`/`client_secret`, then never again.
+**If token file is MISSING**: the account needs browser consent once. The CLI gives it only to an interactive terminal: from an agent's own shell it exits 1 without opening anything and prints the command to run instead, `gmail auth` in Orca's floating terminal (see [Auth Flow](#auth-flow-1password-is-one-time-only)). **If app credentials are MISSING**: 1Password will be called once to cache `client_id`/`client_secret`, then never again.
 
 ---
 
@@ -191,17 +188,17 @@ echo "GMAIL_OP_UUID: ${GMAIL_OP_UUID:-NOT_SET}"
 ### Setup Step 6: Test Connection
 
 ```bash
-GMAIL_OP_UUID="${GMAIL_OP_UUID}" $HOME/.claude/plugins/marketplaces/cc-skills/plugins/gmail-commander/scripts/gmail-cli/gmail list -n 1
+GMAIL_OP_UUID="${GMAIL_OP_UUID}" "$(cc-plugin-root gmail-commander)/scripts/gmail-cli/gmail" list -n 1
 ```
 
-**If OAuth prompt appears**: This is expected on first run. Browser will open for Google consent.
+**If the CLI says the account needs browser consent**: run the `gmail auth` command it prints in Orca's floating terminal; an agent's own shell is not interactive, so the CLI never opens a consent page from it.
 
 ---
 
 ## Gmail Commands (Only After Preflight Passes)
 
 ```bash
-GMAIL_CLI="$HOME/.claude/plugins/marketplaces/cc-skills/plugins/gmail-commander/scripts/gmail-cli/gmail"
+GMAIL_CLI="$(cc-plugin-root gmail-commander)/scripts/gmail-cli/gmail"
 
 # List recent emails
 $GMAIL_CLI list -n 10
@@ -268,6 +265,42 @@ $GMAIL_CLI draft-update <draft_id> --to "user@example.com" --from "me@example.co
   --subject "Same subject" --body-file ./revised-body.txt
 ```
 
+### Private addresses: mail only the owner reads
+
+The owner can list addresses whose mail an agent must never see. Mail to, from or forwarded from a listed address is skipped by every read path in this plugin: the `gmail` CLI (`list`, `search`, `read`, `export`, `drafts`, `--save-images`, `--save-attachments`, `draft --reply-to`), `gmail-draft.ts --reply-to`, the lingering-drafts check in `gmail-draft.ts`, `gmail-drafts-audit.ts`, `attribution-parse.ts --id`, and the Telegram bot (which reads through the CLI).
+
+**This is a rule in the tool, not a lock.** The OAuth token can still read every message. Only this plugin's own tools refuse, so never reach the mail another way (a raw API call, another client, the web UI through a browser) to get round it. When a tool refuses or leaves something out, tell the operator the count and stop; do not try to learn what it was.
+
+**The file**: `~/.claude/tools/gmail-private-addresses.txt`, kept private on the machine and never committed anywhere. Each line holds one bare address (`owner@example.com`, not `Name <owner@example.com>`). Blank lines and lines starting with `#` are ignored, and case does not matter. `GMAIL_PRIVATE_ADDRESSES_FILE` points the tools at another file, for tests only.
+
+```text
+# Mail to, from or forwarded from these addresses is for the owner only.
+owner@example.com
+```
+
+| State of the file                                      | What every tool does                                                    |
+| ------------------------------------------------------ | ----------------------------------------------------------------------- |
+| Does not exist                                         | Behaves as before: no screening, no extra API calls                     |
+| Exists and parses (even with no addresses)             | Screens as below                                                        |
+| Exists but cannot be read, or a line is not an address | Refuses with **exit 6**, before any token is used, naming only the line number |
+
+**What counts as private.** A message counts as private when a listed address appears in any of `From`, `To`, `Cc`, `Bcc`, `Reply-To`, `Sender`, `Return-Path`, `Delivered-To`, `X-Original-To`, `X-Gm-Original-To`, `X-Forwarded-To`, `X-Forwarded-For`, `X-Original-From`, `X-Original-Sender`, the `Resent-*` headers or `Subject`. Display names count too, including RFC 2047-encoded ones, so `"owner@example.com via Team" <team@example.org>` matches. Matching ignores case. A listed address also matches its plus-addressed forms (`owner+news@example.com`), and at gmail.com dots in the local part are ignored. **A thread that holds one private message is skipped whole.**
+
+**Metadata first.** A thread's headers are fetched without bodies or snippets, and the decision is made from them. Only a thread that passes has its snippets fetched, which are then scanned for a forwarded copy (`---------- Forwarded message --------- From: … <owner@example.com>`). A direct read also scans the fetched body before printing anything, and `export` drops the whole thread of any message whose body holds a forwarded copy. One limit remains: `read` scans only the body of the message it reads. A copy forwarded deep inside a sibling's body, past that sibling's snippet, therefore does not hide the message being read.
+
+| Path                                                  | Private mail                                                                                      |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `read`, `read --save-images/--save-attachments`       | Refused with **exit 5**; nothing is printed or downloaded, and the body is never fetched           |
+| `draft --reply-to`, `gmail-draft.ts --reply-to`       | Refused with **exit 5** before the parent's headers are read; no draft is made                    |
+| `attribution-parse.ts --id`                           | Refused with **exit 5** before the body is fetched                                                |
+| `list`, `search`, `drafts`                            | Left out; one stderr line gives the count (`2 messages left out: …`), never a subject or sender. `--json` stays a plain array |
+| `export`                                              | Left out of the file; the count goes to stderr                                                    |
+| `gmail-draft.ts` lingering check, `gmail-drafts-audit.ts` | Never compared with, listed, flagged or pruned; the count goes to stderr (the audit's JSON also has `withheld`) |
+| Bot `/inbox`, `/search`, `/digest`, `/drafts`         | Left out by the CLI                                                                               |
+| Bot `/read`, read button, free-text `read_email`      | Answered with "This message is private: only the owner reads it."                                 |
+
+The bot runs on its own host, so the list protects it only when the same file is on that host.
+
 ### `drafts --json` field names
 
 The identifier field is **`draftId`**, not `id`. A `.id` selector silently yields `null` for every row rather than erroring, so a jq pipeline built on it looks like it worked and hands you nothing:
@@ -309,6 +342,20 @@ The HTML part reads `The handbook says "<i>Every release needs two reviewers</i>
 - a `<q>` written inside a code span (`` `<q>` ``) is literal text, so writing about the element itself is safe;
 - links, `**bold**` and `*italic*` inside a quotation still render, but emphasis or a named link must open and close on the same side of the marker: `*he said <q>"yes"</q> loudly*` shows its asterisks, because the text is split at the quotation; the GitHub and Google link steps leave a marked quotation verbatim, as they leave `>` lines;
 - with `--html` the authored part is yours: the builder still strips the markers from the plain part and checks it, but does not check the authored html.
+
+### Lists: what gets a bullet, and what never does (since 2026-12-25)
+
+An ordinary paragraph is never a list, whatever word opens it: "Dr. Example,", "OK. We agree." and a lone "1. only one point" arrive as paragraphs, and so does a wrapped line that happens to begin that way. The builder asks for evidence:
+
+| In the body file | In the email |
+| --- | --- |
+| lines starting `- `, `* `, `+ ` or `• `, even one alone | a bulleted list; "Q1" or "(a)" after the bullet stays as written |
+| two or more numbers in sequence, `1. 2.` or `1) 2)`, starting at 1, opening the paragraph, or after a line ending in ":" | a numbered list |
+| numbers with gaps, `1. 3.`, or bracketed letters, `a) c)`, in one paragraph that they open, or after a line ending in ":" | a list that keeps the numbers or letters written |
+| two or more letters or Roman numerals in sequence, `a. b.` or `i. ii.`, placed the same way | a list that shows the letters and no bullet |
+| anything else | a paragraph |
+
+Three things to know when writing. A sentence wrapped so that one line begins "1." and a later one "2." cannot be told from a list, so write each paragraph as one line. Numbers with a blank line between them and a gap, `1.` then `3.`, stay paragraphs that show their numbers. A capital letter and a full stop can be an initial: a paragraph whose first line is "A. Example," is a salutation, "J. Example" above "K. Sample" is not a list, and an "A." "B." list after a lead-in line needs that line to end in ":". Two such lines whose initials happen to run A., B. do read as a lettered list, so write those names in full. For a list of one, write `- `; a `- ` opening a line always makes a bullet, a dash before a signature included. Put a blank line between a list and the paragraph after it, or that paragraph joins the last item. Before upload the builder compares the finished HTML with the body and refuses (exit 1, nothing uploaded, the message says what to change) when the list items differ in number, words or order, or a paragraph opening with a greeting or title did not arrive as a paragraph. In an authored `--html` part only a greeting of the body shown as a list item is refused. The rule: `scripts/body-lists.ts`. The CLI's own `gmail draft` makes no lists at all; it keeps your line breaks.
 
 ### The command
 
@@ -774,7 +821,14 @@ Network-layer errors (`ECONNREFUSED`, `ENOTFOUND`, etc.) are surfaced with their
 ### Auth Flow (1Password is one-time only)
 
 1. **First run**: 1Password is called to fetch `client_id`/`client_secret` → cached to `<uuid>.app-credentials.json`
-2. **First run**: Browser opens for Google OAuth consent → tokens saved to `<uuid>.json`
+2. **First run**: Browser opens for Google OAuth consent → tokens saved to `<uuid>.json`. Only in an interactive terminal (stdin is a TTY) or with `GMAIL_ALLOW_BROWSER_CONSENT=1`; anything else exits 1 with the command to run, and does not read 1Password first. An agent runs it in Orca's floating terminal, where the operator signs in:
+
+   ```bash
+   "$(cc-plugin-root orca-tools)/skills/floating-terminal/scripts/orca-float" run --title "Gmail consent" -- env GMAIL_OP_UUID=<uuid> "$GMAIL_CLI" auth
+   ```
+
+   A cached `<uuid>.app-credentials.json` without a non-empty `client_id` and `client_secret` (such as `{}`) is ignored with a stderr line naming it, and a 1Password item missing either field is an error naming the item and the missing labels: nothing is cached and no consent URL is built (2026-12-05, after an empty cache opened two `Error 400: invalid_request` consent pages from an agent loop).
+
 3. **All subsequent runs**: Reads cached files only — **no 1Password call, no browser**
 4. **Hourly refresher** (launchd): Keeps access_token alive by calling Google's token endpoint with the cached refresh_token
 
@@ -794,9 +848,9 @@ A refresh token in a Google OAuth app whose **publishing status is "Testing"** e
 # 1. Back up and remove the expired token
 mv ~/.claude/tools/gmail-tokens/<uuid>.json ~/.claude/tools/gmail-tokens/<uuid>.json.expired
 
-# 2. Run any gmail command — browser will open for OAuth consent
+# 2. Re-consent in a terminal the operator can see (Orca's floating terminal from an agent)
 #    (sign in with the SPECIFIC account that <uuid> maps to — see accounts.json labels)
-$GMAIL_CLI list -n 1
+"$(cc-plugin-root orca-tools)/skills/floating-terminal/scripts/orca-float" run --title "Gmail consent" -- env GMAIL_OP_UUID=<uuid> "$GMAIL_CLI" auth
 
 # 3. Verify the hourly refresher picks up the new token
 ~/.claude/automation/gmail-token-refresher/gmail-oauth-token-refresher 2>&1

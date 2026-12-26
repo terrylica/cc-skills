@@ -75,6 +75,12 @@ failure**. Added because the Subject-encoding function shipped with no test at a
   goes green — on evidence, not on an expiring record.
 - Escape hatch: `GMAIL_DRAFT_TEST_GATE_SKIP=1`.
 
+Since 2026-12-25 the gate also runs `body-lists.test.ts`, the suite for what counts as a list, and refuses when any of its suites is missing (`bun test` exits 0 when only some of the paths it is given exist).
+
+### Before upload — list items match the body (2026-12-25)
+
+`findListProblems` (`scripts/body-lists.ts`) reads the finished html before any Gmail call and refuses with exit 1 when its `<li>` items differ in number, words or order from the list items written in the body, or when a paragraph opening with a greeting or title is not a `<p>` with the same words. With `--html` it refuses only a greeting of the body shown as a list item. Why: the splitter took any one to three letters and a full stop for a list marker, so "Dr. Example," reached recipients with a bullet in front of it, and no check compared the structure of the html with the source. The item comparison shares its rule with the splitter, so it catches a renderer that disagrees with the rule; the greeting half uses its own word list and catches the rule itself going wrong again. Proven both ways: the builder's output passes, and the old rendering of a titled greeting is refused by both halves.
+
 ### Layer 4 — post-write read-back
 
 After creating a draft, `scripts/gmail-draft.ts` fetches it back and asserts the Subject header
@@ -155,10 +161,7 @@ A day after the hardening above, an email to the client was staged with three ev
 welded into one run-on paragraph and an em dash in the subject delivered as `â€”`. Both bugs were
 already fixed. Both fixes were already installed. Neither ran.
 
-**The nine hardening commits existed in exactly one place** — the installed marketplace clone at
-`~/.claude/plugins/marketplaces/cc-skills`. They were never pushed to origin and never present in the
-`~/work/cc-skills` checkout. The draft was staged by invoking the builder at the `~/work` path, nine
-commits behind, and it re-introduced both defects verbatim.
+**The nine hardening commits existed in exactly one place** — the installed marketplace clone at `~/.claude/plugins/marketplaces/cc-skills`. They were never pushed to origin and never present in the `~/work/cc-skills` checkout. The draft was staged by invoking the builder at the `~/work` path, nine commits behind, and it re-introduced both defects verbatim.
 
 Three separate things had to be true for that to reach a client, and each is now closed:
 

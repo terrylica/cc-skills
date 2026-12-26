@@ -45,7 +45,7 @@ else
     exit 0
 fi
 
-# Sync hooks / commands / enabled plugins from the freshly updated mirror.
+# Sync hooks / command-copy cleanup / enabled plugins from the freshly updated mirror.
 # These scripts are version-independent, so they run fine before the version bump.
 echo "→ Syncing hooks to settings.json..."
 if [[ -x "./scripts/sync-hooks-to-settings.sh" ]]; then
@@ -54,11 +54,11 @@ else
     echo "  ⚠ Hook sync script not found"
 fi
 
-echo "→ Syncing commands to ~/.claude/commands/..."
-if [[ -x "./scripts/sync-commands-to-settings.sh" ]]; then
-    ./scripts/sync-commands-to-settings.sh
+echo "→ Removing leftover skill copies from ~/.claude/commands/..."
+if [[ -x "./scripts/cleanup-copied-commands.sh" ]]; then
+    ./scripts/cleanup-copied-commands.sh
 else
-    echo "  ⚠ Command sync script not found"
+    echo "  ⚠ Command cleanup script not found"
 fi
 
 echo "→ Enabling new plugins in settings.json..."

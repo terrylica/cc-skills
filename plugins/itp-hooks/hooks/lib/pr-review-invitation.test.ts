@@ -45,7 +45,7 @@ describe("porcelain door", () => {
   it("BYPASS: a QUOTED assignment value containing a space", () => {
     // The inherited `\S*` pattern stopped at the first space, so this matched no command position
     // at all and the guard allowed it silently. review-round-artifact.ts:47-55 records the fix.
-    expect(blocking('GH_ORGS="Example Org" gh pr review 656 --request-changes')?.door).toBe("porcelain");
+    expect(blocking('GH_ORGS="Acme Labs" gh pr review 656 --request-changes')?.door).toBe("porcelain");
   });
 
   it("BYPASS: a command position after && , ; and a pipe", () => {

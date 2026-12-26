@@ -8,7 +8,7 @@ allowed-tools: Bash, Read, Grep, Glob
 
 Send files, photos, videos, voice notes, and documents from your personal Telegram account.
 
-> **Caption carries a session footer (project policy).** A file send gets the same provenance footer as a text send appended to its caption (or used as the caption if none is given), for all recipients. The footer is one italic line (`--context` is accepted and no longer shown); suppress it with `--no-footer` (refused for an Orca bot, whose name is in that line: `--bot-name` / `--bot-id` or `ORCA_BOT_NAME` / `ORCA_BOT_ID`). See [send-message](../send-message/SKILL.md#session-reference-footer-automatic--project-policy); logic in `scripts/session-footer.ts`.
+> **Caption carries a session footer (project policy).** A file send gets the same provenance footer as a text send appended to its caption (or used as the caption if none is given), for all recipients. The footer is one italic line (`--context` is accepted and no longer shown); suppress it with `--no-footer` (refused for an Orca bot, whose name is in that line: `--bot-name` / `--bot-id` or `ORCA_BOT_NAME` / `ORCA_BOT_ID`). The caption's footer ends with the file message's own ID (` · #<id>`), added by one edit after the upload, so the post shows Telegram's "edited" mark; `--no-msg-id` leaves it out. See [send-message](../send-message/SKILL.md#session-reference-footer-automatic--project-policy); logic in `scripts/session-footer.ts`.
 
 > **Caption links are made exact (automatic).** Each bare link in a caption gets an explicit link that ends where its URL ends, so it never swallows the Chinese text after it, and the command exits 1 if Telegram stored one that does. See [send-message](../send-message/SKILL.md#exact-links-automatic--no-link-may-swallow-chinese-text).
 
@@ -53,20 +53,23 @@ bun "$SCRIPT" send-file @username /path/to/video.mp4 --video-note
 EOF
 ```
 
+**Mentions in captions**: a caption that addresses a group member by bare first name is refused; write `@username`, or `<a href="tg://user?id=ID">Name</a>` with `--html` (send-file takes no `--attn`). See `send-message` SKILL.md "Native mentions".
+
 **Formatted captions**: pass `--html` (bold, code, links). The caption limit (1024, or 4096 with Premium) counts the visible text, not the tags.
 
 ## Parameters (tg-cli.ts)
 
-| Parameter      | Type       | Description                        |
-| -------------- | ---------- | ---------------------------------- |
-| recipient      | string/int | Username, phone, or chat ID        |
-| file           | path       | Local file path                    |
-| `-c/--caption` | string     | Caption text (HTML with `--html`)  |
-| `--html`       | flag       | Parse the caption as Telegram HTML |
-| `--show-url`   | flag       | Allow a bare GitHub URL or `#N`    |
-| `--voice`      | flag       | Send as voice note                 |
-| `--video-note` | flag       | Send as round video                |
-| `--document`   | flag       | Force document (no media preview)  |
+| Parameter           | Type       | Description                                       |
+| ------------------- | ---------- | ------------------------------------------------- |
+| recipient           | string/int | Username, phone, or chat ID                       |
+| file                | path       | Local file path                                   |
+| `-c/--caption`      | string     | Caption text (HTML with `--html`)                 |
+| `--html`            | flag       | Parse the caption as Telegram HTML                |
+| `--show-url`        | flag       | Allow a bare GitHub URL or `#N`                   |
+| `--allow-bare-name` | flag       | Allow a bare first name addressing a group member |
+| `--voice`           | flag       | Send as voice note                                |
+| `--video-note`      | flag       | Send as round video                               |
+| `--document`        | flag       | Force document (no media preview)                 |
 
 ## Supported Formats
 

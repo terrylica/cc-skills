@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # scripts/lib/backup-retention.sh — ONE home for the CC_SKILLS_BACKUP_RETENTION convention.
 #
-# The release sync scripts (sync-commands-to-settings.sh, sync-hooks-to-settings.sh) snapshot
+# The release sync scripts (cleanup-copied-commands.sh, sync-hooks-to-settings.sh) snapshot
 # user files under ~/.claude/backups/ before they change them. Without a cap those snapshots grow
 # without bound: 497 command snapshots / 986 MB (2026-09-01) and 772 settings.json copies / 22 MB
 # (2026-10-04, issue #218) were measured on one machine. Both scripts keep the newest

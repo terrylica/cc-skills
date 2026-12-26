@@ -83,7 +83,7 @@ const CITATION_OK = {
  */
 // THIS FILE USED TO KEEP ITS OWN COPY OF THE COMMAND-POSITION PATTERN, AND THE COPY DRIFTED.
 //
-// The quoted-assignment fix (`GH_ORGS="Example Org" gh …`) was made here and in review-round-artifact
+// The quoted-assignment fix (`GH_ORGS="Acme Labs" gh …`) was made here and in review-round-artifact
 // independently, so both copies happened to carry it. Two LATER corrections landed only in the
 // other copy, and this guard silently ALLOWED all three of these — measured, not argued:
 //

@@ -19,7 +19,71 @@ import { writeFile } from "node:fs/promises";
 import { gmail } from "../vendor/googleapis-gmail.js";
 import type { gmail_v1 } from "@googleapis/gmail";
 import { getAuthClient } from "./auth.ts";
+import {
+  PrivateMessageError,
+  SCREEN_HEADERS,
+  assertMessageNotPrivate,
+  loadPrivateAddresses,
+  payloadText,
+  privateThreads,
+  screening,
+  textIsPrivate,
+  withheldLine,
+  type PrivateAddresses,
+  type ThreadSource,
+} from "./private-addresses.ts";
 import type { Attachment, Email, InlineImage, ListOptions, SearchOptions, ExportOptions } from "./types.ts";
+
+/**
+ * A ThreadSource over the googleapis client, for the private-address screen. The header call asks
+ * for format=metadata with only the screened headers and, through `fields`, no snippet, so a
+ * private message's snippet never reaches this process.
+ */
+export function clientThreadSource(client: gmail_v1.Gmail): ThreadSource {
+  return {
+    async headers(threadId) {
+      const res = await client.users.threads.get({
+        userId: "me",
+        id: threadId,
+        format: "metadata",
+        metadataHeaders: SCREEN_HEADERS,
+        fields: "messages(id,payload/headers)",
+      });
+      return (res.data.messages ?? []).map((m) => m.payload?.headers ?? []);
+    },
+    async snippets(threadId) {
+      const res = await client.users.threads.get({ userId: "me", id: threadId, format: "minimal", fields: "messages(id,snippet)" });
+      return (res.data.messages ?? []).map((m) => m.snippet ?? "");
+    },
+    async threadOf(messageId) {
+      const res = await client.users.messages.get({ userId: "me", id: messageId, format: "minimal", fields: "id,threadId" });
+      if (!res.data.threadId) throw new Error(`message ${messageId} has no thread id; cannot screen it, so it is not shown`);
+      return res.data.threadId;
+    },
+  };
+}
+
+/** Default report of what a list left out: one count line on stderr, never a subject or sender. */
+export function reportWithheld(count: number): void {
+  if (count > 0) console.error(withheldLine(count));
+}
+
+/**
+ * Drop every listed message whose thread is private. Returns the ids to fetch and how many were
+ * left out. With no list in force, returns every id untouched and makes no extra call.
+ */
+async function screenListed(
+  client: gmail_v1.Gmail,
+  refs: gmail_v1.Schema$Message[],
+  list: PrivateAddresses | null,
+): Promise<{ ids: string[]; withheld: number }> {
+  const all = refs.filter((m) => m.id);
+  if (!screening(list)) return { ids: all.map((m) => m.id!), withheld: 0 };
+  const hidden = await privateThreads(clientThreadSource(client), all.map((m) => m.threadId ?? ""), list);
+  // A ref with no thread id cannot be screened, so it is left out too.
+  const kept = all.filter((m) => m.threadId && !hidden.has(m.threadId));
+  return { ids: kept.map((m) => m.id!), withheld: all.length - kept.length };
+}
 
 /**
  * Create authenticated Gmail API service
@@ -203,28 +267,32 @@ async function fetchMessages(
  * List recent emails
  */
 export async function listEmails(client: gmail_v1.Gmail, options: ListOptions): Promise<Email[]> {
+  const list = loadPrivateAddresses();
   const res = await client.users.messages.list({
     userId: "me",
     maxResults: options.maxResults,
     ...(options.labelIds ? { labelIds: options.labelIds } : {}),
   });
 
-  const messageIds = res.data.messages?.map((m: gmail_v1.Schema$Message) => m.id ?? "").filter(Boolean) ?? [];
-  return fetchMessages(client, messageIds);
+  const { ids, withheld } = await screenListed(client, res.data.messages ?? [], list);
+  (options.onWithheld ?? reportWithheld)(withheld);
+  return fetchMessages(client, ids);
 }
 
 /**
  * Search emails using Gmail query syntax
  */
 export async function searchEmails(client: gmail_v1.Gmail, options: SearchOptions): Promise<Email[]> {
+  const list = loadPrivateAddresses();
   const res = await client.users.messages.list({
     userId: "me",
     q: options.query,
     maxResults: options.maxResults,
   });
 
-  const messageIds = res.data.messages?.map((m) => m.id!) ?? [];
-  return fetchMessages(client, messageIds);
+  const { ids, withheld } = await screenListed(client, res.data.messages ?? [], list);
+  (options.onWithheld ?? reportWithheld)(withheld);
+  return fetchMessages(client, ids);
 }
 
 /**
@@ -237,11 +305,16 @@ export async function searchEmails(client: gmail_v1.Gmail, options: SearchOption
  * a generic "Email not found" regardless of the real cause.
  */
 export async function readEmail(client: gmail_v1.Gmail, messageId: string): Promise<Email | null> {
+  // Private addresses: screen the thread from metadata BEFORE the body is fetched, then scan the
+  // fetched body for a forwarded copy before anything is returned. Throws PrivateMessageError.
+  const list = loadPrivateAddresses();
+  await assertMessageNotPrivate(clientThreadSource(client), messageId, list);
   const res = await client.users.messages.get({
     userId: "me",
     id: messageId,
     format: "full",
   });
+  if (textIsPrivate(payloadText(res.data.payload), list)) throw new PrivateMessageError(messageId);
   return formatMessage(res.data, true);
 }
 
@@ -262,14 +335,18 @@ export async function exportEmails(
   options: ExportOptions,
   onProgress?: (current: number, total: number) => void
 ): Promise<Email[]> {
+  const list = loadPrivateAddresses();
   const res = await client.users.messages.list({
     userId: "me",
     q: options.query,
     maxResults: options.maxResults,
   });
 
-  const messageIds = res.data.messages?.map((m) => m.id!) ?? [];
+  const screened = await screenListed(client, res.data.messages ?? [], list);
+  const messageIds = screened.ids;
+  let withheld = screened.withheld;
   const emails: Email[] = [];
+  const bodyPrivate = new Set<string>();
 
   for (let i = 0; i < messageIds.length; i++) {
     const messageId = messageIds[i];
@@ -279,9 +356,19 @@ export async function exportEmails(
       id: messageId,
       format: "full",
     });
-    emails.push(formatMessage(msg.data, true));
     onProgress?.(i + 1, messageIds.length);
+    // A forwarded copy of private mail inside a body makes its whole thread private: left out, counted.
+    if (textIsPrivate(payloadText(msg.data.payload), list)) {
+      bodyPrivate.add(msg.data.threadId ?? "");
+      continue;
+    }
+    emails.push(formatMessage(msg.data, true));
   }
+  const kept = emails.filter((e) => !bodyPrivate.has(e.threadId));
+  withheld += messageIds.length - kept.length;
+  emails.length = 0;
+  emails.push(...kept);
+  (options.onWithheld ?? reportWithheld)(withheld);
 
   await writeFile(options.outputPath, JSON.stringify(emails, null, 2), "utf-8");
 

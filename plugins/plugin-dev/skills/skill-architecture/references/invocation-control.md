@@ -73,7 +73,7 @@ The cc-skills marketplace originally used a separate `commands/` directory along
 2. **Sync bugs**: `Skill()` invocations returned "Unknown skill" when only the command copy existed
 3. **Maintenance burden**: Two files to update for every change
 
-Now, `skills/<name>/SKILL.md` is the single source of truth. The `sync-commands-to-settings.sh` script reads from `skills/` directly.
+Now, `skills/<name>/SKILL.md` is the single source of truth. Nothing copies skills into `~/.claude/commands/` any more (see `scripts/cleanup-copied-commands.sh`); the plugin exposes each skill as `<plugin>:<name>`.
 
 See the [migration commit](https://github.com/terrylica/cc-skills/commit/f63794d5602ac1d59ab14a668f4001950d51ea03) for full context.
 

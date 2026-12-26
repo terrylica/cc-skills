@@ -182,8 +182,8 @@ function cloneRemoteSlugs(dir: string): string[] {
  * recorded self-review was invisible and the only way through was an override that asks the operator.
  *
  * Returns null when cwd's own repository already has a remote with that slug (nothing to change), and
- * when no clone is found. Candidates are the operator's fixed layout -- `~/work/<repo>`,
- * `~/work/quant/<repo>`, `~/gh/<org>/<repo>` -- main clones only (a `.git` directory; linked worktrees
+ * when no clone is found. Candidates are `<root>/<repo>` for each root in the colon-separated `CC_WORKSPACE_ROOTS`
+ * (`~` is the home given), and `~/gh/<org>/<repo>` -- main clones only (a `.git` directory; linked worktrees
  * are reached through `worktreeForBranch` on the clone). Any remote may match, not only `origin`
  * (a clone whose only remote is named `github` must still match).
  */
@@ -196,7 +196,11 @@ export function localCloneForRepo(repoFlag: string, cwd: string, home: string = 
   } catch {
     // cwd is not a repository: look for the clone anyway
   }
-  const roots = [join(home, "eon"), join(home, "work", "quant")];
+  const roots = (process.env.CC_WORKSPACE_ROOTS ?? "")
+    .split(":")
+    .map((p) => p.trim())
+    .filter(Boolean)
+    .map((p) => (p === "~" || p.startsWith("~/") ? join(home, p.slice(2)) : p));
   try {
     for (const org of readdirSync(join(home, "gh"), { withFileTypes: true })) {
       if (org.isDirectory()) roots.push(join(home, "gh", org.name));

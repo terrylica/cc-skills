@@ -11,9 +11,9 @@
 
 ## Quick navigation
 
-Jump directly to any of the 56 registered markers below. Markers are listed alphabetically within each lifecycle layer.
+Jump directly to any of the 61 registered markers below. Markers are listed alphabetically within each lifecycle layer.
 
-**Runtime-hook markers** (49; consumed by Pre/PostToolUse hooks via iter-107 helper on every Write/Edit/Bash invocation):
+**Runtime-hook markers** (54; consumed by Pre/PostToolUse hooks via iter-107 helper on every Write/Edit/Bash invocation):
 
 - [`ALLOW-LEGACY-TS`](#allow-legacy-ts)
 - [`ASK-OPTION-NEWLINE-OK`](#ask-option-newline-ok)
@@ -35,10 +35,13 @@ Jump directly to any of the 56 registered markers below. Markers are listed alph
 - [`HAIKU-MONITOR-SKIP`](#haiku-monitor-skip)
 - [`HEADLESS-P-OK`](#headless-p-ok)
 - [`HTML-MEASURE-OK`](#html-measure-ok)
+- [`IMSG-RAW-SEND-OK`](#imsg-raw-send-ok)
 - [`INIT-MONOLITH-OK`](#init-monolith-ok)
 - [`INLINE-IGNORE-OK`](#inline-ignore-ok)
 - [`INVENTED-FALLBACK-OK`](#invented-fallback-ok)
+- [`LARK-RAW-SEND-OK`](#lark-raw-send-ok)
 - [`LEAK-TAXONOMY-OK`](#leak-taxonomy-ok)
+- [`LONG-JOB-OK`](#long-job-ok)
 - [`MANUAL-PAT-PAGE-OK`](#manual-pat-page-ok)
 - [`MD-HARD-WRAP-OK`](#md-hard-wrap-ok)
 - [`MD-TABLE-OK`](#md-table-ok)
@@ -47,6 +50,7 @@ Jump directly to any of the 56 registered markers below. Markers are listed alph
 - [`PII-GATE-OK`](#pii-gate-ok)
 - [`PII-SCAN-OK`](#pii-scan-ok)
 - [`PKILL-OPTION-ORDER-OK`](#pkill-option-order-ok)
+- [`PLAIN-TIMEOUT-OK`](#plain-timeout-ok)
 - [`PR-CITATION-OK`](#pr-citation-ok)
 - [`PROCESS-STORM-OK`](#process-storm-ok)
 - [`PTH-OK`](#pth-ok)
@@ -64,6 +68,7 @@ Jump directly to any of the 56 registered markers below. Markers are listed alph
 - [`STALE-CHECKOUT-OK`](#stale-checkout-ok)
 - [`TCC-ORDERING-OK`](#tcc-ordering-ok)
 - [`UV-OK`](#uv-ok)
+- [`UV-PYTHON-OK`](#uv-python-ok)
 
 **Audit-task markers** (7; consumed by `tasks/` audit scripts once per release-preflight):
 
@@ -92,7 +97,7 @@ The marketplace honors two FAMILIES of escape-hatch markers — RUNTIME-HOOK mar
 - **iter-111 informational** (release preflight Check 4t): every producer-side marker token written in any marketplace file must appear in the canonical registry. Unregistered tokens are flagged as POTENTIAL TYPOS.
 - **iter-113 informational** (release preflight Check 4u): the on-disk `docs/marketplace-escape-hatch-marker-reference.md` (this file) must be in sync with the canonical registry source. Drift is reported via the iter-113 doc-drift detector.
 
-## Runtime-hook marker catalog (49 registered markers consumed by iter-107 shared helper)
+## Runtime-hook marker catalog (54 registered markers consumed by iter-107 shared helper)
 
 These markers are honored by PreToolUse/PostToolUse hooks at runtime — they suppress a specific hook's enforcement for a specific file or command. Detection runs on EVERY matching tool invocation.
 
@@ -436,6 +441,23 @@ These markers are honored by PreToolUse/PostToolUse hooks at runtime — they su
 # HTML-MEASURE-OK
 ```
 
+## `IMSG-RAW-SEND-OK`
+
+| Field | Value |
+| ----- | ----- |
+| **Consumer hook** | `plugins/itp-hooks/hooks/pretooluse-imessage-raw-send-guard.ts` |
+| **Case-sensitivity mode** | `CASE_SENSITIVE` |
+| **Window-semantics mode** | `FILE_WIDE` |
+| **Reason policy** | Reason required after colon — minimum 10 characters |
+
+**What it does**: Suppress the iMessage raw-send guard (pretooluse-imessage-raw-send-guard.ts), which DENIES a Bash command that sends an iMessage or SMS around tlg's imsg-say: `imsg send` and its other outgoing subcommands (edit, react, tapback, typing, unsend included), `imessage-reply` without --dry-run, `osascript` telling Messages to send, `shortcuts run` of a messaging shortcut, or interpreter code running one of those, also behind uv run, npx, find -exec, eval, a pipe into a shell, $(which imsg) or an alias. Every agent-sent iMessage carries the provenance footer with its im: reference, a ledger line and a chat.db confirmation, and only imsg-say does all three (owner, 2026-12-13). Write `# IMSG-RAW-SEND-OK: <reason of 10+ characters>` anywhere in the command; the use and the reason are logged. Prefer `bun "$(cc-plugin-root tlg)/scripts/imsg-say.ts" send|reply ...`.
+
+**Example usage**:
+
+```
+# IMSG-RAW-SEND-OK: explain the deliberate exception here in at least 10 characters
+```
+
 ## `INIT-MONOLITH-OK`
 
 | Field | Value |
@@ -487,6 +509,23 @@ These markers are honored by PreToolUse/PostToolUse hooks at runtime — they su
 # INVENTED-FALLBACK-OK
 ```
 
+## `LARK-RAW-SEND-OK`
+
+| Field | Value |
+| ----- | ----- |
+| **Consumer hook** | `plugins/itp-hooks/hooks/pretooluse-lark-raw-send-guard.ts` |
+| **Case-sensitivity mode** | `CASE_SENSITIVE` |
+| **Window-semantics mode** | `FILE_WIDE` |
+| **Reason policy** | Reason required after colon — minimum 10 characters |
+
+**What it does**: Suppress the Lark raw-send guard (pretooluse-lark-raw-send-guard.ts), which DENIES a Bash command that posts a Lark message as the owner around tlg's lark-say: `lark-cli im +messages-send` or `+messages-reply` as the user or with no --as, `lark-cli api POST /open-apis/im/v1/messages...` the same way, the owner's local lark-send.mjs, lark-msg.mjs send|reply|quote|thread and mcp-call.mjs call im.v1.message.create|reply, or interpreter code running one of those, also behind runners, a pipe into a shell, $(which lark-cli) or an alias. Every agent-sent Lark message posted as the owner carries the italic provenance footer with its lk: reference, a ledger line and a read-back confirmation, and only lark-say does all three (owner, 2026-12-13). `--as bot` and `--dry-run` pass without it. Write `# LARK-RAW-SEND-OK: <reason of 10+ characters>` anywhere in the command; the use and the reason are logged. Prefer `bun "$(cc-plugin-root tlg)/scripts/lark-say.ts" send|reply ...`.
+
+**Example usage**:
+
+```
+# LARK-RAW-SEND-OK: explain the deliberate exception here in at least 10 characters
+```
+
 ## `LEAK-TAXONOMY-OK`
 
 | Field | Value |
@@ -502,6 +541,23 @@ These markers are honored by PreToolUse/PostToolUse hooks at runtime — they su
 
 ```
 # LEAK-TAXONOMY-OK
+```
+
+## `LONG-JOB-OK`
+
+| Field | Value |
+| ----- | ----- |
+| **Consumer hook** | `plugins/itp-hooks/hooks/pretooluse-long-job-pueue-guard.ts` |
+| **Case-sensitivity mode** | `CASE_SENSITIVE` |
+| **Window-semantics mode** | `FILE_WIDE` |
+| **Reason policy** | Reason required after colon — minimum 10 characters |
+
+**What it does**: Suppress the long-job guard (pretooluse-long-job-pueue-guard.ts), active only on a host that opts in (ITP_HOOKS_REQUIRE_PUEUE=1 or an itp-hooks/require-pueue config file), which DENIES a training or backfill script, a whole-suite pytest, `cargo build --release` or a long download started outside pueue. Write `# LONG-JOB-OK: <reason of 10+ characters>` anywhere in the command; the use is logged. Prefer `pueue add -- memjob <command>`.
+
+**Example usage**:
+
+```
+# LONG-JOB-OK: explain the deliberate exception here in at least 10 characters
 ```
 
 ## `MANUAL-PAT-PAGE-OK`
@@ -638,6 +694,23 @@ These markers are honored by PreToolUse/PostToolUse hooks at runtime — they su
 
 ```
 # PKILL-OPTION-ORDER-OK: explain the deliberate exception here in at least 10 characters
+```
+
+## `PLAIN-TIMEOUT-OK`
+
+| Field | Value |
+| ----- | ----- |
+| **Consumer hook** | `plugins/itp-hooks/hooks/pretooluse-plain-timeout-guard.ts` |
+| **Case-sensitivity mode** | `CASE_SENSITIVE` |
+| **Window-semantics mode** | `FILE_WIDE` |
+| **Reason policy** | Reason required after colon — minimum 10 characters |
+
+**What it does**: Suppress the plain-timeout guard (pretooluse-plain-timeout-guard.ts), which DENIES a Bash command that runs `timeout` or `gtimeout` without `--foreground`: a plain timeout puts its child in a new process group, so an interrupt no longer reaches the child. Write `# PLAIN-TIMEOUT-OK: <reason of 10+ characters>` anywhere in the command; the use is logged. Prefer `timeout --foreground <duration> <command>`, or background the command and kill it by PID.
+
+**Example usage**:
+
+```
+# PLAIN-TIMEOUT-OK: explain the deliberate exception here in at least 10 characters
 ```
 
 ## `PR-CITATION-OK`
@@ -927,6 +1000,23 @@ These markers are honored by PreToolUse/PostToolUse hooks at runtime — they su
 
 ```
 # UV-OK
+```
+
+## `UV-PYTHON-OK`
+
+| Field | Value |
+| ----- | ----- |
+| **Consumer hook** | `plugins/itp-hooks/hooks/pretooluse-uv-python-pin-guard.ts` |
+| **Case-sensitivity mode** | `CASE_SENSITIVE` |
+| **Window-semantics mode** | `FILE_WIDE` |
+| **Reason policy** | Reason required after colon — minimum 10 characters |
+
+**What it does**: Suppress the uv Python pin guard (pretooluse-uv-python-pin-guard.ts), which DENIES a Bash command that sets UV_PYTHON (export, prefix or env) or runs `uv run|sync --python` / `-p` inside a repository that pins its own Python (.python-version, uv.lock, .venv or requires-python). Write `# UV-PYTHON-OK: <reason of 10+ characters>` anywhere in the command; the use is logged. Prefer plain `uv run`; see the python-toolchain skill.
+
+**Example usage**:
+
+```
+# UV-PYTHON-OK: explain the deliberate exception here in at least 10 characters
 ```
 
 ## Audit-task marker catalog (7 registered markers consumed by tasks/ release-preflight audit scripts)

@@ -28,6 +28,8 @@ GMAIL_DRAFT_SCRIPTS_DIR="${HOME}/.claude/plugins/marketplaces/cc-skills/plugins/
 GMAIL_DRAFT_TEST_FILE="${GMAIL_DRAFT_SCRIPTS_DIR}/gmail-draft.test.ts"
 # The builder imports lingering-drafts.ts (2026-11-21), so its suite gates the builder too.
 GMAIL_DRAFT_LINGERING_TEST_FILE="${GMAIL_DRAFT_SCRIPTS_DIR}/lingering-drafts.test.ts"
+# And body-lists.ts (2026-12-25), which decides what is a list.
+GMAIL_DRAFT_LISTS_TEST_FILE="${GMAIL_DRAFT_SCRIPTS_DIR}/body-lists.test.ts"
 GMAIL_DRAFT_TEST_CACHE="${HOME}/.claude/.cache/gmail-draft-builder-test.cache"  # JSON: { fingerprint, result }
 
 # Fingerprint EVERY input that can change the test outcome, not just the builder.
@@ -87,20 +89,24 @@ MSG
     return 2
   fi
 
-  if [[ ! -f "$GMAIL_DRAFT_TEST_FILE" ]]; then
-    cat >&2 <<MSG
-LAYER 3 GATE: test file missing: $GMAIL_DRAFT_TEST_FILE
+  # Every suite must exist: bun exits 0 when only some of the paths it is given do.
+  local suite
+  for suite in "$GMAIL_DRAFT_TEST_FILE" "$GMAIL_DRAFT_LINGERING_TEST_FILE" "$GMAIL_DRAFT_LISTS_TEST_FILE"; do
+    if [[ ! -f "$suite" ]]; then
+      cat >&2 <<MSG
+LAYER 3 GATE: test file missing: $suite
 Cannot verify gmail-draft builder health. Escape hatch: GMAIL_DRAFT_TEST_GATE_SKIP=1
 MSG
-    return 2
-  fi
+      return 2
+    fi
+  done
 
   # Run tests. Capture output and check exit code separately.
   # We need to capture the exit code of bun test, so temporarily disable error-on-nonzero.
   local test_output
   local test_exit
   set +e
-  test_output=$(bun test "$GMAIL_DRAFT_TEST_FILE" "$GMAIL_DRAFT_LINGERING_TEST_FILE" 2>&1)
+  test_output=$(bun test "$GMAIL_DRAFT_TEST_FILE" "$GMAIL_DRAFT_LINGERING_TEST_FILE" "$GMAIL_DRAFT_LISTS_TEST_FILE" 2>&1)
   test_exit=$?
   set -e
 

@@ -29,14 +29,19 @@ const GLOSSARY = join(HOME, ".claude/docs/GLOSSARY.md");
 const SYNC_SCRIPT = join(HOME, ".claude/tools/bin/glossary-sync.ts");
 
 // Default scan paths - can be overridden by GLOSSARY.md config
-// Supports up to 5 levels deep for nested project structures like:
-// ~/work/research-repo/examples/research/models/CLAUDE.md
+// CLAUDE.md files up to 5 levels deep under each root of the colon-separated CC_WORKSPACE_ROOTS
+// (~ expanded), for nested project structures like <root>/research-repo/examples/research/models/CLAUDE.md
+const WORKSPACE_ROOTS = (process.env.CC_WORKSPACE_ROOTS ?? "")
+  .split(":")
+  .map((p) => p.trim())
+  .filter(Boolean)
+  .map((p) => (p === "~" || p.startsWith("~/") ? join(HOME, p.slice(2)) : p))
+  // a root inside another is already reached by the outer root's globs
+  .filter((r, _i, all) => !all.some((o) => o !== r && r.startsWith(`${o}/`)));
 const DEFAULT_SCAN_PATHS = [
-  `${HOME}/work/*/CLAUDE.md`,
-  `${HOME}/work/*/*/CLAUDE.md`,
-  `${HOME}/work/*/*/*/CLAUDE.md`,
-  `${HOME}/work/*/*/*/*/CLAUDE.md`,
-  `${HOME}/work/*/*/*/*/*/CLAUDE.md`,
+  ...WORKSPACE_ROOTS.flatMap((root) =>
+    [1, 2, 3, 4, 5].map((depth) => `${root}/${"*/".repeat(depth)}CLAUDE.md`),
+  ),
   GLOSSARY,
 ];
 

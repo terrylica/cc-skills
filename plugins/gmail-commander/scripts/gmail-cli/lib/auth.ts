@@ -11,13 +11,18 @@ import { join } from "node:path";
 import { auth } from "../vendor/googleapis-gmail.js";
 import type { OAuthCredentials, SavedToken } from "./types.ts";
 import {
+  assertConsentableClient,
+  browserConsentAllowed,
   browserOpenCommand,
   clientFromEnv,
   clientFromJsonText,
+  clientFromOpItem,
   ENV_CLIENT_FILE,
   noOnePasswordHint,
+  nonInteractiveConsentMessage,
   type OAuthClient,
   remoteConsentHint,
+  validClientPair,
 } from "./credential-source.ts";
 import {
   getOpUuid,
@@ -81,28 +86,36 @@ function getAppCredentialsPath(uuid?: string): string {
 }
 
 /**
- * Load cached app credentials from disk
+ * Load cached app credentials from disk. A cache without non-empty string client_id and client_secret (for example
+ * the 2-byte `{}` an item without those fields once produced) is a miss, reported with one stderr line naming the file.
  */
-async function loadAppCredentials(): Promise<{ client_id: string; client_secret: string } | null> {
+export async function loadAppCredentials(): Promise<OAuthClient | null> {
+  const path = getAppCredentialsPath();
+  const file = Bun.file(path);
+  if (!(await file.exists())) return null;
+  let data: unknown;
   try {
-    const file = Bun.file(getAppCredentialsPath());
-    if (await file.exists()) {
-      return await file.json();
-    }
+    data = await file.json();
   } catch {
-    // Cache miss
+    data = null;
   }
-  return null;
+  const client = validClientPair(data);
+  if (!client) console.error(`gmail: ignoring app-credentials cache ${path}: no non-empty client_id and client_secret`);
+  return client;
 }
 
 /**
- * Save app credentials to disk for future use
+ * Save app credentials to disk for future use. Refuses an incomplete pair, so an empty cache is never written.
  */
-async function saveAppCredentials(clientId: string, clientSecret: string): Promise<void> {
+async function saveAppCredentials(client: OAuthClient): Promise<void> {
+  const pair = validClientPair(client);
+  if (!pair) {
+    throw new Error("refusing to cache an OAuth client with an empty client_id or client_secret");
+  }
   const tokensDir = getTokensDir();
   await mkdir(tokensDir, { recursive: true, mode: 0o700 });
   const path = getAppCredentialsPath();
-  await Bun.write(path, JSON.stringify({ client_id: clientId, client_secret: clientSecret }));
+  await Bun.write(path, JSON.stringify(pair));
   Bun.spawn(["chmod", "600", path]);
 }
 
@@ -168,23 +181,24 @@ export async function getCredentialsFrom1Password(): Promise<OAuthCredentials> {
     throw new Error(`1Password error: ${stderr.trim()}\n  ${noOnePasswordHint()}`);
   }
 
-  const item = JSON.parse(output);
-  const fields: Record<string, string> = {};
-
-  for (const field of item.fields ?? []) {
-    const key = field.label ?? field.id;
-    if (key && field.value) {
-      fields[key] = field.value;
-    }
+  let item: unknown;
+  try {
+    item = JSON.parse(output);
+  } catch {
+    throw new Error(`1Password returned something other than JSON for item ${uuid}`);
   }
+  // A missing or empty client_id/client_secret is an error, never a cached or returned client (2026-12-05).
+  const fromItem = clientFromOpItem(item, uuid);
+  if (fromItem.kind === "error") throw new Error(fromItem.reason);
+  const { client, fields } = fromItem;
 
   // Cache for next time
-  await saveAppCredentials(fields.client_id!, fields.client_secret!);
+  await saveAppCredentials(client);
 
   return {
     installed: {
-      client_id: fields.client_id!,
-      client_secret: fields.client_secret!,
+      client_id: client.client_id,
+      client_secret: client.client_secret,
       redirect_uris: [fields.redirect_uris ?? "http://localhost"],
       auth_uri: fields.auth_uri ?? "https://accounts.google.com/o/oauth2/auth",
       token_uri: fields.token_uri ?? "https://oauth2.googleapis.com/token",
@@ -263,10 +277,27 @@ async function waitForAuthCode(port: number): Promise<string> {
   });
 }
 
+export interface AuthClientOptions {
+  /** Whether a person is at a terminal; defaults to process.stdin.isTTY. */
+  interactive?: boolean;
+}
+
 /**
- * Create authenticated OAuth2 client
+ * Create authenticated OAuth2 client.
+ *
+ * With no saved token this needs browser consent, which it gives only to an interactive process (stdin is a terminal)
+ * or one that sets GMAIL_ALLOW_BROWSER_CONSENT=1. Anything else (an agent loop, a bot's subprocess) gets an error
+ * naming the account and how the operator completes consent, before any 1Password read or browser launch. A client
+ * with an empty client_id or client_secret never reaches a consent URL.
  */
-export async function getAuthClient(): Promise<OAuth2Client> {
+export async function getAuthClient(options: AuthClientOptions = {}): Promise<OAuth2Client> {
+  const base = getOpUuid();
+  const savedToken = await loadToken();
+  const interactive = options.interactive ?? process.stdin.isTTY === true;
+  if (!savedToken && !browserConsentAllowed(interactive, process.env)) {
+    throw new Error(nonInteractiveConsentMessage(base));
+  }
+
   const credentials = await getCredentialsFrom1Password();
   const { client_id, client_secret } = credentials.installed;
 
@@ -274,8 +305,6 @@ export async function getAuthClient(): Promise<OAuth2Client> {
   const redirectUri = `http://localhost:${port}`;
 
   const oauth2Client = new auth.OAuth2(client_id, client_secret, redirectUri);
-
-  const savedToken = await loadToken();
 
   if (savedToken) {
     oauth2Client.setCredentials(savedToken);
@@ -289,7 +318,8 @@ export async function getAuthClient(): Promise<OAuth2Client> {
     return oauth2Client;
   }
 
-  // No token - need to authorize via local server
+  // No token - need to authorize via local server. Never with an empty client (Error 400: missing client_id).
+  assertConsentableClient(credentials.installed, base);
   const authUrl = oauth2Client.generateAuthUrl({
     access_type: "offline",
     scope: [...SCOPES],

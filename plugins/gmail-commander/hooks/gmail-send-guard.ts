@@ -189,8 +189,15 @@ const INTERPRETERS = new Set([
   "zsh",
 ]);
 const SCRIPT_EXT_RE = /\.(?:ts|tsx|mts|cts|js|mjs|cjs|py|sh|bash|zsh|rb|pl)$/i;
-/** This plugin's own scripts are the sanctioned token readers, wherever the checkout lives. */
-const SANCTIONED_SCRIPT_RE = /plugins\/gmail-commander\/scripts\//;
+/**
+ * This plugin's own scripts are the sanctioned token readers, wherever the checkout lives: a repo
+ * checkout or the marketplace clone (`…/plugins/gmail-commander/scripts/`) and the versioned install
+ * that `cc-plugin-root gmail-commander` returns (`…/plugins/cache/<marketplace>/gmail-commander/<version>/scripts/`).
+ * Before 2026-12-07 only the first shape matched, so `bun "$(cc-plugin-root gmail-commander)/scripts/gmail-cli/cli.ts"`
+ * (the command the CLI itself prints for consent) was denied, which left no fallback when the compiled binary was missing.
+ */
+export const SANCTIONED_SCRIPT_RE =
+  /plugins\/(?:gmail-commander|cache\/[^/]+\/gmail-commander\/[^/]+)\/scripts\//;
 
 // ── Shell helpers ─────────────────────────────────────────────────────────────
 

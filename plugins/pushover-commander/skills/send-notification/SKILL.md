@@ -9,6 +9,10 @@ description: Send a Pushover push notification to the user's devices, optionally
 
 Send a Pushover notification via the TypeScript core `pushover_core.ts` (Bun). Secrets resolve via `_lib/resolve_pushover_secret.sh` from an **env-configured 1Password item** (`PUSHOVER_OP_VAULT` / `PUSHOVER_OP_ITEM`, set in your private config — see [`_lib/references/private-config-setup.md`](../_lib/references/private-config-setup.md)) with a macOS Keychain fallback — never hardcode tokens.
 
+## When to push
+
+Push only failures and anything that needs someone's immediate attention or acknowledgement; for an urgent case that must not be missed, use [emergency-priority2-receipt](../emergency-priority2-receipt/SKILL.md). Routine success and status notices from scheduled jobs, bots or routes belong in a records store or log, not a push, because routine pushes train people to ignore the channel.
+
 ## Usage
 
 ```bash

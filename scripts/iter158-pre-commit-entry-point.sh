@@ -11,7 +11,7 @@
 # Why this is a separate entry-point vs. the iter-157 hook:
 #
 #   • The iter-157 hook locates the cc-skills repo via env-override or
-#     git-config or canonical `$HOME/work/cc-skills` default. None of those
+#     git-config or the checkout it was installed from. None of those
 #     are reachable from inside the pre-commit framework's hidden cache,
 #     which clones cc-skills into something like
 #     `~/.cache/pre-commit/repo<hash>/`. So iter-157's hook would

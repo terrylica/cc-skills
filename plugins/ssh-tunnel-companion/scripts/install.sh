@@ -50,7 +50,11 @@ fi
 # Step 2: Install launchd plist (Layer 2)
 echo ""
 echo "[2/6] Installing launchd plist (Layer 2)..."
-launchctl unload "$PLIST_DST" 2>/dev/null || true
+# Unload and delete before writing: Background Task Management keeps showing the old executable
+# when a loaded plist is only rewritten. The tunnel is down from here until step 6 loads it again.
+launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || launchctl unload "$PLIST_DST" 2>/dev/null || true
+rm -f "$PLIST_DST"
+sleep 2
 # Retire an agent installed under an older label (any *.ssh-tunnel-companion other than $LABEL),
 # so a reinstall after a label change never leaves two tunnels fighting over the same port.
 for legacy in "$HOME"/Library/LaunchAgents/*.ssh-tunnel-companion.plist; do
@@ -68,8 +72,25 @@ if [ ! -x "$RUNNER_PATH" ]; then
   echo "ERROR: runner not found or not executable: $RUNNER_PATH" >&2
   exit 1
 fi
-sed "s|__RUNNER_PATH__|${RUNNER_PATH}|" "$PLIST_SRC" > "$PLIST_DST"
-if grep -q '__RUNNER_PATH__' "$PLIST_DST"; then
+# launchd starts a signed, distinctly named runner (runners/SshTunnelCompanionRunner.swift), which execs
+# the bash runner above, so the Login Items row names the tunnel instead of an unsigned script. It is
+# built as a new file and renamed into place: overwriting a binary in place gets a running copy killed.
+# Without swiftc (no Xcode Command Line Tools) launchd starts the bash runner directly, as before.
+SIGNED_RUNNER_DIR="$HOME/Library/Application Support/ssh-tunnel-companion"
+SIGNED_RUNNER="$SIGNED_RUNNER_DIR/ssh-tunnel-companion-runner"
+if command -v swiftc >/dev/null 2>&1; then
+  mkdir -p "$SIGNED_RUNNER_DIR"
+  swiftc -O -o "$SIGNED_RUNNER.new.$$" "${REPO_DIR}/runners/SshTunnelCompanionRunner.swift"
+  codesign -s - -f -i com.cc-skills.ssh-tunnel-companion-runner "$SIGNED_RUNNER.new.$$"
+  mv -f "$SIGNED_RUNNER.new.$$" "$SIGNED_RUNNER"
+  "$SIGNED_RUNNER" --runner-dry-run "$RUNNER_PATH" >/dev/null
+  echo "  Signed runner: $SIGNED_RUNNER"
+  sed -e "s|__SIGNED_RUNNER_PATH__|${SIGNED_RUNNER}|" -e "s|__RUNNER_PATH__|${RUNNER_PATH}|" "$PLIST_SRC" > "$PLIST_DST"
+else
+  echo "  WARNING: swiftc not found — launchd will start the bash runner directly (unsigned Login Items row)."
+  sed -e '/__SIGNED_RUNNER_PATH__/d' -e "s|__RUNNER_PATH__|${RUNNER_PATH}|" "$PLIST_SRC" > "$PLIST_DST"
+fi
+if grep -q -e '__RUNNER_PATH__' -e '__SIGNED_RUNNER_PATH__' "$PLIST_DST"; then
   echo "ERROR: placeholder substitution failed — refusing to install a broken plist." >&2
   rm -f "$PLIST_DST"
   exit 1
@@ -133,7 +154,7 @@ fi
 # Step 6: Load and verify
 echo ""
 echo "[6/6] Loading launchd agent..."
-launchctl load "$PLIST_DST"
+launchctl bootstrap "gui/$(id -u)" "$PLIST_DST"
 
 for i in $(seq 1 5); do
   sleep 2

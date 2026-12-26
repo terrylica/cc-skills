@@ -24,7 +24,7 @@ Nothing stopped it. `gmail-draft-guard.sh` watches only the drafts API, and a Ba
 
 ## What it allows
 
-- The canonical draft builder `scripts/gmail-draft.ts`, the gmail CLI, and `scripts/gmail-accounts.ts`. These read the tokens themselves and never need the path on their command line.
+- The canonical draft builder `scripts/gmail-draft.ts`, the gmail CLI, and `scripts/gmail-accounts.ts`. These read the tokens themselves and never need the path on their command line. They are recognised wherever the plugin lives: a checkout or the marketplace clone (`…/plugins/gmail-commander/scripts/`) and the versioned install `cc-plugin-root gmail-commander` returns (`…/plugins/cache/<marketplace>/gmail-commander/<version>/scripts/`). Until 2026-12-07 only the first was, so `bun "$(cc-plugin-root gmail-commander)/scripts/gmail-cli/cli.ts"` was denied (`SANCTIONED_SCRIPT_RE`).
 - Metadata operations on the token directory: `ls`, `stat`, `test -f`, `mv`, `rm`, `chmod`. The documented recovery steps (move an expired token aside, remove cached app credentials) use these.
 - Searching for the endpoint (`rg`, `grep`, `git grep`/`log`/`show`) when the command writes nothing.
 - `git commit`, `git tag`, `gh issue|pr|release` commands whose message or body discusses the endpoint or the directory. They still deny a token file passed as an argument (`gh gist create <token file>`).

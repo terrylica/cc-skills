@@ -70,10 +70,13 @@ A second `Google Chrome.app` instance shares the bundle id `com.google.Chrome` w
 
 ### Importable modules
 
+The Open Client ack endpoint is `/devices/<id>/update_highest_message.json` (v35.7.0 posted to a nonexistent `update_highest.json`, so the receive queue never cleared). Message ids exceed 2^53: `pushover_inbox.ts` keeps them as exact strings (`parseExactIds`, `highestId` by BigInt) and dedups the inbox JSONL; never read an id through `r.json()`, `Number()` or `Math.max`. `pushover_inbox.test.ts` holds the regression test.
+
 Every CLI in `skills/_lib/` (`pushover_headless_web_control.ts`, `batch_create_pushover_apps.ts`, `pushover_core.ts`, `pushover_inbox.ts`) runs only under `if (import.meta.main)`. An unguarded `main()` would run as a side effect of importing the module (parse the importer's argv, log in, possibly `process.exit()`); keep new modules guarded: `pushover_headless_web_control.test.ts` imports each one in a child process and fails if anything runs.
 
 ## Conventions
 
+- Push is for failures and anything needing immediate attention or acknowledgement (urgent cases: `emergency-priority2-receipt`); routine success and status notices of scheduled jobs, bots or routes go to a records store or log, because routine pushes train people to ignore the channel. The rule is stated in [`skills/send-notification/SKILL.md`](skills/send-notification/SKILL.md) § "When to push".
 - All Pushover HTTPS + `op` calls run with `env -u HTTPS_PROXY -u HTTP_PROXY` (the
   sandbox MITM proxy 502s on api.pushover.net / 1Password).
 - The plugin root's `package.json` + `bun.lock` provide Satori, @resvg/resvg-js and playwright-core. They live at the root because Claude Code installs a plugin's packages on every update only from there (#91); `@resvg/resvg-js` is a native addon, so it cannot be vendored into a bundle like the tlg/gmail/gdrive CLIs. By hand: `bun install --frozen-lockfile` at the plugin root; `node_modules/` is gitignored. Only `render`/`loop-brief` need Satori and resvg, and `pushover_core.ts` loads them on first use (`loadRenderer()`), so `send`, `emergency`, `sounds`, `quota`, `doctor` and any import of the module need no plugin-local package; a missing install fails `render` with the install command. The web-control needs playwright-core and, once, Chrome for Testing (see "Browser selection" above).

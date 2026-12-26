@@ -16,6 +16,7 @@ import {
   registeredName,
   resolveBot,
   sessionFooter,
+  writesFooterLine,
   zoneAbbrev,
 } from "./session-footer.ts";
 
@@ -151,6 +152,25 @@ describe("a bot's footer: ONE italic line, '<name> · cc:<8 hex>'", () => {
       expect(stored(html).slice(0, m!.index)).toBe("你好");
     }
     expect(stored(applyFooter("x", { bot: BOT }))).toBe(applyFooter("x", { bot: BOT, mode: "plain" }));
+  });
+
+  test("the relay's recogniser and the message-ID suffix: what tlg stores after the edit ends with ' · #<id>'", () => {
+    process.env.CLAUDE_CODE_SESSION_ID = SID;
+    // tg-cli edits each sent message once so its footer ends with ' · #<id>' (msg-id.ts). The relay's recogniser, as copied
+    // above, is anchored right after cc:<8 hex>, so it does not accept the stamped line: recorded here, so a change to
+    // either side shows up.
+    for (const html of [applyFooter("你好", { bot: BOT }), applyFooter("你好")]) {
+      expect(RELAY_SENT_FOOTER.test(stored(html))).toBe(true);
+      expect(RELAY_SENT_FOOTER.test(`${stored(html)} · #41`)).toBe(false);
+    }
+  });
+
+  test("writesFooterLine: a bot always; a person only with a session id (no line, so nothing to stamp)", () => {
+    expect(writesFooterLine({ CLAUDE_CODE_SESSION_ID: SID })).toBe(true);
+    expect(writesFooterLine({})).toBe(false);
+    expect(writesFooterLine({ CLAUDE_CODE_SESSION_ID: "not-hex" })).toBe(false);
+    expect(writesFooterLine({ ORCA_BOT_ID: "a1b2c3d4" })).toBe(true);
+    expect(writesFooterLine({}, { botName: "Example Bot" })).toBe(true);
   });
 
   test("the bot is never on a line of its own: a hand-written tag is refused for a bot and for a person", () => {

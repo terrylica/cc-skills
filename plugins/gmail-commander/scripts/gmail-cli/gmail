@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# gmail — the Gmail CLI's one documented entry point, tracked in git so every plugin install has it.
+#
+# WHY A LAUNCHER (2026-12-07). The compiled binary is a build artifact and is gitignored, so every plugin
+# update installed a fresh ~/.claude/plugins/cache/<mp>/gmail-commander/<version>/ with no binary, and
+# every caller of "$(cc-plugin-root gmail-commander)/scripts/gmail-cli/gmail" failed until someone rebuilt
+# it by hand (after 35.6.1 and again after 35.7.2). This file now owns that path:
+#
+#   1. gmail-bin (from `bun run build`) exists, is executable and is newer than every source file
+#      -> exec it. It is the leaner choice: 12.9 MB peak footprint against 17 MB for `bun cli.ts`
+#      (measured 2026-12-07, macOS, bun 1.4.5).
+#   2. otherwise -> exec `bun cli.ts`. Same code, same flags, same exit codes; the dependency is
+#      vendored, so no install is needed. A binary older than the sources is skipped rather than
+#      run, so a checkout updated by `git pull` never executes yesterday's code.
+#
+# It never builds anything itself: compiling on first use would put a build inside whatever agent or
+# automation happened to call it first.
+#
+# GMAIL_LAUNCHER_TRACE=1 prints the chosen route to stderr (used by the tests).
+set -euo pipefail
+
+# Resolve symlinks so a link in ~/.local/bin still finds its siblings.
+src="${BASH_SOURCE[0]}"
+while [[ -L "$src" ]]; do
+  dir="$(cd -P "$(dirname "$src")" && pwd)"
+  src="$(readlink "$src")"
+  [[ "$src" == /* ]] || src="$dir/$src"
+done
+here="$(cd -P "$(dirname "$src")" && pwd)"
+
+trace() {
+  if [[ "${GMAIL_LAUNCHER_TRACE:-}" == "1" ]]; then
+    echo "gmail launcher: $*" >&2
+  fi
+}
+
+bin="$here/gmail-bin"
+if [[ -x "$bin" ]]; then
+  stale=""
+  for f in "$here"/cli.ts "$here"/lib/*.ts "$here"/vendor/*.js; do
+    if [[ -e "$f" && "$f" -nt "$bin" ]]; then
+      stale="$f"
+      break
+    fi
+  done
+  if [[ -z "$stale" ]]; then
+    trace "binary $bin"
+    exec "$bin" "$@"
+  fi
+  trace "binary older than ${stale#"$here"/}; running from source (rebuild: cd $here && bun run build)"
+fi
+
+bun_exe="$(command -v bun 2>/dev/null || true)"
+if [[ -z "$bun_exe" ]]; then
+  for candidate in "$HOME/.bun/bin/bun" "$HOME/.proto/shims/bun" /opt/homebrew/bin/bun /usr/local/bin/bun; do
+    if [[ -x "$candidate" ]]; then
+      bun_exe="$candidate"
+      break
+    fi
+  done
+fi
+if [[ -z "$bun_exe" ]]; then
+  echo "gmail: no compiled binary at $bin and no bun on PATH (or in ~/.bun/bin, ~/.proto/shims, /opt/homebrew/bin, /usr/local/bin). Install bun, or build the binary: cd $here && bun run build" >&2
+  exit 127
+fi
+trace "source $bun_exe $here/cli.ts"
+exec "$bun_exe" "$here/cli.ts" "$@"

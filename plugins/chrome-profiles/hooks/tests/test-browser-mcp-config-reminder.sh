@@ -3,8 +3,11 @@
 set -euo pipefail
 H="$(cd "$(dirname "$0")/.." && pwd)/browser-mcp-config-reminder.sh"
 S="selftest-$$"; fail=0
-export HOME; HOME="$(mktemp -d)"   # private state dir: the hook writes under $HOME/.claude/hooks/state
-trap 'rm -rf "$HOME"' EXIT
+T="$(mktemp -d)"; trap 'rm -rf "$T"' EXIT   # everything the test writes lives here and goes with it
+export HOME="$T/home"                                  # belt and braces: no default path can reach the real home
+export BROWSER_MCP_REMINDER_STATE_DIR="$T/state"       # the hook's state folder (markers, opt-in trace)
+mkdir -p "$HOME" "$BROWSER_MCP_REMINDER_STATE_DIR"
+unset BROWSER_MCP_REMINDER_TRACE                       # the trace is opt-in; a caller's setting must not leak in
 export BROWSER_MCP_REMINDER_STOP_PID=$$   # the hook never looks above this test, whatever launched it
 run() { local out; out="$(printf '%s' "$2" | bash "$H" "$1")"; printf '%s' "$out"; }
 expect() { # expect <name> <want: speak|quiet> <out>
@@ -31,4 +34,30 @@ if grep -q "small JSON-RPC client" "$H"; then echo "FAIL hook still tells agents
 # A parent shell whose -c text merely mentions "claude --mcp-config ~/.claude/mcp-browser.json" must not silence it:
 zj="$(jq -cn --arg s "$S-z" '{session_id:$s, prompt:"open chrome"}')"
 expect "prompt: mention in parent shell ignored" speak "$(bash -c 'printf "%s" "$1" | bash "$2" prompt # claude --mcp-config ~/.claude/mcp-browser.json' _ "$zj" "$H")"
+
+# --- state folder hygiene -----------------------------------------------------------------------------------------
+D="$BROWSER_MCP_REMINDER_STATE_DIR"
+check() { local name=$1; shift; if "$@"; then echo "ok   $name"; else echo "FAIL $name"; fail=1; fi; }
+# shellcheck disable=SC2329  # invoked through check "$@"
+absent()  { [ ! -e "$1" ]; }
+# shellcheck disable=SC2329  # invoked through check "$@"
+present() { [ -e "$1" ]; }
+# shellcheck disable=SC2329  # invoked through check "$@"
+one_trace_line() { [ -f "$D/trace.log" ] && [ "$(wc -l <"$D/trace.log" | tr -d ' ')" -eq 1 ] && grep -q "mode=prompt session=$S-t" "$D/trace.log"; }
+check "trace off by default"            absent "$D/trace.log"
+BROWSER_MCP_REMINDER_TRACE=1 pr -t 'fix the typo' >/dev/null
+check "trace on with the env var"       one_trace_line
+# Prune fixture: old = 2020, i.e. far beyond 7 days. Only top-level *.prompt / *.pretool files may go.
+old=202001010000
+mkdir -p "$D/sub"
+for f in old-a.prompt old-b.pretool trace.log notes.txt sub/old-c.prompt; do touch -t "$old" "$D/$f"; done
+touch "$D/fresh.prompt"; touch -t "$old" "$T/outside.prompt"
+mkdir "$D/olddir.prompt"; touch -t "$old" "$D/olddir.prompt"
+gone="old-a.prompt old-b.pretool"; kept="fresh.prompt trace.log notes.txt sub/old-c.prompt olddir.prompt ../outside.prompt"
+pre p 'ls' >/dev/null   # pretool never prunes
+for f in $gone; do check "pretool leaves $f" present "$D/$f"; done
+echo "     preview (would prune): $(cd "$D" && find . -mindepth 1 -maxdepth 1 -type f \( -name '*.prompt' -o -name '*.pretool' \) -mtime +7 | sort | tr '\n' ' ')"
+pr -p 'fix the typo' >/dev/null   # prompt mode prunes, whether or not it speaks
+for f in $gone; do check "pruned  $f" absent "$D/$f"; done
+for f in $kept; do check "kept    $f" present "$D/$f"; done
 exit "$fail"

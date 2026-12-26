@@ -41,6 +41,10 @@ cd "$LINK_CHECK_REPOSITORY_ROOT_ABSOLUTE_PATH"
 # asserting that intentionally-broken fixtures are unbroken.
 LINK_CHECK_DELIBERATE_VIOLATION_FIXTURE_PATHS=(
     "plugins/statusline-tools/tests/fixtures"
+    # Verbatim pull-request bodies from the repository before its 2026-12-07 recreation (docs/pr-archive/<n>.md).
+    # Their relative links pointed into that repository's tree, so three of them resolve nowhere here, and rewriting
+    # an archive to satisfy the checker would falsify it. The archive's README (its number map) is still checked.
+    "docs/pr-archive/[0-9]+\\.md$"
 )
 
 exclude_args=()

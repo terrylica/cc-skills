@@ -71,22 +71,22 @@ Each continuation chunk gets a `<i>(Part N/M)</i>` header prepended so recipient
 
 ## Session-reference footer (automatic — project policy)
 
-Every `send` (and every `send-file` caption and `draft`) automatically ends with ONE short footer line, so the Telegram history doubles as a provenance trail. You do not add it by hand. It applies to all recipients, and rides the last chunk of a split message. It is the smallest Telegram allows natively (no font size exists): a single italic line, one newline after the text, no `------` rule and no blank line before it.
+Every `send` (and every `send-file` caption and `draft`) automatically ends with ONE short footer line, so the Telegram history doubles as a provenance trail. You do not add it by hand. It applies to all recipients; each chunk of a split message is a message of its own and carries its own footer. It is the smallest Telegram allows natively (no font size exists): a single italic line, one newline after the text, no `------` rule and no blank line before it.
 
 ```
-<i>cc:<8 hex></i>
+<i>cc:<8 hex> · #<message id></i>
 ```
 
 - `cc:` is the first 8 hex of `CLAUDE_CODE_SESSION_ID`; a person's session without one gets no footer line at all. The line is `<i>…</i>` in an `--html` send and `__…__` in the default markdown mode. There is no context label and no time: Telegram shows when a message was sent. `--context` is still accepted and ignored.
 - **An Orca bot's send names the responsible bot, always** (never a separate `— <name> · bot:<id>` line):
 
   ```
-  <i><bot name> · cc:<8 hex></i>
+  <i><bot name> · cc:<8 hex> · #<message id></i>
   ```
 
   This is footer v3, the same bytes the staff Telegram relay writes: no `via`, no `bot:<8 hex>`, no "Claude Code" word. A bot session is told apart by `ORCA_BOT_NAME` / `ORCA_BOT_ID` in its environment, or `--bot-name` / `--bot-id`. Any one of them makes the send a bot's; then the id (hex, at least 8 characters) and `CLAUDE_CODE_SESSION_ID` are required, or the send exits 2 and nothing is sent. The name comes from the id, as the relay takes it: pass a bot registry with `--bot-registry FILE` (or `TLG_BOT_REGISTRY`), a TOML file `schema = "<name>/v1"` (the relay's own bot list) with `[[bot]] id = "…", name = "…"` entries, and the footer shows the name registered under the id's first 8 hex; a different `--bot-name` / `ORCA_BOT_NAME`, or an id not listed, exits 2. Without a registry the name is `ORCA_BOT_NAME` / `--bot-name`, then required. `--no-footer` is refused for a bot. A text carrying a hand-written `— <name> · cc:` or `· bot:` line, a footer line of its own, the older `via … · bot:… · cc:…` line or the old two-line form (`------` / `via Claude Code | …`) is refused for a bot; a hand-written bot line is refused for a person too.
-
-- **`--no-footer`** opts out — use it for an external or sensitive chat, or a message whose provenance must not travel (e.g. relaying a one-time code).
+- **The message's own ID ends the footer** (owner decision 2026-12-06), so a reader sees on the message itself which number to quote: `Example Bot · cc:00000000 · #12`. Telegram assigns the ID only once the message exists, so the sender sends, takes the ID from the read-back and edits the message once, appending ` · #<id>` with the text, parse mode and every entity kept byte-identical (the footer's italic grows over the suffix). It reads the message back again and exits 1, naming the message, when the stored footer does not end with its ID or anything else changed; a message whose edit failed was still sent, and its id stays in the output. Each chunk of a split message gets its own ID. **Every stamped post shows Telegram's "edited" mark.** The ID is Telegram's number for the message in that chat: per chat in supergroups and channels, per account in private chats and basic groups (so in a DM or a basic group the two sides may see different numbers; the footer shows the sender's). **`--no-msg-id`** keeps the footer and skips the ID (no edit, no "edited" mark). A person's session without `CLAUDE_CODE_SESSION_ID` has no footer line, so no ID either. A text that already carries a footer with a `· #<id>` is refused: only the sender can know the ID.
+- **`--no-footer`** opts out (no footer, so no ID either) — use it for an external or sensitive chat, or a message whose provenance must not travel (e.g. relaying a one-time code).
 - A person's content already ending with a Claude Code footer (e.g. piped straight from `draft-park get`, whose marker reads `Parked by Claude Code …`) is **not** re-stamped, so its own marker survives.
 - **Do not write a footer, or a bot line, by hand.** A bot's name is only ever added by the sender, in the one line.
 - **Captions:** Telegram allows 1,024 characters in a media caption (4,096 with Premium), footer included. `send-file` refuses a longer caption before uploading; send the text as its own message, replying to the file (`send <to> "…" --reply-to <file_id>`).
@@ -131,6 +131,19 @@ The error names each one and its offset. **`--show-url`** sends it anyway, when 
 
 Other code uses the same check from `"$(cc-plugin-root tlg)/scripts/safe-links.ts"`: `bareLinks(text, { html })` (or `bareLinksInMessage({ message, entities })` for text plus entities) gives every bare link with `refused` set for GitHub, `bareGithubLinks` only the refused ones, and `linkedTextVerdict(bare, { showUrl })` the send decision.
 
+## Native mentions — address a person with a mention, never a plain name
+
+Whenever a message wants a person's attention, it **mentions them natively**, so Telegram notifies them, also inside a forum topic and in a muted group. A name typed as plain text ("Alex, can you …") notifies nobody, and `@Alex` typed for someone whose username is not `alex` notifies a stranger or nobody.
+
+- **They have a username:** write `@username`.
+- **They have none:** mention their user id: `<a href="tg://user?id=ID">Name</a>`, with `--html`. The default mode has no link syntax (GramJS's markdown parses only `**`, `__`, `~~` and backticks), so `[Name](tg://user?id=ID)` would arrive as literal text; tg-cli refuses it.
+- **`--attn`** puts mentions **in front of** the text, on `send` and `draft` only: `--attn @username`, `--attn ID` (the name and any username are looked up) or `--attn ID=Name`, comma-separated for several; a user without a username needs `--html`. `--html --attn 1000001=Alex "can you check the roster?"` sends `Alex can you check the roster?` with `Alex` a mention.
+- **A name inside the text, and every edit: an inline anchor.** `--attn` never replaces a name already in the text; it adds another one in front. On an edit that rewrites the wording: `Welcome Alex and Sam` edited with `--attn` for Alex reads `Alex Welcome Alex and Sam`. So write the mention where the name stands, `--html 'Welcome <a href="tg://user?id=1000001">Alex</a> and Sam'` (or `@username`), and the wording stays as written. `edit` and `send-file` refuse `--attn` (exit 2, nothing changed).
+
+`send`, `draft`, `edit` and `send-file` captions **refuse** (exit 2, nothing sent) a text that addresses a member of the target group by bare first name: the name at the start of a line or sentence, optionally after a greeting (`Hi`, `Thanks`, `Attn`), followed by `,`, `:` or `!`, or `@FirstName` that is not their username, when the message mentions that member nowhere. The members are listed from the chat itself (at most 200, no bots); a private chat or a channel has none, and a group whose members are hidden gets an `Advice:` line and no check. **`--allow-bare-name`** sends it anyway, for a name that is not an address.
+
+Every id mention is resolved before the send, and tg-cli builds the mention entity itself (an `InputMessageEntityMentionName` with a real `InputUser`): left to itself, GramJS drops a mention it cannot resolve silently, and puts an `InputPeerUser` where Telegram's schema has `InputUser` (both recorded in `scripts/mention-request.test.ts`). A user this account cannot see is refused. After the send, tg-cli reads the message back and exits 1, naming the user, if Telegram did not store the mention. Logic and tests: `scripts/mentions.ts` (`parseAttn`, `mentionMarkup`, `withAttn`, `bareNameAddresses`, `markdownIdLink`, `mentionEntities`, `storedMentionIds`); other senders import them from `"$(cc-plugin-root tlg)/scripts/mentions.ts"`.
+
 ## Usage: tg-cli.ts (when session is valid)
 
 > **When in doubt, USE `--html`.** If your message contains ANY of: `<b>`, `<i>`, `<code>`, `<pre>`, `<a href>`, bold headers, inline code, or markdown-style `**bold**` / `` `code` ``, you MUST either pass `--html` (and translate markdown → HTML tags first) or strip the decoration. Sending Telegram-style markdown without `--html` renders the asterisks and backticks literally to the recipient. For multi-section messages with headers, separators, and code spans — **always** use `--html`.
@@ -152,6 +165,12 @@ Body with <code>inline code</code> and <a href='https://github.com/example/repo/
 
 # Show the address itself on purpose (otherwise refused)
 bun "$SCRIPT" send --html --show-url @username "Clone it: <code>git clone</code> https://github.com/example/repo"
+
+# Ask a group member for something: mention them natively (never "Alex, …" as plain text)
+bun "$SCRIPT" send --attn @username "$GROUP_ID" "can you confirm the time?"
+bun "$SCRIPT" send --html "$GROUP_ID" '<a href="tg://user?id=1000001">Alex</a>, can you confirm the time?'
+# Edit: mention a name where it stands; never --attn (it would add the name in front and change the wording)
+bun "$SCRIPT" edit --html "$GROUP_ID" 12345 'Welcome <a href="tg://user?id=1000001">Alex</a> and Sam'
 
 # By chat ID (groups use negative IDs)
 bun "$SCRIPT" send -1003958083153 "Hello group"
@@ -271,6 +290,8 @@ To send a message to a specific topic, pass `reply_to=<root_msg_id>` in `send_me
 | Checking only session file existence in preflight    | Session file can exist but be expired — must check with `check-auth` |
 | Using plain text for formatted messages              | GramJS uses HTML, not Markdown. Use `--html` flag for formatting     |
 | A bare URL, "click here" or a bare `#N` as link text | The reader sees an address, not what it is; GitHub ones are refused  |
+| "Alex, …" typed as plain text to get attention       | Notifies nobody; use `@username` or `--attn` (refused otherwise)     |
+| `--attn` on an edit, or for a name inside the text   | Adds a second name in front; use an inline anchor (edit refuses it)  |
 
 ## Error Handling
 
