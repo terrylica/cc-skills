@@ -33,7 +33,13 @@ afterEach(() => {
 // Fixture: the relay's own recogniser of a stored footer (staff-bot `SENT_FOOTER`, footer v3), copied verbatim so tlg's
 // output is held to what the relay accepts. Telegram stores the line without its italic tags.
 const RELAY_SENT_FOOTER =
-  /\n(?:------\nvia Claude Code \|[^\n]* \d{4}-\d{2}-\d{2} \d{2}:\d{2}(?: [^\n|]+)?|via (?:Claude Code(?: · cc:[0-9a-f]{8})?|[^\n]{1,120}? · bot:[0-9a-f]{8}(?: · cc:[0-9a-f]{8})?)|(?:[^\n]{1,120}? · )?cc:[0-9a-f]{8})$/;
+  /\n(?:------\nvia Claude Code \|[^\n]* \d{4}-\d{2}-\d{2} \d{2}:\d{2}(?: [^\n|]+)?|via (?:Claude Code(?: · cc:[0-9a-f]{8})?|[^\n]{1,120}? · bot:[0-9a-f]{8}(?: · cc:[0-9a-f]{8})?)|(?:[^\n]{1,120}? · )?cc:[0-9a-f]{8}(?: · #\d{1,12})?)$/;
+/** The relay recognises a footer at the end of `line`, and the text before it is exactly "你好". */
+const accepted = (line: string): void => {
+  const m = RELAY_SENT_FOOTER.exec(line);
+  expect(m).not.toBeNull();
+  expect(line.slice(0, m!.index)).toBe("你好");
+};
 const stored = (html: string): string => html.replace(/<\/?i>/g, "").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
 
 describe("sessionFooter: ONE short italic line (v3)", () => {
@@ -156,12 +162,32 @@ describe("a bot's footer: ONE italic line, '<name> · cc:<8 hex>'", () => {
 
   test("the relay's recogniser and the message-ID suffix: what tlg stores after the edit ends with ' · #<id>'", () => {
     process.env.CLAUDE_CODE_SESSION_ID = SID;
-    // tg-cli edits each sent message once so its footer ends with ' · #<id>' (msg-id.ts). The relay's recogniser, as copied
-    // above, is anchored right after cc:<8 hex>, so it does not accept the stamped line: recorded here, so a change to
-    // either side shows up.
+    // tg-cli edits each sent message once so its footer ends with ' · #<id>' (msg-id.ts). The relay's recogniser takes the
+    // suffix (1 to 12 digits) on the v3 line, for a bot and for a person; '#' without digits, a non-digit after them, or
+    // any text after the number is refused.
     for (const html of [applyFooter("你好", { bot: BOT }), applyFooter("你好")]) {
-      expect(RELAY_SENT_FOOTER.test(stored(html))).toBe(true);
-      expect(RELAY_SENT_FOOTER.test(`${stored(html)} · #41`)).toBe(false);
+      const line = stored(html);
+      accepted(line);
+      accepted(`${line} · #41`);
+      accepted(`${line} · #1`);
+      accepted(`${line} · #2147483647`);
+      expect(RELAY_SENT_FOOTER.test(`${line} · #`)).toBe(false);
+      expect(RELAY_SENT_FOOTER.test(`${line} · #4x`)).toBe(false);
+      expect(RELAY_SENT_FOOTER.test(`${line} · #41 more`)).toBe(false);
+      expect(RELAY_SENT_FOOTER.test(`${line} · #41\nmore`)).toBe(false);
+      expect(RELAY_SENT_FOOTER.test(`${line} · #1234567890123`)).toBe(false);
+    }
+  });
+
+  test("the relay's recogniser and an older 'via …' line with an ID: matched only through the v3 alternative", () => {
+    // The ID group sits on the v3 alternative alone; the 'via …' alternatives end at cc:<8 hex>. An older line with an ID
+    // is still matched, because the v3 alternative's free name prefix reads 'via <name> · bot:<8 hex>' as the name.
+    // Recorded here, so a change to either side shows up. tlg writes no such line (Telegram footers are v3 only).
+    for (const older of ["via Claude Code · cc:00000000", "via Example Bot · bot:a1b2c3d4 · cc:00000000"]) {
+      expect(RELAY_SENT_FOOTER.test(`x\n${older}`)).toBe(true);
+      expect(RELAY_SENT_FOOTER.test(`x\n${older} · #41`)).toBe(true);
+      expect(RELAY_SENT_FOOTER.test(`x\n${older} · #4x`)).toBe(false);
+      expect(RELAY_SENT_FOOTER.test(`x\n${older} · #41 more`)).toBe(false);
     }
   });
 
