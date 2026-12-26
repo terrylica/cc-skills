@@ -4,7 +4,7 @@
  */
 
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -16,19 +16,23 @@ const ID = "0f0e0d0c-1111-2222-3333-444455556666";
 const created: string[] = [];
 
 afterEach(() => {
-  for (const dir of created.splice(0)) rmSync(dir, { recursive: true, force: true });
+  for (const dir of created.splice(0)) {
+    chmodSync(join(dir, "projects", "-work-repo"), 0o755);
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
-const use = (id: string, name: string, input: object): string =>
-  JSON.stringify({ type: "assistant", message: { role: "assistant", content: [{ type: "tool_use", id, name, input }] } });
+/** Each line names its session, as every line on a real log does; `extra` can change or drop it. */
+const use = (id: string, name: string, input: object, extra: object = {}): string =>
+  JSON.stringify({ type: "assistant", sessionId: ID, ...extra, message: { role: "assistant", content: [{ type: "tool_use", id, name, input }] } });
 const result = (id: string, extra: object = {}, isError?: boolean): string =>
-  JSON.stringify({ type: "user", ...extra, message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: "…", ...(isError === undefined ? {} : { is_error: isError }) }] } });
+  JSON.stringify({ type: "user", sessionId: ID, ...extra, message: { role: "user", content: [{ type: "tool_result", tool_use_id: id, content: "…", ...(isError === undefined ? {} : { is_error: isError }) }] } });
 
 /** A config dir with this session's main log and, optionally, one subagent log. */
 function config(main: string[], subagent: string[] | null = null, mainTail = "\n"): NodeJS.ProcessEnv {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "rrs-")));
   created.push(dir);
-  const project = join(dir, "projects", "-work-repo");
+  const project = projectOf(dir);
   mkdirSync(project, { recursive: true });
   writeFileSync(join(project, `${ID}.jsonl`), main.join("\n") + mainTail);
   if (subagent !== null) {
@@ -39,6 +43,7 @@ function config(main: string[], subagent: string[] | null = null, mainTail = "\n
 }
 
 const entry = (path: string, opened = true) => ({ path, opened });
+const projectOf = (env: NodeJS.ProcessEnv | string): string => join(typeof env === "string" ? env : env.CLAUDE_CONFIG_DIR!, "projects", "-work-repo");
 
 describe("what counts as opened", () => {
   const log = [
@@ -113,5 +118,96 @@ describe("when the log cannot be checked, the answer is unknown, never 0 and nev
   test("the files of the session are found, subagents included", () => {
     const env = config(log, log);
     expect(sessionLogFiles(env)?.map((f) => f.split("/").slice(-2).join("/"))).toEqual([`-work-repo/${ID}.jsonl`, "subagents/agent-1.jsonl"]);
+  });
+});
+
+describe("only this session's own events count", () => {
+  const OTHER = "99999999-8888-7777-6666-555555555555";
+  const UNKNOWN: OpenedCounts = { opened: "unknown", not_confirmed: "unknown", could_not_open: 0 };
+  const bash = [use("b1", "Bash", { command: "true" }), result("b1")];
+
+  test("history a fork copied in, marked forkedFrom, does not count; the fork's own events do", () => {
+    const fork = { forkedFrom: { sessionId: OTHER, messageUuid: "m1" } };
+    const env = config([
+      use("t1", "Read", { file_path: `${ROOT}/inherited.md` }, fork),
+      result("t1", fork),
+      use("t2", "Read", { file_path: `${ROOT}/own.md` }),
+      result("t2"),
+    ]);
+    expect(checkOpened(ROOT, [entry("inherited.md"), entry("own.md")], env)).toEqual({ opened: 1, not_confirmed: 1, could_not_open: 0 });
+  });
+
+  test("events stamped with another session's id do not count, in the call or in the result", () => {
+    const other = { sessionId: OTHER };
+    const env = config([
+      use("t1", "Read", { file_path: `${ROOT}/other-call.md` }, other),
+      result("t1"),
+      use("t2", "Read", { file_path: `${ROOT}/other-result.md` }),
+      result("t2", other),
+    ]);
+    expect(checkOpened(ROOT, [entry("other-call.md"), entry("other-result.md")], env)).toEqual({ opened: 0, not_confirmed: 2, could_not_open: 0 });
+  });
+
+  test("a resumed session, the same id across a pause, still counts", () => {
+    const env = config([use("t1", "Read", { file_path: `${ROOT}/before.md` }), result("t1"), JSON.stringify({ type: "system", subtype: "resume", sessionId: ID }), use("t2", "Read", { file_path: `${ROOT}/after.md` }), result("t2")]);
+    expect(checkOpened(ROOT, [entry("before.md"), entry("after.md")], env)).toEqual({ opened: 2, not_confirmed: 0, could_not_open: 0 });
+  });
+
+  test("an event that names no session gives unknown", () => {
+    const env = config([...bash, use("t1", "Read", { file_path: `${ROOT}/read.md` }, { sessionId: undefined }), result("t1")]);
+    expect(checkOpened(ROOT, [entry("read.md")], env)).toEqual({ ...UNKNOWN });
+  });
+});
+
+describe("an incomplete scan gives unknown, never a definite number", () => {
+  const UNKNOWN: OpenedCounts = { opened: "unknown", not_confirmed: "unknown", could_not_open: 0 };
+  const bash = [use("b1", "Bash", { command: "true" }), result("b1")];
+  const read = [use("t1", "Read", { file_path: `${ROOT}/read.md` }), result("t1")];
+
+  test("a file result in an envelope this does not know", () => {
+    const odd = JSON.stringify({ type: "progress", sessionId: ID, data: { message: { content: [{ type: "tool_result", tool_use_id: "t1", content: "…" }] } } });
+    const env = config([...bash, use("t1", "Read", { file_path: `${ROOT}/read.md` }), odd]);
+    expect(checkOpened(ROOT, [entry("read.md")], env)).toEqual(UNKNOWN);
+  });
+
+  test("a file-tool call in a form this does not know", () => {
+    const env = config([...bash, ...read, use("t2", "Write", { content: "no path" })]);
+    expect(checkOpened(ROOT, [entry("read.md")], env)).toEqual(UNKNOWN);
+  });
+
+  test("copies of the request sent to the model are not events, and change nothing", () => {
+    const blob = JSON.stringify({ type: "api-request-blob", messages: [{ content: [{ type: "tool_use", id: "x", name: "Read", input: { file_path: `${ROOT}/only-in-a-copy.md` } }] }] });
+    const env = config([...read, blob]);
+    expect(checkOpened(ROOT, [entry("read.md"), entry("only-in-a-copy.md")], env)).toEqual({ opened: 1, not_confirmed: 1, could_not_open: 0 });
+  });
+
+  test("a subagent folder that exists but cannot be read", () => {
+    const env = config(read, read);
+    chmodSync(join(projectOf(env), ID, "subagents"), 0o000);
+    try {
+      expect(checkOpened(ROOT, [entry("read.md")], env)).toEqual(UNKNOWN);
+    } finally {
+      chmodSync(join(projectOf(env), ID, "subagents"), 0o755);
+    }
+  });
+
+  test("a project folder that cannot be searched", () => {
+    const env = config(read);
+    chmodSync(projectOf(env), 0o000);
+    expect(checkOpened(ROOT, [entry("read.md")], env)).toEqual(UNKNOWN);
+  });
+
+  test("a log that is a link", () => {
+    const env = config(read, read);
+    const sub = join(projectOf(env), ID, "subagents");
+    symlinkSync(join(sub, "agent-1.jsonl"), join(sub, "agent-2.jsonl"));
+    expect(checkOpened(ROOT, [entry("read.md")], env)).toEqual(UNKNOWN);
+  });
+
+  test("the time limit counts the search for the log", () => {
+    const env = config(read);
+    for (let i = 0; i < 4000; i++) mkdirSync(join(env.CLAUDE_CONFIG_DIR!, "projects", `other-${i}`));
+    expect(checkOpened(ROOT, [entry("read.md")], env, { timeMs: 5, bytes: 1_000_000 })).toEqual(UNKNOWN);
+    expect(checkOpened(ROOT, [entry("read.md")], env)).toEqual({ opened: 1, not_confirmed: 0, could_not_open: 0 });
   });
 });

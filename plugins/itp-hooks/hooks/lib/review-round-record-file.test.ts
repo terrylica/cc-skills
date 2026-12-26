@@ -37,8 +37,8 @@ if (c.tool_input.file_path.includes("/closed/")) { console.error("HOOKSAYS " + c
 /** Every name the fixture uses for a changed file; none may appear where a record from a file is reported. */
 const ANY_PATH = /closed\/|sample-notes|other-notes|a\.txt/;
 
-function repository(): { dir: string; head: string } {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "rrf-")));
+function repository(prefix = "rrf-"): { dir: string; head: string } {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
   created.push(dir);
   git(dir, "init", "-q", "-b", "main");
   git(dir, "config", "user.email", "test@example.invalid");
@@ -76,8 +76,8 @@ function sessionThatRead(root: string, paths: string[]): Record<string, string> 
   const config = scratch("rrf-config-");
   mkdirSync(join(config, "projects", "p"), { recursive: true });
   const lines = paths.flatMap((p, i) => [
-    JSON.stringify({ type: "assistant", message: { content: [{ type: "tool_use", id: `t${i}`, name: "Read", input: { file_path: join(root, p) } }] } }),
-    JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: `t${i}`, content: "…" }] } }),
+    JSON.stringify({ type: "assistant", sessionId: SESSION, message: { content: [{ type: "tool_use", id: `t${i}`, name: "Read", input: { file_path: join(root, p) } }] } }),
+    JSON.stringify({ type: "user", sessionId: SESSION, message: { content: [{ type: "tool_result", tool_use_id: `t${i}`, content: "…" }] } }),
   ]);
   writeFileSync(join(config, "projects", "p", `${SESSION}.jsonl`), `${lines.join("\n")}\n`);
   return { CLAUDE_CODE_SESSION_ID: SESSION, CLAUDE_CONFIG_DIR: config };
@@ -239,7 +239,7 @@ describe("the --file form is retired", () => {
     expect(r.out).toContain("`record --file` is retired");
     expect(r.out).toContain('"opened": true');
     expect(r.out).toContain("OUTSIDE every git repository");
-    expect(r.out).toContain("record --from /tmp/review-record.json");
+    expect(r.out).toMatch(/record --from \/tmp\/review-record-[0-9a-f]{8}\.json$/m);
   });
 
   test("record without --from shows the same form", () => {
@@ -400,8 +400,28 @@ describe("every record is reported by counts only, whole output checked", () => 
     expect(reason).toContain("OUTSIDE every git repository");
     expect(reason).toContain(`{"head": "${head}", "files": [{"path": "<path from the repository root>"`);
     expect(reason).toContain('"opened": true}]}');
-    expect(reason).toContain(`Record there: cd ${dir} && bun "$(cc-plugin-root itp-hooks)/hooks/lib/review-round-cli.ts" record --from /tmp/review-record.json`);
+    const command = reason.match(/^Record there: (.*)$/m)?.[1] ?? "";
+    expect(command).toMatch(/^cd '.*' && bun "\$\(cc-plugin-root itp-hooks\)\/hooks\/lib\/review-round-cli\.ts" record --from \/tmp\/review-record-[0-9a-f]{8}\.json$/);
+    // The example file in the JSON help is the same file as in the command.
+    const file = command.split(" ").pop() ?? "";
+    expect(reason).toContain(`for example ${file}, with one entry`);
     expect(reason).not.toContain("--file");
+  });
+
+  test("every denial suggests a record file of its own", () => {
+    const { dir } = repository();
+    const fileOf = (): string => (gate(dir).hookSpecificOutput.permissionDecisionReason ?? "").match(/--from (\S+)$/m)?.[1] ?? "";
+    const [first, second] = [fileOf(), fileOf()];
+    expect(first).toMatch(/^\/tmp\/review-record-[0-9a-f]{8}\.json$/);
+    expect(second).not.toBe(first);
+  });
+
+  test("the suggested command works from a checkout whose path has a space", () => {
+    const { dir } = repository("rrf with space-");
+    const command = (gate(dir).hookSpecificOutput.permissionDecisionReason ?? "").match(/^Record there: (cd .*?) && /m)?.[1] ?? "";
+    const r = spawnSync("sh", ["-c", `${command} && pwd -P`], { encoding: "utf8" });
+    expect(r.status).toBe(0);
+    expect(r.stdout.trim()).toBe(dir);
   });
 });
 

@@ -31,7 +31,7 @@
  * without touching disk.
  */
 
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 
 import { homedir } from "node:os";
 import { resolve as resolvePath } from "node:path";
@@ -772,10 +772,20 @@ export interface OpenedCounts {
   could_not_open: number;
 }
 
+/** A temporary file name of its own, so that two sessions never write the same record file. */
+export function uniqueRecordFile(): string {
+  return `/tmp/review-record-${randomBytes(4).toString("hex")}.json`;
+}
+
+/** One shell word in single quotes, so a path with a space or a quote survives `cd`. */
+export function shellQuote(word: string): string {
+  return `'${word.replaceAll("'", `'\\''`)}'`;
+}
+
 /** The record form, shown wherever an agent is told how to record. One source for every message. */
-export function recordFormHelp(head = "<full commit of HEAD>"): string[] {
+export function recordFormHelp(head = "<full commit of HEAD>", file = uniqueRecordFile()): string[] {
   return [
-    "Write a JSON file OUTSIDE every git repository, for example /tmp/review-record.json, with one entry per changed file:",
+    `Write a JSON file OUTSIDE every git repository, for example ${file}, with one entry per changed file:`,
     `  {"head": "${head}", "files": [{"path": "<path from the repository root>", "verdict": "<what you checked and what survived, 24+ characters>", "opened": true}]}`,
     '"opened" is true when you opened that file with a file tool (Read, Edit, Write) in this session, false when you could not.',
   ];

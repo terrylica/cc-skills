@@ -23,10 +23,16 @@
  * cannot claim a commit it was not written against.
  */
 
-import { MIN_VERDICT_CHARS, recordFormHelp, describeOpened, sha256, validateArtifact } from "./review-round-artifact.ts";
+import { MIN_VERDICT_CHARS, recordFormHelp, describeOpened, sha256, uniqueRecordFile, validateArtifact } from "./review-round-artifact.ts";
 import { parseRecordFile, readRecordFile } from "./review-round-record-file.ts";
 import { checkOpened } from "./review-round-session-log.ts";
 import { collectFacts, identifyRepo, readArtifact, writeArtifactIfCurrent } from "./review-round-state.ts";
+
+/** How to record, with a temporary file name of its own. */
+function howToRecord(first: string): string {
+  const file = uniqueRecordFile();
+  return [first, ...recordFormHelp(undefined, file), `Then run: review-round-cli.ts record --from ${file}`].join("\n");
+}
 
 const USAGE = "usage: review-round-cli.ts record [--base BRANCH] --from FILE | status [--base BRANCH]";
 
@@ -43,7 +49,7 @@ function parseOptions(args: readonly string[]): { base: string | null; from: str
     const eq = word.startsWith("--") ? word.indexOf("=") : -1;
     const name = eq > 0 ? word.slice(0, eq) : word;
     if (name === "--file") {
-      fail(["`record --file` is retired. Record from a file instead.", ...recordFormHelp(), "Then run: review-round-cli.ts record --from /tmp/review-record.json"].join("\n"));
+      fail(howToRecord("`record --file` is retired. Record from a file instead."));
     }
     if (name !== "--from" && name !== "--base") continue;
     const operand = eq > 0 ? word.slice(eq + 1) : args[++i];
@@ -65,7 +71,7 @@ function main(): void {
   const cwd = process.cwd();
   if (sub !== "record" && sub !== "status") fail(USAGE);
   const options = parseOptions(argv.slice(1));
-  if (sub === "record" && options.from === null) fail(["record needs --from FILE.", ...recordFormHelp(), "Then run: review-round-cli.ts record --from /tmp/review-record.json"].join("\n"));
+  if (sub === "record" && options.from === null) fail(howToRecord("record needs --from FILE."));
 
   // THE FILE FIRST. `collectFacts` reads every untracked file of the checkout, so a record file that
   // is going to be refused (one inside the checkout, say) must be refused before it runs.

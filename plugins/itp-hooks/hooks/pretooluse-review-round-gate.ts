@@ -24,6 +24,8 @@ import {
   commandDirectories,
   describeOpened,
   recordFormHelp,
+  shellQuote,
+  uniqueRecordFile,
   gatedCommandDirectory,
   runsRecordStep,
   ghRepoFlag,
@@ -60,6 +62,8 @@ import {
 const HOOK_NAME = "REVIEW-ROUND-GATE";
 
 const RECORD_COMMAND = 'bun "$(cc-plugin-root itp-hooks)/hooks/lib/review-round-cli.ts" record';
+/** The record file this denial suggests: a name of its own, so concurrent sessions never share one. */
+const RECORD_FILE = uniqueRecordFile();
 
 function limitsBlock(): string {
   return [
@@ -85,7 +89,7 @@ function measuredLine(
   const baseFlag = baseBranch === null ? "" : ` --base ${baseBranch}`;
   return [
     `Measured: ${repo.root} on ${repo.branch} at ${headSha.slice(0, 12)}, against ${base}.`,
-    `Record there: cd ${repo.root} && ${RECORD_COMMAND}${baseFlag} --from /tmp/review-record.json`,
+    `Record there: cd ${shellQuote(repo.root)} && ${RECORD_COMMAND}${baseFlag} --from ${RECORD_FILE}`,
   ].join("\n");
 }
 
@@ -145,7 +149,7 @@ function denyMessage(
     measured,
     "",
     "Fix: audit the diff, then record it ON ITS OWN (local only, no network).",
-    ...recordFormHelp(headSha).map((line) => `  ${line}`),
+    ...recordFormHelp(headSha, RECORD_FILE).map((line) => `  ${line}`),
     "  Then run the command on the `Record there:` line above, and only after it prints `recorded …`,",
     "  re-run this command as a separate command.",
     "  Or keep it out of the queue for now:  gh pr create --draft …",
