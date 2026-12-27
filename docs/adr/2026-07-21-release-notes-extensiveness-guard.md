@@ -43,12 +43,9 @@ extensiveness bar, choosing the strongest _measurable_ criterion at each
 interception point:
 
 - `gh release create` / `gh release edit` → measure inline `--notes` /
-  `--notes-file` text; require a narrative paragraph **and** ≥3 bullets.
+  `--notes-file` text; require a narrative paragraph **and** ≥4 bullets.
 - Annotated semver `git tag -m` / `-F` → measure the tag message; same bar.
-- `semantic-release`, `npx/bunx semantic-release`, `mise run release[:*]` →
-  inspect the Conventional-Commit **bodies** of releasable commits
-  (`feat`/`fix`/`perf` + `BREAKING CHANGE`) since the last tag; block when they
-  are collectively thin, listing the thin commits by hash.
+- `semantic-release`, `npx/bunx semantic-release`, `mise run release[:*]` → inspect the Conventional-Commit **bodies** of releasable commits (`feat`/`fix`/`perf` + `BREAKING CHANGE`) since the last tag; block when they are collectively thin or carry fewer than 4 bullets in total (bullets added 2026-12-27), listing the thin commits by hash.
 
 **Key traits**:
 

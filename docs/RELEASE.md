@@ -50,7 +50,7 @@ Every phase is a plain script under `tasks/`, so `bash tasks/release/<phase>` ru
 
 ### Extensive release notes
 
-Release notes must carry BOTH a narrative paragraph (the _why_) and a point-form list (the _what_) — doctrine SSoT `~/.claude/skills/release-notes/references/doctrine.md`, enforced by the `itp-hooks` release-notes-extensiveness-guard. Two mechanisms surface the substance:
+Release notes must carry BOTH a narrative paragraph (the _why_) and a point-form list (the _what_, at least 4 bullets, counted in total across the releasable commit bodies since the last tag) — doctrine SSoT `~/.claude/skills/release-notes/references/doctrine.md`, enforced by the `itp-hooks` release-notes-extensiveness-guard. Two mechanisms surface the substance:
 
 - **Automatic (in-generator)**: `release.config.cjs` carries a body-preserving `writerOpts` so the full multi-paragraph commit **body** appears under each entry (the default Angular preset renders subject-only). Pinned by `test/release-config-body-surfacing.test.ts`.
 - **Manual / cross-repo**: `bash tasks/release/augment --tag <tag> --notes-file <path>` edits the GitHub Release through the same extensiveness gate (`scripts/augment-release-notes.mjs`).

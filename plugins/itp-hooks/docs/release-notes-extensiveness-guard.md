@@ -12,9 +12,20 @@ Every semantic-release release — any repo, any bump — must ship notes that c
 | -------------------------------------------------------------------------- | ----------------------------------------------- | ------------------------------------------------------------------------- |
 | `gh release create` / `gh release edit`                                    | `--notes` / `-n` / `--notes-file` / `-F` text   | missing a narrative paragraph OR fewer than 4 bullets, or no notes at all |
 | `git tag -a/-s/-m/-F <semver>`                                             | the annotated-tag message                       | same narrative + point-form bar                                           |
-| `semantic-release`, `npx/bunx semantic-release`, `moon run repo:release-*` | releasable commit **bodies** since the last tag | bodies collectively thin (see thresholds)                                 |
+| `semantic-release`, `npx/bunx semantic-release`, `moon run repo:release-*` | releasable commit **bodies** since the last tag | bodies collectively thin, OR fewer than 4 bullets in total                |
 
-For semantic-release, "releasable" = commits whose subject is `feat`/`fix`/`perf` (optional scope, optional `!`) or whose body carries a `BREAKING CHANGE:` footer. Notes are derived from those bodies, so that is what the guard measures.
+For semantic-release, "releasable" = commits whose subject is `feat`/`fix`/`perf` (optional scope, optional `!`) or whose body carries a `BREAKING CHANGE:` footer. Notes are derived from those bodies, so that is what the guard measures. The bullets are counted in total across those commits, not per commit, with the same `countBullets` the notes-text path uses. A bullet line in a `docs`, `chore` or other non-releasable commit does not count, although this repository's own release rules publish those types too.
+
+### When the commits are already on main
+
+Published commits are never amended to satisfy this guard. The totals run over everything since the last tag, so there are two ways forward:
+
+- **Another `feat`/`fix`/`perf` change is due**: carry the missing bullets in that commit's body.
+- **Nothing further to ship**: `RELEASE-NOTES-OK: <reason>` is the only way through. A curated notes file is not read on this path. After the release, replace the published body with full notes (`gh release edit <tag> --notes-file <path>`, or `bash tasks/release/augment` here), which this guard measures.
+
+### What this path cannot see
+
+The hook sees the command the agent typed, and inspects the repository at the session's working directory. A release started inside another script or by hand in a terminal is not checked at all. A `cd <elsewhere> && …` or `ssh <host> '…'` release is matched, but the commits measured are those of the session's own directory; outside a repository that fails open.
 
 ## Thresholds (tunable — top of the patterns file)
 
@@ -22,7 +33,7 @@ For semantic-release, "releasable" = commits whose subject is `feat`/`fix`/`perf
 | --------------------------------- | ------- | ----------------------------------------------- |
 | `NARRATIVE_MIN_CHARS`             | 240     | longest prose paragraph must reach this         |
 | `NARRATIVE_MIN_SENTENCES`         | 3       | …and hold this many sentence terminators        |
-| `POINT_FORM_MIN_BULLETS`          | 4       | minimum bullet items                            |
+| `POINT_FORM_MIN_BULLETS`          | 4       | minimum bullet items, on both paths             |
 | `COMMIT_AGGREGATE_MIN_CHARS`      | 400     | sum of releasable commit body chars             |
 | `COMMIT_RICH_PARAGRAPH_MIN_CHARS` | 160     | at least one commit body must reach this        |
 | `COMMIT_THIN_BODY_CHARS`          | 160     | a releasable commit shorter than this is "thin" |

@@ -9,13 +9,17 @@
  *      escape hatch, semantic-release commit inspection against a temp repo).
  */
 
-import { describe, expect, it } from "bun:test";
+import { afterAll, describe, expect, it } from "bun:test";
 import { execSync } from "child_process";
+import { mkdtempSync, rmSync } from "fs";
+import { tmpdir } from "os";
 import { join } from "path";
 import {
   classifyReleaseCommand,
   measureNotesExtensiveness,
+  countBullets,
   analyzeCommitBodies,
+  buildCommitDenyMessage,
   inspectReleasableCommitBodies,
   parseGitLogRecords,
   type CommitRecord,
@@ -46,8 +50,8 @@ interface HookResult {
   } | null;
 }
 
-function runHook(command: string, toolName = "Bash"): HookResult {
-  const input = JSON.stringify({ tool_name: toolName, tool_input: { command } });
+function runHook(command: string, toolName = "Bash", cwd?: string): HookResult {
+  const input = JSON.stringify({ tool_name: toolName, tool_input: { command }, cwd });
   let stdout = "";
   try {
     stdout = execSync(`bun ${HOOK_PATH}`, { encoding: "utf-8", input, stdio: ["pipe", "pipe", "pipe"] }).trim();
@@ -172,9 +176,9 @@ describe("analyzeCommitBodies", () => {
     "between competing callers, plus telemetry that surfaces lock-wait time so a " +
     "future regression is caught in monitoring rather than by a stalled export.";
 
-  it("passes when a releasable commit has a rich body", () => {
+  it("passes when a releasable commit has a rich body with bullets", () => {
     const records: CommitRecord[] = [
-      { hash: "aaaaaaaa", subject: "fix(python): release pool lock", body: richBody },
+      { hash: "aaaaaaaa", subject: "fix(python): release pool lock", body: withBullets(richBody, 4) },
     ];
     expect(analyzeCommitBodies(records).ok).toBe(true);
   });
@@ -212,6 +216,79 @@ describe("analyzeCommitBodies", () => {
   });
 });
 
+/** `text` followed by a blank line and `n` bullets. */
+function withBullets(text: string, n: number): string {
+  return `${text}\n\n${Array.from({ length: n }, (_, i) => `- change number ${i + 1}`).join("\n")}`;
+}
+
+const LONG_PROSE = "This sentence is long enough prose to satisfy both length thresholds. ".repeat(8).trim();
+
+function commit(subject: string, body: string): CommitRecord {
+  return { hash: "abcdef0123456789", subject, body };
+}
+
+describe("analyzeCommitBodies requires point form", () => {
+  it.each([
+    [0, false],
+    [3, false],
+    [4, true],
+  ])("one long body with %i bullets → ok=%p", (n, ok) => {
+    const r = analyzeCommitBodies([commit("feat: a", n ? withBullets(LONG_PROSE, n) : LONG_PROSE)]);
+    expect(r.ok).toBe(ok);
+    expect(r.bulletCount).toBe(n);
+  });
+
+  it("counts in total: 4 bullets spread over several commits pass", () => {
+    const r = analyzeCommitBodies([
+      commit("feat: a", withBullets(LONG_PROSE, 1)),
+      commit("fix(x): b", withBullets("Short.", 2)),
+      commit("perf: c", withBullets("Short.", 1)),
+    ]);
+    expect(r.ok).toBe(true);
+    expect(r.bulletCount).toBe(4);
+  });
+
+  it("does not count bullets in non-releasable commits", () => {
+    const r = analyzeCommitBodies([
+      commit("feat: a", withBullets(LONG_PROSE, 3)),
+      commit("docs: b", withBullets(LONG_PROSE, 6)),
+      commit("chore: c", withBullets(LONG_PROSE, 6)),
+    ]);
+    expect(r.ok).toBe(false);
+    expect(r.bulletCount).toBe(3);
+  });
+
+  it("counts a wrapped bullet once", () => {
+    const wrapped = (n: number) =>
+      Array.from({ length: n }, (_, i) => `- change ${i} wraps at the usual column and\n  carries on over a second line`).join("\n");
+    expect(analyzeCommitBodies([commit("feat: a", `${LONG_PROSE}\n\n${wrapped(3)}`)]).ok).toBe(false);
+    expect(analyzeCommitBodies([commit("feat: a", `${LONG_PROSE}\n\n${wrapped(4)}`)]).ok).toBe(true);
+  });
+
+  it("bullets do not excuse thin bodies: the length thresholds still apply", () => {
+    const r = analyzeCommitBodies([commit("feat: a", withBullets("Short.", 4))]);
+    expect(r.ok).toBe(false);
+    expect(r.reasons.join()).toContain("chars");
+  });
+
+  it("both paths count the same bullets", () => {
+    const text = `${LONG_PROSE}\n\n- a\n* b\n+ c\n1. d\n2) e\n   wrapped\n-not a bullet`;
+    expect(countBullets(text)).toBe(5);
+    expect(measureNotesExtensiveness(text).bulletCount).toBe(5);
+    expect(analyzeCommitBodies([commit("fix: a", text)]).bulletCount).toBe(5);
+  });
+
+  it("the denial states found and needed, and never advises rewriting published commits", () => {
+    const msg = buildCommitDenyMessage(
+      "moon run repo:release-full",
+      analyzeCommitBodies([commit("feat: a", withBullets(LONG_PROSE, 3))]),
+    );
+    expect(msg).toContain("carry 3 bullet items in total (need ≥4)");
+    expect(msg).toContain("do NOT amend, rebase or force-push");
+    expect(msg).not.toContain("Thin commits");
+  });
+});
+
 const FAILING_GIT: GitRunner = () => ({ ok: false, stdout: "" });
 
 describe("inspectReleasableCommitBodies (injected runner)", () => {
@@ -243,6 +320,30 @@ describe("hook wiring", () => {
   it("allows via the RELEASE-NOTES-OK escape hatch", () => {
     const r = runHook(`gh release create v1.2.3 --notes "x"  # RELEASE-NOTES-OK: pure dependency bump only`);
     expect(decision(r)).toBe("allow");
+  });
+
+  describe("semantic-release against a real repository", () => {
+    const repo = mkdtempSync(join(tmpdir(), "release-notes-guard-"));
+    const git = (...args: string[]) => {
+      const p = Bun.spawnSync(["git", "-c", "core.hooksPath=/dev/null", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args], { cwd: repo });
+      if (p.exitCode !== 0) throw new Error(p.stderr.toString());
+    };
+    git("init", "-q", "--template=");
+    git("commit", "-q", "--allow-empty", "-m", "chore: base");
+    git("tag", "v1.0.0");
+    afterAll(() => rmSync(repo, { recursive: true, force: true }));
+
+    it("follows the commits since the last tag, and the escape still works", () => {
+      const release = "moon run repo:release-full";
+      expect(decision(runHook(release, "Bash", repo))).toBe("allow"); // nothing releasable
+      git("commit", "-q", "--allow-empty", "-m", "feat: a", "-m", LONG_PROSE);
+      const denied = runHook(release, "Bash", repo);
+      expect(decision(denied)).toBe("deny");
+      expect(denied.parsed!.hookSpecificOutput?.permissionDecisionReason).toContain("carry 0 bullet items in total (need ≥4)");
+      expect(decision(runHook(`${release}  # RELEASE-NOTES-OK: commits already on main lack bullets`, "Bash", repo))).toBe("allow");
+      git("commit", "-q", "--allow-empty", "-m", "fix: b", "-m", withBullets("Follow-up.", 4));
+      expect(decision(runHook(release, "Bash", repo))).toBe("allow");
+    }, 30_000);
   });
 
   it("allows unrelated commands (fast-path)", () => {
