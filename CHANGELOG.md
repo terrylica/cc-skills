@@ -1,3 +1,16 @@
+# [36.2.0](https://github.com/terrylica/cc-skills/compare/v36.1.1...v36.2.0) (2026-12-27)
+
+
+### Features
+
+* **gmail-commander:** NO AI subject rule and a delivery probe ([#75](https://github.com/terrylica/cc-skills/issues/75)) ([11a320c](https://github.com/terrylica/cc-skills/commit/11a320c1a5c8a47125764b15c5b8c3e1ee2961b9))
+
+A line `no-ai-domain example.com` in the private-address file makes every read path skip mail that involves that domain and says NO AI in its subject (NFKC-normalised, any dash or underscore, full-width, next to Chinese text; an unreadable subject counts as NO AI), whole thread included. Older versions reject the line and refuse every read with exit 6, which fails closed.
+
+With screening on, empty or malformed headers are private. A thread that passes is also checked through In-Reply-To and References (one level, at most 50 ids, a failed lookup closes it), because Gmail opens a new thread when a reply changes its subject. ThreadSource gains threadsOfMessageId in both adapters.
+
+`gmail exists --message-id <id> [--label <name>]` counts messages by Message-ID and names only allowed labels, never reading a subject, sender, snippet or body, for real-mail delivery tests.
+
 ## [36.1.1](https://github.com/terrylica/cc-skills/compare/v36.1.0...v36.1.1) (2026-12-26)
 
 
