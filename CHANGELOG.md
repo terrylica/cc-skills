@@ -1,3 +1,14 @@
+# [36.3.0](https://github.com/terrylica/cc-skills/compare/v36.2.0...v36.3.0) (2026-12-27)
+
+
+### Features
+
+* **gmail-commander:** address cut-off times and the reply-line rule ([#76](https://github.com/terrylica/cc-skills/issues/76)) ([92c90b6](https://github.com/terrylica/cc-skills/commit/92c90b6dc0912dcc26611527755dfa058a4c45ea))
+
+An address line in the private-address file may end with `before <ISO-8601 UTC time>`: the address is then private only for mail Gmail received before that time (internalDate, now fetched with the screening metadata by both ThreadSource adapters, the lingering-drafts check and the drafts list). A missing date counts as earlier, and a bad time refuses every read (exit 6). Snippet and body scans ignore cut-off addresses.
+
+In threads that involve a no-ai-domain address, a message whose text parts quote the reply line ("Please keep NO AI in the subject line", or its Simplified or Traditional Chinese form) is private, even under a new subject. The match ignores whitespace, quote markers, HTML and case. The parts come from the new ThreadSource.bodies() (format=full), read in memory only after every metadata check passed. A failed fetch, or a source without bodies(), makes the thread private.
+
 # [36.2.0](https://github.com/terrylica/cc-skills/compare/v36.1.1...v36.2.0) (2026-12-27)
 
 
