@@ -26,8 +26,10 @@ import {
   loadPrivateAddresses,
   payloadText,
   privateThreads,
+  probeMessageId,
   screening,
   textIsPrivate,
+  threadIdsOf,
   withheldLine,
   type PrivateAddresses,
   type ThreadSource,
@@ -60,7 +62,62 @@ export function clientThreadSource(client: gmail_v1.Gmail): ThreadSource {
       if (!res.data.threadId) throw new Error(`message ${messageId} has no thread id; cannot screen it, so it is not shown`);
       return res.data.threadId;
     },
+    async threadsOfMessageId(rfcId) {
+      const res = await client.users.messages.list({
+        userId: "me",
+        q: `rfc822msgid:${rfcId}`,
+        includeSpamTrash: true,
+        maxResults: 10,
+        fields: "messages(id,threadId)",
+      });
+      return threadIdsOf(res.data.messages);
+    },
   };
+}
+
+/** Labels the `exists` probe may name: these system labels, plus user labels the caller allows by exact name. */
+export const PROBE_SYSTEM_LABELS = ["INBOX", "SPAM", "TRASH", "SENT"];
+
+export class ProbeUsageError extends Error {
+  readonly exitCode = 2;
+}
+
+export interface ExistsResult {
+  messageId: string;
+  found: number;
+  labels: string[];
+}
+
+/**
+ * Whether messages with this RFC 822 Message-ID exist, and which allowed labels they carry. For
+ * tests of real mail delivery: it bypasses the private-address screen on purpose, because the caller
+ * names one Message-ID (real ones are not guessable) and it never fetches or prints a subject,
+ * sender, snippet or body, only ids and label ids.
+ */
+export async function messageExists(client: gmail_v1.Gmail, rawId: string, allowLabels: string[] = []): Promise<ExistsResult> {
+  const messageId = probeMessageId(rawId);
+  if (!messageId) throw new ProbeUsageError("exists: --message-id must look like local@domain (angle brackets optional)");
+  const res = await client.users.messages.list({
+    userId: "me",
+    q: `rfc822msgid:${messageId}`,
+    includeSpamTrash: true,
+    maxResults: 10,
+    fields: "messages(id,threadId)",
+  });
+  const refs = (res.data.messages ?? []).filter((m) => m.id);
+  const labelIds = new Set<string>();
+  for (const ref of refs) {
+    const m = await client.users.messages.get({ userId: "me", id: ref.id!, format: "minimal", fields: "id,labelIds" });
+    for (const l of m.data.labelIds ?? []) labelIds.add(l);
+  }
+  const names = new Set<string>(PROBE_SYSTEM_LABELS.filter((l) => labelIds.has(l)));
+  if (allowLabels.length && labelIds.size) {
+    const all = await client.users.labels.list({ userId: "me", fields: "labels(id,name)" });
+    for (const l of all.data.labels ?? []) {
+      if (l.id && l.name && labelIds.has(l.id) && allowLabels.includes(l.name)) names.add(l.name);
+    }
+  }
+  return { messageId, found: refs.length, labels: [...names].sort() };
 }
 
 /** Default report of what a list left out: one count line on stderr, never a subject or sender. */

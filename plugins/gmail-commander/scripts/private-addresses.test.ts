@@ -74,6 +74,23 @@ describe("lingering drafts", () => {
     expect(paths.find((p) => p.startsWith("drafts/r1"))).toContain("metadataHeaders=Bcc");
   });
 
+  test("listDraftMeta marks a NO AI draft to a listed domain, and a draft with no headers", async () => {
+    const noAi = parsePrivateAddresses("no-ai-domain example.com\n");
+    const api = async (path: string) => {
+      if (path.startsWith("drafts?")) return { drafts: [{ id: "r1" }, { id: "r2" }, { id: "r3" }] };
+      const id = path.slice(7, 9);
+      const subject = id === "r2" ? "Re: \uff2e\uff2f-\uff21\uff29" : "The agreement";
+      const headers = id === "r3" ? [] : [{ name: "From", value: FROM }, { name: "To", value: "hello@example.com" }, { name: "Subject", value: subject }];
+      return { id, message: { threadId: "t", internalDate: "1", payload: { headers } } };
+    };
+    const metas = await listDraftMeta(api, 8, noAi);
+    expect(metas.map((m) => [m.id, !!m.private])).toEqual([
+      ["r1", false],
+      ["r2", true],
+      ["r3", true],
+    ]);
+  });
+
   test("findLingering never compares against or reports a private draft", () => {
     const created = d("r3");
     const found = findLingering(created, [d("r1", { private: true }), d("r2")]);
@@ -124,11 +141,29 @@ describe("an unreadable list refuses every tool with exit 6, before any token is
     expect(r.code).toBe(1);
   });
 
+  test("a bad no-ai-domain line refuses with exit 6", () => {
+    const bad = join(dir, "bad-domain.txt");
+    writeFileSync(bad, `${OWNER_ONLY}\nno-ai-domain not a domain\n`);
+    const r = run(["gmail-cli/cli.ts", "list"], { GMAIL_PRIVATE_ADDRESSES_FILE: bad });
+    expect(r.code).toBe(PRIVATE_LIST_EXIT);
+    expect(r.stderr).toContain("line 2 is not one domain");
+  });
+
+  test("exists refuses a missing or malformed --message-id with exit 2, before any token is read", () => {
+    for (const args of [["exists"], ["exists", "--message-id", "no-at-sign"], ["exists", "--message-id", "a@b OR x"]]) {
+      const r = run(["gmail-cli/cli.ts", ...args], { GMAIL_PRIVATE_ADDRESSES_FILE: goodList, GMAIL_OP_UUID: "none" });
+      expect(r.code).toBe(2);
+      expect(r.stderr).toContain("--message-id");
+    }
+  });
+
   test("the help text documents the file and both exit codes", () => {
     const r = run(["gmail-cli/cli.ts", "--help"]);
     expect(r.stdout).toContain("gmail-private-addresses.txt");
     expect(r.stdout).toContain(`${PRIVATE_EXIT} refused: private message`);
     expect(r.stdout).toContain(`${PRIVATE_LIST_EXIT} private-address list unreadable`);
+    expect(r.stdout).toContain("no-ai-domain example.com");
+    expect(r.stdout).toContain("exists --message-id");
   });
 });
 
