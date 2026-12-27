@@ -30,7 +30,7 @@
  * new email to an assistant (review finding, 2026-11-21).
  */
 
-import { SCREEN_HEADERS, headersArePrivate, type PrivateAddresses } from "./gmail-cli/lib/private-addresses.ts";
+import { SCREEN_HEADERS, headersArePrivate, withInternalDate, type PrivateAddresses } from "./gmail-cli/lib/private-addresses.ts";
 
 /** What the checks need to know about one draft. `date` is Gmail's internalDate in ms. */
 export interface DraftMeta {
@@ -169,7 +169,7 @@ export async function listDraftMeta(api: Api, concurrency = 8, privateList: Priv
       const raw = m.payload?.headers ?? [];
       const h = Object.fromEntries(raw.map((x) => [x.name.toLowerCase(), x.value]));
       const meta: DraftMeta = { id: d.id as string, threadId: m.threadId, from: h.from ?? "", to: h.to ?? "", cc: h.cc ?? "", subject: h.subject ?? "", date: Number(m.internalDate ?? 0) };
-      if (headersArePrivate(raw, privateList)) meta.private = true;
+      if (headersArePrivate(raw.length ? withInternalDate(raw, m.internalDate) : raw, privateList)) meta.private = true;
       out.push(meta);
     }
   }

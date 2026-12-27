@@ -30,6 +30,7 @@ import {
   screening,
   textIsPrivate,
   threadIdsOf,
+  withInternalDate,
   withheldLine,
   type PrivateAddresses,
   type ThreadSource,
@@ -49,9 +50,15 @@ export function clientThreadSource(client: gmail_v1.Gmail): ThreadSource {
         id: threadId,
         format: "metadata",
         metadataHeaders: SCREEN_HEADERS,
-        fields: "messages(id,payload/headers)",
+        fields: "messages(id,internalDate,payload/headers)",
       });
-      return (res.data.messages ?? []).map((m) => m.payload?.headers ?? []);
+      return (res.data.messages ?? []).map((m) => (m.payload?.headers?.length ? withInternalDate(m.payload.headers, m.internalDate) : []));
+    },
+    async bodies(threadId) {
+      const res = await client.users.threads.get({ userId: "me", id: threadId, format: "full", fields: "messages(id,payload)" });
+      const msgs = res.data.messages ?? [];
+      if (msgs.length === 0) throw new Error("no messages");
+      return msgs.map((m) => payloadText(m.payload));
     },
     async snippets(threadId) {
       const res = await client.users.threads.get({ userId: "me", id: threadId, format: "minimal", fields: "messages(id,snippet)" });

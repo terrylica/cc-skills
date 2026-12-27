@@ -41,6 +41,25 @@
  *   count; Han, kana, digits or punctuation may touch it, a Latin, Greek or Cyrillic letter may not
  *   (so "noair" and "piano aid" are ordinary). A subject that cannot be read counts as NO AI.
  *
+ * CUT-OFF TIMES
+ *   An address line may end with ` before <ISO-8601 UTC time>` (`owner@example.com before
+ *   2026-12-28T00:00:00Z`). That address then makes a message private only when Gmail received the
+ *   message (internalDate) before that time; a message whose internalDate cannot be read counts as
+ *   earlier (fail closed). Use it when mail to an address stops being owner-only from a known moment
+ *   but what arrived before stays private. A cut-off address is judged by headers only: snippet and
+ *   body scans for forwarded copies ignore it, since their dates are not the original's. A bad time
+ *   refuses every read (exit 6), and versions before this rule refuse the line form too: update the
+ *   plugin before adding such a line.
+ *
+ * THE REPLY LINE
+ *   In a thread that involves a no-ai domain, a message is also private when any of its text parts
+ *   (text/plain or text/html) quotes one of REPLY_LINES, the line the owner puts at the top of a
+ *   reply in a NO AI conversation, even under a new subject. The parts are fetched (format=full) and
+ *   decoded in memory only, after the header, reply-link and snippet checks passed, and never printed.
+ *   The match ignores all whitespace, quote markers at line starts, HTML tags and case, so a mail
+ *   client that breaks the line or puts "> " in front cannot defeat it. A thread that does not involve
+ *   a no-ai domain never has its bodies fetched; a body fetch that fails makes the thread private.
+ *
  * FAIL CLOSED AND REPLY LINKS
  *   With screening on, a message whose headers come back empty or malformed is private, and so is a
  *   thread with no messages. Gmail starts a new thread when a reply changes its subject, so a thread
@@ -123,6 +142,8 @@ interface Listed {
   norm: string;
   /** Whether the listed local part carries a +tag (then only an exact match counts). */
   tagged: boolean;
+  /** Epoch ms: when set, the address is private only for mail Gmail received before this time. */
+  before?: number;
 }
 
 export interface PrivateAddresses {
@@ -135,6 +156,8 @@ export interface PrivateAddresses {
 const GMAIL_DOMAINS = new Set(["gmail.com", "googlemail.com"]);
 const BARE_ADDRESS = /^[^\s@<>(),;:"[\]]+@[^\s@<>(),;:"[\]]+\.[^\s@<>(),;:"[\]]+$/;
 const NO_AI_DOMAIN_LINE = /^no-ai-domain(?:\s+(.*))?$/i;
+const BEFORE_LINE = /^(\S+)\s+before\s+(\S+)$/i;
+const UTC_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?Z$/;
 const DOMAIN = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/;
 const ADDRESS_IN_TEXT = /[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/g;
 
@@ -167,11 +190,20 @@ export function parsePrivateAddresses(text: string, path = "(text)"): PrivateAdd
       if (!noAiDomains.includes(domain)) noAiDomains.push(domain);
       return;
     }
-    if (!BARE_ADDRESS.test(line)) {
+    const cut = BEFORE_LINE.exec(line);
+    const address = cut ? cut[1]! : line;
+    let before: number | undefined;
+    if (cut) {
+      before = Date.parse(cut[2]!);
+      if (!UTC_TIME.test(cut[2]!) || !Number.isFinite(before)) {
+        throw new PrivateListError(`${path}: line ${i + 1} has a cut-off that is not an ISO-8601 UTC time; every read refuses until it is fixed`);
+      }
+    }
+    if (!BARE_ADDRESS.test(address)) {
       throw new PrivateListError(`${path}: line ${i + 1} is not one bare email address; every read refuses until it is fixed`);
     }
-    const norm = normalize(line);
-    entries.push({ norm, tagged: norm.slice(0, norm.lastIndexOf("@")).includes("+") });
+    const norm = normalize(address);
+    entries.push({ norm, tagged: norm.slice(0, norm.lastIndexOf("@")).includes("+"), ...(before !== undefined ? { before } : {}) });
   });
   return { path, entries, noAiDomains };
 }
@@ -229,11 +261,33 @@ export function referencedIds(headers: Header[] | null | undefined): string[] {
   return [...new Set(ids)];
 }
 
-function addressIsPrivate(candidate: string, list: PrivateAddresses): boolean {
+/**
+ * `received`: the message's internalDate in epoch ms for a header check (NaN when unreadable), or
+ * `undefined` for a text scan, which ignores cut-off addresses.
+ */
+function addressIsPrivate(candidate: string, list: PrivateAddresses, received?: number): boolean {
   const c = normalize(candidate);
   const at = c.lastIndexOf("@");
   const base = `${c.slice(0, at).split("+")[0]}${c.slice(at)}`;
-  return list.entries.some((e) => e.norm === c || (!e.tagged && e.norm === base));
+  return list.entries.some((e) => {
+    if (e.norm !== c && (e.tagged || e.norm !== base)) return false;
+    if (e.before === undefined) return true;
+    if (received === undefined) return false;
+    return !Number.isFinite(received) || received <= 0 || received < e.before;
+  });
+}
+
+/** The name of the pseudo header the ThreadSource adapters add to carry a message's internalDate. */
+export const INTERNAL_DATE_HEADER = "X-Gmail-Internal-Date";
+
+/** A message's headers plus its internalDate, for headersArePrivate (cut-off addresses). */
+export function withInternalDate(headers: Header[] | null | undefined, internalDate: string | number | null | undefined): Header[] {
+  return [...(headers ?? []), { name: INTERNAL_DATE_HEADER, value: internalDate === null || internalDate === undefined ? "" : String(internalDate) }];
+}
+
+function receivedAt(headers: Header[]): number {
+  const v = headers.find((h) => h.name === INTERNAL_DATE_HEADER)?.value;
+  return v ? Number(v) : Number.NaN;
 }
 
 /** Decode RFC 2047 encoded-words (B and Q) so an address hidden in an encoded display name is seen. */
@@ -250,10 +304,32 @@ export function decodeEncodedWords(value: string): string {
 }
 
 /** Whether any address written anywhere in the text (headers, snippet, body) is on the list. */
-export function textIsPrivate(text: string | null | undefined, list: PrivateAddresses | null | undefined): boolean {
+export function textIsPrivate(text: string | null | undefined, list: PrivateAddresses | null | undefined, received?: number): boolean {
   if (!text || !screening(list)) return false;
   const decoded = decodeEncodedWords(text).replace(/&lt;|&gt;|&quot;|&#39;|&amp;/g, " ");
-  return (decoded.match(ADDRESS_IN_TEXT) ?? []).some((a) => addressIsPrivate(a, list));
+  return (decoded.match(ADDRESS_IN_TEXT) ?? []).some((a) => addressIsPrivate(a, list, received));
+}
+
+/**
+ * The line the owner puts at the top of a reply in a NO AI conversation. A later email that quotes it
+ * (even under a new subject, with a broken line or "> " in front) is kept from agents like a NO AI
+ * subject, in threads that involve a no-ai domain.
+ */
+export const REPLY_LINES = [
+  "Please keep NO AI in the subject line",
+  "请保留邮件主题中的 NO AI",
+  "請保留郵件主旨中的 NO AI",
+];
+const squash = (s: string) => s.normalize("NFKC").replace(/\p{Cf}/gu, "").replace(/(^|\n)[\s>]+/g, "\n").replace(/\s+/g, "").toLowerCase();
+const LINE_KEYS = REPLY_LINES.map(squash);
+
+/** Whether a message text (plain, or HTML) quotes the reply line. Decided in this process; nothing is printed. */
+export function bodyIsPrivate(text: string | undefined | null): boolean {
+  if (!text) return false;
+  const plain = text.replace(/<br\s*\/?>|<\/(p|div|blockquote|li)>/gi, "\n").replace(/<[^>]+>/g, " ")
+    .replace(/&gt;/gi, ">").replace(/&lt;/gi, "<").replace(/&nbsp;|&#160;/gi, " ").replace(/&amp;/gi, "&");
+  const flat = squash(plain);
+  return LINE_KEYS.some((k) => flat.includes(k));
 }
 
 export interface Header {
@@ -287,7 +363,8 @@ export function headersArePrivate(headers: Header[] | null | undefined, list: Pr
   if (!screening(list)) return false;
   if (!Array.isArray(headers) || headers.length === 0) return true;
   if (headers.some((h) => !h || typeof h.name !== "string" || typeof h.value !== "string")) return true;
-  if (headers.some((h) => SCREENED.has(h.name!.toLowerCase()) && textIsPrivate(h.value, list))) return true;
+  const received = receivedAt(headers);
+  if (headers.some((h) => SCREENED.has(h.name!.toLowerCase()) && textIsPrivate(h.value, list, received))) return true;
   const domains = list.noAiDomains ?? [];
   if (!domains.length || !involvesNoAiDomain(headers, domains)) return false;
   return headers.some((h) => h.name!.toLowerCase() === "subject" && subjectIsPrivate(decodeEncodedWords(h.value!)));
@@ -318,6 +395,11 @@ export interface ThreadSource {
   threadOf(messageId: string): Promise<string>;
   /** The threads holding messages whose Message-ID header is `rfcId` (search `rfc822msgid:`, ids only, Spam and Trash included). */
   threadsOfMessageId(rfcId: string): Promise<string[]>;
+  /**
+   * Each message's text parts (format=full), decoded and joined, for the reply-line rule; kept in memory, never printed.
+   * Called only for threads that passed every other check and involve a no-ai domain. Missing: such threads are private.
+   */
+  bodies?(threadId: string): Promise<string[]>;
 }
 
 /** Whether a reply link from this thread leads to a thread that is private by its headers. */
@@ -345,7 +427,16 @@ export async function threadIsPrivate(src: ThreadSource, threadId: string, list:
   if (all.length === 0 || all.some((h) => headersArePrivate(h, list))) return true;
   // Reply links before snippets, so no snippet of a reply to private mail is fetched.
   if (await linksArePrivate(src, threadId, all, list)) return true;
-  return (await src.snippets(threadId)).some((s) => textIsPrivate(s, list));
+  if ((await src.snippets(threadId)).some((s) => textIsPrivate(s, list))) return true;
+  const domains = list.noAiDomains ?? [];
+  if (!domains.length || !all.some((h) => involvesNoAiDomain(h, domains))) return false;
+  // The reply line, quoted part included: read into this process only, after every metadata check passed.
+  if (!src.bodies) return true;
+  try {
+    return (await src.bodies(threadId)).some(bodyIsPrivate);
+  } catch {
+    return true;
+  }
 }
 
 /** Screen many threads (each once, `concurrency` at a time). Returns the set of private thread ids. */
@@ -386,15 +477,20 @@ type RestGet = (path: string) => Promise<Record<string, unknown>>;
 /** A ThreadSource over Gmail's REST API; `get` takes a path under /gmail/v1/users/me/. */
 export function restThreadSource(get: RestGet): ThreadSource {
   const headerParams = SCREEN_HEADERS.map((h) => `metadataHeaders=${encodeURIComponent(h)}`).join("&");
-  type Msgs = { messages?: Array<{ snippet?: string; payload?: { headers?: Header[] } }> };
+  type Msgs = { messages?: Array<{ snippet?: string; internalDate?: string; payload?: { headers?: Header[] } }> };
   return {
     async headers(threadId) {
-      const t = (await get(`threads/${threadId}?format=metadata&${headerParams}&fields=${encodeURIComponent("messages(id,payload/headers)")}`)) as Msgs;
-      return (t.messages ?? []).map((m) => m.payload?.headers ?? []);
+      const t = (await get(`threads/${threadId}?format=metadata&${headerParams}&fields=${encodeURIComponent("messages(id,internalDate,payload/headers)")}`)) as Msgs;
+      return (t.messages ?? []).map((m) => (m.payload?.headers?.length ? withInternalDate(m.payload.headers, m.internalDate) : []));
     },
     async snippets(threadId) {
       const t = (await get(`threads/${threadId}?format=minimal&fields=${encodeURIComponent("messages(id,snippet)")}`)) as Msgs;
       return (t.messages ?? []).map((m) => m.snippet ?? "");
+    },
+    async bodies(threadId) {
+      const t = (await get(`threads/${threadId}?format=full&fields=${encodeURIComponent("messages(id,payload)")}`)) as { messages?: Array<{ payload?: unknown }> };
+      if (!Array.isArray(t.messages) || t.messages.length === 0) throw new Error("no messages");
+      return t.messages.map((m) => payloadText(m.payload));
     },
     async threadOf(messageId) {
       const m = (await get(`messages/${messageId}?format=minimal&fields=${encodeURIComponent("id,threadId")}`)) as { threadId?: string };
