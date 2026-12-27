@@ -10,10 +10,12 @@
  * Interception points (see release-notes-extensiveness-patterns.ts):
  *   - gh release create|edit  → measure inline --notes / --notes-file text
  *   - git tag -a/-s/-m/-F <semver>  → measure the annotated-tag message
- *   - semantic-release / moon run repo:release-*  → inspect releasable commit bodies
+ *   - semantic-release / moon run repo:release-*  → inspect releasable commit bodies,
+ *     only for a real run in the session's own repository; otherwise a NOT CHECKED notice
  *
  * Escape hatch: add `RELEASE-NOTES-OK: <≥10-char reason>` to the command for a
- * genuinely un-narratable release (pure dependency/chore bump).
+ * genuinely un-narratable release (pure dependency/chore bump). On a semantic-release
+ * command use `RELEASE_NOTES_OK="<reason>"`, which the release task reads too.
  *
  * Fail-open: any parse/logic/IO error allows the command (never blocks work).
  *
@@ -24,7 +26,7 @@
 
 import { readFileSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
-import { allow, deny, parseStdinOrAllow, trackHookError } from "./pretooluse-helpers.ts";
+import { allow, deny, output, parseStdinOrAllow, trackHookError } from "./pretooluse-helpers.ts";
 import { hasFileWideEscapeHatchMarkerInContent } from "./lib/escape-hatch-marker-detection-iter107.ts";
 import {
   classifyReleaseCommand,
@@ -33,6 +35,8 @@ import {
   buildNotesDenyMessage,
   buildNotesAbsentDenyMessage,
   buildCommitDenyMessage,
+  buildUncheckedNotice,
+  hasEnvironmentEscape,
 } from "./release-notes-extensiveness-patterns.ts";
 
 const HOOK_NAME = "release-notes-extensiveness-guard";
@@ -53,6 +57,11 @@ function isException(command: string): boolean {
   if (/^\s*#/.test(command)) return true;
   if (/^\s*(grep|egrep|fgrep|rg|ag|ack)\b/i.test(lower)) return true;
   return false;
+}
+
+/** Allow, with a message the agent sees. */
+function allowWithNotice(additionalContext: string): void {
+  output({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow", additionalContext } });
 }
 
 /** Read a literal notes-file path; returns null if unreadable (→ fail-open). */
@@ -101,12 +110,21 @@ export async function main() {
 
   // ---- semantic-release: inspect commit bodies (the notes source) --------
   if (verdict.kind === "semantic-release") {
-    const inspection = inspectReleasableCommitBodies(input.cwd ?? process.cwd());
-    if (inspection.ok) {
+    if (hasEnvironmentEscape(command)) {
       allow();
       return;
     }
-    deny(buildCommitDenyMessage(segment, inspection));
+    const here = (verdict.runs ?? []).filter((run) => run.inSessionDirectory);
+    const inspection = here.length > 0 ? inspectReleasableCommitBodies(input.cwd ?? process.cwd()) : null;
+    if (inspection && !inspection.ok) {
+      const message = buildCommitDenyMessage(segment, inspection);
+      if (here.some((run) => run.publishes)) deny(message);
+      else allowWithNotice(`WARNING only, nothing is published by this command.\n${message.replace("BLOCKED:", "COMMAND:")}`);
+    } else if (verdict.uncheckedReason) {
+      allowWithNotice(buildUncheckedNotice(verdict.uncheckedReason));
+    } else {
+      allow();
+    }
     return;
   }
 

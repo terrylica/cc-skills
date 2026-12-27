@@ -21,7 +21,10 @@
  *      `moon run repo:release-*` wrappers) — notes are DERIVED from commit bodies,
  *      so inspect the Conventional-Commit bodies of releasable commits since the
  *      last tag. This enforces the "rich commit bodies" source exactly when they
- *      are about to become immutable release notes.
+ *      are about to become immutable release notes. Only a command that RUNS a release
+ *      counts, and only the session's own repository is measured; anything else is
+ *      allowed with a NOT CHECKED notice. scripts/check-release-notes.ts runs the same
+ *      inspection inside this repository's release task, where the target is certain.
  *
  * This module is PURE (the only IO is an injectable git runner used by
  * `inspectReleasableCommitBodies`, which defaults to a real `git` spawn but is
@@ -61,6 +64,8 @@
 // ────────────────────────────────────────────────────────────────────────
 
 import { extractFlagValue, extractFlagValues } from "./lib/shell-arg-extractor.ts";
+import { basename, walkShellInvocations } from "./lib/shell-command-invocation-walker.ts";
+import { lexShellCommands } from "./lib/shell-command-quote-aware-static-lexer.ts";
 
 /** A narrative paragraph must reach this many characters of prose. */
 export const NARRATIVE_MIN_CHARS = 240;
@@ -102,6 +107,9 @@ export interface ReleaseCommandClassification {
   notesUnmeasurable?: boolean;
   /** True when a gh release command carried NO notes body at all → block. */
   notesAbsent?: boolean;
+  /** semantic-release only: the runs found, and why any of them cannot be measured. */
+  runs?: ReleaseRun[];
+  uncheckedReason?: string | null;
 }
 
 /** Values we cannot statically resolve (command substitution / variables). */
@@ -115,17 +123,115 @@ function firstLine(command: string): string {
   return (nl === -1 ? command : command.slice(0, nl)).trim();
 }
 
-/** Is this command a semantic-release invocation (direct or via a wrapper)? */
-function isSemanticReleaseCommand(command: string): boolean {
-  const lower = command.toLowerCase();
-  if (/\bsemantic-release\b/.test(lower)) return true;
-  // Task-runner wrappers. `moon run repo:release-full` is this marketplace's
-  // own entry point; the bare `<runner> run release…` shape is kept broad so a
-  // consumer repo on a different orchestrator is still guarded.
-  if (/\bmoon\s+run\s+[\w-]*:?release(?:[:-][\w-]+)?\b/.test(lower)) return true;
-  // Direct task-file execution, e.g. `bash tasks/release/full`.
-  if (/\btasks\/release\b/.test(lower)) return true;
-  return false;
+/** Text that could be a semantic-release run. Only a prefilter: it also matches mere mentions. */
+function mentionsSemanticRelease(command: string): boolean {
+  return /\bsemantic-release\b|\bmoon\s+run\b[^\n]*\brelease\b|\btasks\/release\b/i.test(command);
+}
+
+/** One command that runs a release task, as opposed to text that names one. */
+export interface ReleaseRun {
+  /** False when the session's directory may not be the repository released. */
+  inSessionDirectory: boolean;
+  /** False for a dry run or a task that only reports or checks. */
+  publishes: boolean;
+}
+
+const SHELL_PROGRAM = /^(?:bash|sh|zsh|dash|ksh|source|\.)$/;
+const SEMANTIC_RELEASE = /^(?:.*\/)?semantic-release(?:@[\w.^~-]+)?$/;
+const RELEASE_TARGET = /^[\w-]*:?release(?:[:-][\w-]+)?$/i;
+const RELEASE_SCRIPT = /^(.*\/)?tasks\/release\/[\w.-]+$/;
+const NON_PUBLISHING_TASK = /release[/:-](?:dry(?:-run)?|status|preflight|presync|sync|verify|postflight|history|clean|augment|hooks|chronicle|cdn-purge)$/i;
+const PACKAGE_RUNNER = /^(?:npx|bunx|pnpx)$/;
+const PACKAGE_MANAGER = /^(?:npm|pnpm|yarn|bun|uv)$/;
+/** Programs whose words after `--` are text or paths, not a command. */
+const TEXT_PROGRAM = /^(?:e|f)?grep$|^(?:rg|ag|ack|git|cat|ls)$/;
+const DIRECTORY_CHANGER = /^(?:cd|pushd|popd|chdir)$/;
+const DIRECTORY_FLAG = /^(?:-[CD]|--(?:chdir|cwd|dir|directory|prefix|working-directory|working-dir)(?:=|$)|GIT_(?:DIR|WORK_TREE)=)/;
+
+/** The release task a program and its arguments run, or null. */
+function releaseTask(program: string, args: string[]): string | null {
+  const rest = args.indexOf("--");
+  const words = (rest === -1 || PACKAGE_MANAGER.test(program) ? args : args.slice(0, rest)).filter((a) => !a.startsWith("-"));
+  if (SEMANTIC_RELEASE.test(program) || RELEASE_SCRIPT.test(program)) return program;
+  if (SHELL_PROGRAM.test(program)) return words[0] && RELEASE_SCRIPT.test(words[0]) ? words[0] : null;
+  if (program === "moon") return words[0] === "run" ? (words.slice(1).find((w) => RELEASE_TARGET.test(w)) ?? null) : null;
+  const runsPackage =
+    PACKAGE_RUNNER.test(program) ||
+    (PACKAGE_MANAGER.test(program) && words.some((w) => /^(?:exec|dlx|x|run)$/.test(w) || w === "semantic-release"));
+  if (runsPackage && !words.some((w) => /^(?:add|install|i|remove|view|info|why)$/.test(w))) {
+    return words.find((w) => SEMANTIC_RELEASE.test(w)) ?? null;
+  }
+  // `op run -- moon run repo:release`: any other program that takes a command after `--`.
+  return rest !== -1 && args[rest + 1] && !TEXT_PROGRAM.test(program) ? releaseTask(args[rest + 1], args.slice(rest + 2)) : null;
+}
+
+/**
+ * Every release the shell would really run. Quoted text, heredocs written to a file, `cat` and
+ * `grep` are not runs. The directory test is deliberately crude: any earlier `cd` in the line, a
+ * directory flag, ssh, or a script outside this directory means "not surely the session's
+ * repository". It never tries to work out which repository it is instead.
+ */
+export function findReleaseRuns(command: string): { runs: ReleaseRun[]; reason: string | null } {
+  const runs: ReleaseRun[] = [];
+  let moved = false;
+  let incomplete = false;
+  let runsScriptFile = false;
+  let reason: string | null = null;
+  if (!mentionsSemanticRelease(command)) return { runs, reason };
+  walkShellInvocations(
+    command,
+    /release/i,
+    (inv) => {
+      const args = inv.args.map((w) => w.value);
+      if (DIRECTORY_CHANGER.test(inv.program) || (inv.program === "eval" && /\b(?:cd|pushd)\b/.test(args.join(" ")))) moved = true;
+      if (inv.program === "pueue" && args.some((a) => /^(?:-w|--working-directory)/.test(a))) moved = true;
+      if (inv.commandWords.some((w, i, all) => SHELL_PROGRAM.test(basename(w.value)) && /^[^-]/.test(all[i + 1]?.value ?? ""))) runsScriptFile = true;
+      const task = releaseTask(inv.programWord.value, args) ?? releaseTask(inv.program, args);
+      if ((task || SHELL_PROGRAM.test(inv.program)) && inv.commandWords.some((w) => DIRECTORY_FLAG.test(w.value))) moved = true;
+      if (!task || args.some((a) => /^(?:--help|-h|--version|-v)$/.test(a))) return;
+      const script = task.match(RELEASE_SCRIPT);
+      const remote = inv.context === "ssh remote command";
+      const elsewhere = script !== null && script[1] !== undefined && script[1] !== "./";
+      const inSessionDirectory = !moved && !remote && !elsewhere;
+      if (!inSessionDirectory) {
+        reason ??= remote ? "it runs over ssh" : elsewhere ? "its script is in another directory" : "the command changes directory";
+      }
+      runs.push({ inSessionDirectory, publishes: !NON_PUBLISHING_TASK.test(task) && !args.some((a) => a === "--dry-run" || a === "-d") });
+    },
+    () => (incomplete = true),
+  );
+  if (runs.length === 0) {
+    // A heredoc is text, unless ssh receives it or the same command goes on to run a script file.
+    const scripts = lexShellCommands(command).heredocs.filter((h) => findReleaseRuns(h.body).runs.length > 0);
+    if (scripts.some((h) => h.commandWords.some((w) => basename(w.value) === "ssh"))) reason = "it runs over ssh";
+    else if (scripts.length > 0 && runsScriptFile) reason = "it writes a release script and runs a script";
+    else if (incomplete) reason = "the command could not be read completely";
+  }
+  return { runs, reason };
+}
+
+function runsGithubReleaseOrTag(command: string): boolean {
+  let found = false;
+  walkShellInvocations(command, /\b(?:gh|git)\b/, (inv) => {
+    const args = inv.args.map((w) => w.value);
+    if (inv.program === "gh" ? args[0] === "release" && /^(?:create|edit)$/.test(args[1] ?? "") : inv.program === "git" && args.includes("tag")) found = true;
+  });
+  return found;
+}
+
+/** The reason given with `RELEASE_NOTES_OK="…"` on a command, the escape the release task reads too. */
+export function hasEnvironmentEscape(command: string): boolean {
+  let found = false;
+  walkShellInvocations(command, /RELEASE_NOTES_OK=/, (inv) => {
+    const words = inv.program === "export" ? inv.args : inv.commandWords.slice(0, inv.commandWords.length - inv.args.length);
+    if (words.some((w) => w.value.startsWith("RELEASE_NOTES_OK=") && isEscapeReason(w.value.slice(17)))) found = true;
+  });
+  return found;
+}
+
+/** An escape needs a written reason of at least 10 characters. */
+export function isEscapeReason(value: string | undefined): boolean {
+  return (value ?? "").trim().length >= 10;
 }
 
 /** A semver token anywhere in a string (unanchored — command may be compound). */
@@ -188,17 +294,21 @@ function classifyGitTag(command: string, afterTag: string): ReleaseCommandClassi
  * `-m "…"` bodies are not fragmented.
  */
 export function classifyReleaseCommand(command: string): ReleaseCommandClassification {
-  if (isSemanticReleaseCommand(command)) {
-    return { isRelease: true, kind: "semantic-release", segment: firstLine(command) };
-  }
-  if (/\bgh\s+release\s+(?:create|edit)\b/.test(command)) {
+  const { runs, reason } = findReleaseRuns(command);
+  const semanticRelease = { isRelease: true, kind: "semantic-release", segment: firstLine(command), runs, uncheckedReason: reason } as const;
+  if (runs.length > 0) return semanticRelease;
+  // Text that names both releases and `gh release` must not start failing the gh check now that a
+  // mention of semantic-release no longer answers first.
+  const mentionOnly = mentionsSemanticRelease(command) && !runsGithubReleaseOrTag(command);
+  if (!mentionOnly && /\bgh\s+release\s+(?:create|edit)\b/.test(command)) {
     return classifyGhRelease(command);
   }
   const tagMatch = command.match(/\bgit\s+tag\b([\s\S]*)$/);
-  if (tagMatch) {
+  if (!mentionOnly && tagMatch) {
     return classifyGitTag(command, tagMatch[1]);
   }
-  return { isRelease: false };
+  // Names a release, runs none that can be seen, and could not be read to the end: say so.
+  return reason ? semanticRelease : { isRelease: false };
 }
 
 // ────────────────────────────────────────────────────────────────────────
@@ -339,6 +449,8 @@ export interface CommitBodyInspection {
   bulletCount: number;
   thinCommits: { hash: string; subject: string }[];
   reasons: string[];
+  /** Why the measurement cannot be trusted. The hook stays fail-open; the release task stops. */
+  problem?: string;
 }
 
 const RELEASABLE_TYPE = /^(?:feat|fix|perf)(?:\([^)]*\))?!?:/i;
@@ -442,8 +554,9 @@ function defaultGitRunner(cwd: string): GitRunner {
  */
 export function inspectReleasableCommitBodies(cwd: string, run?: GitRunner): CommitBodyInspection {
   const git = run ?? defaultGitRunner(cwd);
-  const lastTag = git(["describe", "--tags", "--abbrev=0"]);
-  const range = lastTag.ok && lastTag.stdout.trim() ? `${lastTag.stdout.trim()}..HEAD` : "HEAD";
+  const describe = git(["describe", "--tags", "--abbrev=0"]);
+  const lastTag = describe.ok ? describe.stdout.trim() : "";
+  const range = lastTag ? `${lastTag}..HEAD` : "HEAD";
   const log = git(["log", range, "--no-merges", "--format=%H%x1f%s%x1f%b%x1e"]);
   if (!log.ok) {
     return {
@@ -454,9 +567,12 @@ export function inspectReleasableCommitBodies(cwd: string, run?: GitRunner): Com
       bulletCount: 0,
       thinCommits: [],
       reasons: [],
+      problem: "git could not read the commits",
     };
   }
-  return analyzeCommitBodies(parseGitLogRecords(log.stdout));
+  const inspection = analyzeCommitBodies(parseGitLogRecords(log.stdout));
+  if (!/^v?\d+\.\d+\.\d+/.test(lastTag)) inspection.problem = `the last tag is ${lastTag || "missing"}, not a release`;
+  return inspection;
 }
 
 // ────────────────────────────────────────────────────────────────────────
@@ -465,13 +581,15 @@ export function inspectReleasableCommitBodies(cwd: string, run?: GitRunner): Com
 
 const HEADER = "[RELEASE-NOTES-GUARD] Release blocked — notes must be extensive and human-readable.";
 
-const FORMAT_BLOCK = `REQUIRED (every release, any bump):
+const REQUIRED_BLOCK = `REQUIRED (every release, any bump):
   • A NARRATIVE PARAGRAPH — plain-English "why": the problem, the change, the impact.
   • A POINT-FORM LIST — ≥${POINT_FORM_MIN_BULLETS} bullets summarizing what changed (link each PR/issue).
   • Keep-a-Changelog categories where they fit (Added / Changed / Deprecated /
     Removed / Fixed / Security) + issue/PR links (Common Changelog audit trail).
 
-Doctrine (mandatory format + workflow): ${DOCTRINE_DOC}
+Doctrine (mandatory format + workflow): ${DOCTRINE_DOC}`;
+
+const FORMAT_BLOCK = `${REQUIRED_BLOCK}
 
 Escape hatch (genuinely nothing to narrate — pure dep/chore bump):
   • add  RELEASE-NOTES-OK: <≥10-char reason>  to the command`;
@@ -527,9 +645,18 @@ Fix, without rewriting published history:
     totals run over every releasable commit since the last tag, so the next
     feat/fix/perf commit can carry the missing bullets in its body. A docs/chore
     commit or a notes file in the repository does not count.
-  • Nothing further to ship: the RELEASE-NOTES-OK escape below is the only way
+  • Nothing further to ship: the escape below is the only way
     through. Say so in the reason, then replace the published body with full notes:
     gh release edit <tag> --notes-file <path>
 
-${FORMAT_BLOCK}`;
+${REQUIRED_BLOCK}
+
+Escape hatch, one for the hook and for a release task that checks itself (cc-skills does):
+  • RELEASE_NOTES_OK="<≥10-char reason>" <release command>
+    (a RELEASE-NOTES-OK: comment passes the hook only, not the task)`;
+}
+
+/** Context attached to an allow, so a release nobody measured does not look approved. */
+export function buildUncheckedNotice(reason: string): string {
+  return `[RELEASE-NOTES-GUARD] NOT CHECKED, allowed: ${reason}, so this hook cannot tell which repository is released. The cc-skills release task checks itself. For any other repository, check that its feat/fix/perf commits since the last tag carry ≥${COMMIT_AGGREGATE_MIN_CHARS} characters and ≥${POINT_FORM_MIN_BULLETS} bullets in total.`;
 }

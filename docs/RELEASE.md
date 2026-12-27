@@ -55,6 +55,16 @@ Release notes must carry BOTH a narrative paragraph (the _why_) and a point-form
 - **Automatic (in-generator)**: `release.config.cjs` carries a body-preserving `writerOpts` so the full multi-paragraph commit **body** appears under each entry (the default Angular preset renders subject-only). Pinned by `test/release-config-body-surfacing.test.ts`.
 - **Manual / cross-repo**: `bash tasks/release/augment --tag <tag> --notes-file <path>` edits the GitHub Release through the same extensiveness gate (`scripts/augment-release-notes.mjs`).
 
+#### The release checks its own notes
+
+`scripts/check-release-notes.ts` measures the releasable commit bodies since the last tag, with the guard's own bar, and stops the release before anything is versioned, tagged or pushed.
+
+- **Stops**: `release-full` (as its very first step, before the test suites and before pre-sync touches `~/.claude`), `release-version`, and every other semantic-release run, `npm run release` and a bare `npx semantic-release` included, through `scripts/release-preflight.sh`. Commits it cannot read, or a last tag that is missing or not a release, stop the release too.
+- **Only warns**: `release-dry`, `release-status` and `release-preflight`, because nothing is published there.
+- **Escape**: `RELEASE_NOTES_OK="<reason, 10+ characters>" moon run repo:release-full`. The reason is printed in the release output, and the hook accepts the same variable. The `RELEASE-NOTES-OK:` comment is not enough: it never reaches the task.
+
+If it stops on commits already on main, let the next `feat`/`fix`/`perf` commit carry the missing bullets, or use the escape. Never rewrite main.
+
 <!-- SSoT-OK: the release numbers below are historical incident references, not version pins -->
 
 #### Five ways the body used to arrive mangled (all fixed 2026-08-19)
@@ -130,9 +140,16 @@ Check with `git ls-remote --tags origin` against `git tag | wc -l`. Either remov
 ```bash
 git clone "$(git remote get-url origin)" ../cc-skills-release && cd ../cc-skills-release   # run from the old clone
 git tag vX.Y.Z <sha of the last "chore(release): X.Y.Z" commit>   # only if that tag is missing on origin
+git config user.email "$(git -C "$OLDPWD" config user.email)"   # the old clone's GitHub noreply address
 bash scripts/install-hooks.sh && moon run repo:commits-install-hook && bun install --frozen-lockfile
-moon run repo:release-full
+PATH="$PWD/node_modules/.bin:$PATH" moon run repo:release-full
 ```
+
+What a fresh clone lacks:
+
+- **The noreply email.** It is set per repository. With a global address that is not a GitHub noreply one, the privacy gate refuses the release commit after the version is computed.
+- **The git hooks.** Two hook regression tests check that this clone has them, so the gate and preflight fail without the install line.
+- **A place outside `$TMPDIR`.** The edit hooks skip temporary folders, so two other regression tests fail in a clone made with a plain `mktemp -d`.
 
 Without the last-release tag, semantic-release would restart the version at 1.0.0. The privacy gate is a config-based hook in the global gitconfig, so it guards a fresh clone too.
 

@@ -38,4 +38,6 @@ else
     echo "GitHub token:    ✗ not set (release-full derives it from 'gh auth token' automatically)"
 fi
 
+bun "${BASH_SOURCE[0]%/*}/../../scripts/check-release-notes.ts" --warn
+
 echo ""

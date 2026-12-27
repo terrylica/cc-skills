@@ -444,6 +444,10 @@ else
 fi
 __preflight_timing_report_phase_elapsed_milliseconds "Check 3b: iter-169 pending-release informational preview"
 
+# Check 3c: release notes. A warning only: preflight also serves dry runs, and every path that
+# publishes repeats this check and stops on it.
+bun scripts/check-release-notes.ts --warn
+
 # Check 4: Plugin validation
 __preflight_timing_mark_phase_start_using_EPOCHREALTIME
 echo "→ Validating plugins..."

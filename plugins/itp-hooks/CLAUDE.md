@@ -107,7 +107,7 @@ Orchestrator arc: [posttooluse-write-edit-orchestrator.md](./docs/posttooluse-wr
 
 ## Escape hatches
 
-Every escape marker, its consumer hook, case and window rules and reason length: [docs/marketplace-escape-hatch-marker-reference.md](../../docs/marketplace-escape-hatch-marker-reference.md), generated from `hooks/lib/escape-hatch-marker-registry-iter111.ts` (add a marker there, then `bash tasks/hook-lint/marker-reference-doc.sh`). Not markers, so not in the registry: the command-prefix assignments `ALLOW_BARE_BRANCH=1` (git worktree guard), `ALLOW_UMBRELLA_REPO=1` (umbrella no-repo guard), `PR_BLOCKING_REVIEW_OK=1` (PR review-invitation guard) and `ALLOW_LEGACY_TS=1` (TypeScript install-command guard), plus the lowercase comment `# gpu-optimization-bypass: <reason>` (GPU optimization guard, exact spelling with `#` and colon).
+Every escape marker, its consumer hook, case and window rules and reason length: [docs/marketplace-escape-hatch-marker-reference.md](../../docs/marketplace-escape-hatch-marker-reference.md), generated from `hooks/lib/escape-hatch-marker-registry-iter111.ts` (add a marker there, then `bash tasks/hook-lint/marker-reference-doc.sh`). Not markers, so not in the registry: the command-prefix assignments `ALLOW_BARE_BRANCH=1` (git worktree guard), `ALLOW_UMBRELLA_REPO=1` (umbrella no-repo guard), `PR_BLOCKING_REVIEW_OK=1` (PR review-invitation guard), `RELEASE_NOTES_OK="<reason>"` (release-notes guard, semantic-release commands) and `ALLOW_LEGACY_TS=1` (TypeScript install-command guard), plus the lowercase comment `# gpu-optimization-bypass: <reason>` (GPU optimization guard, exact spelling with `#` and colon).
 
 `pretooluse-webfetch-fallback-guard.ts` has **no** escape hatch, by design.
 
