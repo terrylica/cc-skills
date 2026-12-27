@@ -158,8 +158,15 @@ done
 
 if [ -z "$val" ]; then
   scs_state="absent"
+  held=""
+  for label in $candidates; do scs_has "$label" && held="${held:+$held }$label"; done
   case "$scs_paths_state" in
-    known)   scs_state="installed; scope '${SCS_SCOPE}' has none of those paths per 'vault list', so it was not asked" ;;
+    known)
+      if [ -n "$held" ]; then
+        scs_state="installed; scope '${SCS_SCOPE}' holds '${held}' but 'vault get' returned nothing (refused, failed or empty)"
+      else
+        scs_state="installed; scope '${SCS_SCOPE}' has none of those paths per 'vault list', so it was not asked"
+      fi ;;
     unknown) scs_state="installed; 'vault list' failed, so each label was asked of scope '${SCS_SCOPE}' and none answered" ;;
   esac
   op_state="configured (service-account token: ${sa_state})"

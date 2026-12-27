@@ -160,6 +160,13 @@ describe("resolve_pushover_secret.sh: vault leg asks only for paths the scope ho
     expect(r.err).toContain("scope 'po-gone' has none of those paths per 'vault list', so it was not asked");
   });
 
+  test("a held path whose `vault get` fails is reported as a failed read, not as a missing path", () => {
+    const r = resolve("user_key", { listing: LISTING });
+    expect(r.code).toBe(1);
+    expect(r.vaultCalls).toEqual(["list", "get po-everyday user_key"]);
+    expect(r.err).toContain("scope 'po-everyday' holds 'user_key' but 'vault get' returned nothing");
+  });
+
   test("if `vault list` fails, every label is still tried, so a held secret is never lost", () => {
     const r = resolve("user_key", { listing: null, vaultValues: { user_key: "vault-user" } });
     expect(r).toMatchObject({ code: 0, out: "vault-user" });
