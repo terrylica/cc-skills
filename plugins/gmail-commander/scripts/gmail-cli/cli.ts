@@ -23,9 +23,11 @@ import {
   printEmails,
   printJson,
   printProgress,
+  messageExists,
+  ProbeUsageError,
 } from "./lib/index.ts";
 import type { SavedImage, SavedAttachment } from "./lib/types.ts";
-import { PrivateListError, PrivateMessageError, loadPrivateAddresses } from "./lib/private-addresses.ts";
+import { PrivateListError, PrivateMessageError, loadPrivateAddresses, probeMessageId } from "./lib/private-addresses.ts";
 
 /**
  * Resolve the email body from --body OR --body-file (mutually exclusive).
@@ -121,6 +123,13 @@ COMMANDS:
   drafts            List drafts with draft IDs
   draft-delete <id> Delete a draft by draft ID
   draft-update <id> Replace a draft (delete + recreate)
+  exists --message-id <id> [--label <name>]...
+                    Delivery probe for tests: how many messages carry this
+                    Message-ID header, and which of INBOX, SPAM, TRASH, SENT and
+                    the named user labels they have, as JSON. Only ids and labels
+                    are read, never a subject, sender, snippet or body. It skips
+                    the private-address screen on purpose: the caller names one
+                    Message-ID, and real ones are not guessable.
 
 OPTIONS:
   -n, --number      Number of emails to fetch (default: 10)
@@ -141,17 +150,22 @@ OPTIONS:
   --attach          File path to attach (for draft/draft-update). Repeatable for
                     multiple attachments. MIME type guessed from extension.
   --reply-to        Message ID to reply to (for draft/draft-update)
+  --message-id      RFC 822 Message-ID (for exists); local@domain, <> optional
 
 PRIVATE ADDRESSES:
   Mail to, from or forwarded from an address listed in
   ~/.claude/tools/gmail-private-addresses.txt (one address per line, # comments)
   is never shown: list, search, export and drafts leave its whole thread out and
   print only a count on stderr; read (and draft --reply-to) refuses with exit 5.
+  A line "no-ai-domain example.com" adds the NO AI rule: a message to, from or
+  copied to that domain (or a subdomain) whose subject says NO AI (also noai,
+  NO-AI, NO_AI, full-width, next to Chinese text) is private the same way, and so
+  is a reply that links to it. A subject that cannot be read counts as NO AI.
   A list file that exists but cannot be read or parsed refuses with exit 6. No
   file: no screening. A rule in this tool, not a lock on the mailbox.
 
 EXIT CODES:
-  0 ok · 1 error · 5 refused: private message · 6 private-address list unreadable
+  0 ok · 1 error · 2 usage (exists) · 5 refused: private message · 6 private-address list unreadable
 
 ENVIRONMENT:
   GMAIL_OP_UUID     1Password item UUID for OAuth credentials (required)
@@ -215,6 +229,7 @@ async function main() {
       "body-file": { type: "string" },
       attach: { type: "string", multiple: true },
       "reply-to": { type: "string" },
+      "message-id": { type: "string" },
     },
   });
 
@@ -231,6 +246,11 @@ async function main() {
     // Private addresses: a list file that exists but cannot be read or parsed refuses every command
     // that could show mail, before the token is touched. Each read path also screens on its own.
     if (command !== "auth" && command !== "draft-delete") loadPrivateAddresses();
+    // The probe's argument is checked before the token is touched.
+    if (command === "exists" && !probeMessageId(values["message-id"] ?? "")) {
+      console.error("Error: exists needs --message-id <local@domain> (angle brackets optional)");
+      process.exit(2);
+    }
     const client = await createGmailClient();
 
     switch (command) {
@@ -445,13 +465,23 @@ async function main() {
         break;
       }
 
+      case "exists": {
+        const id = values["message-id"];
+        if (!id) {
+          console.error("Error: exists needs --message-id <id>");
+          process.exit(2);
+        }
+        printJson(await messageExists(client, id, values.label ?? []));
+        break;
+      }
+
       default:
         console.error(`Unknown command: ${command}`);
         console.log(USAGE);
         process.exit(1);
     }
   } catch (error) {
-    if (error instanceof PrivateMessageError || error instanceof PrivateListError) {
+    if (error instanceof PrivateMessageError || error instanceof PrivateListError || error instanceof ProbeUsageError) {
       console.error(error.message);
       process.exit(error.exitCode);
     }

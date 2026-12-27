@@ -284,6 +284,17 @@ owner@example.com
 | Exists and parses (even with no addresses)             | Screens as below                                                        |
 | Exists but cannot be read, or a line is not an address | Refuses with **exit 6**, before any token is used, naming only the line number |
 
+**The NO AI rule.** A line `no-ai-domain example.com` (case-insensitive, one domain per line) names a company domain. A message is then also private when an address at that domain, or a subdomain of it, appears in any screened address header (all of the headers below except `Subject`) **and** its subject says NO AI. The subject is decoded (RFC 2047), NFKC-normalised and stripped of zero-width characters. `NO` and `AI` may be joined by nothing, spaces (no-break and ideographic ones included), any dash, a minus sign or an underscore; full-width letters and Greek or Cyrillic look-alikes count; Chinese text, digits or punctuation may touch it, but a Latin, Greek or Cyrillic letter may not, so `noair`, `piano aid` and `Casino AI` stay ordinary. A subject that cannot be read counts as NO AI. A domain line alone turns screening on. **Versions before this rule reject the line and refuse every read with exit 6**, so update the plugin on a machine before adding the line there.
+
+```text
+# Mail with NO AI in the subject that involves this domain is for the owner only.
+no-ai-domain example.com
+```
+
+**Fail closed and reply links.** With screening on, a message whose headers come back empty or malformed is private, and so is a thread with no messages. Gmail starts a new thread when a reply changes its subject, so a thread that passes is also checked through its `In-Reply-To` and `References` headers: each Message-ID named there is looked up (`rfc822msgid:`, ids only), and a linked thread that is private by its headers makes this one private. This goes one level deep (References normally carries the whole chain); more than 50 ids, or a lookup that fails, makes the thread private. The links are checked before any snippet is fetched.
+
+**Delivery probe for tests.** `gmail exists --message-id <id> [--label <name>]...` prints `{"messageId", "found", "labels"}` for one RFC 822 Message-ID: how many messages carry it, and which of `INBOX`, `SPAM`, `TRASH`, `SENT` and the named user labels they have. It reads only ids and label ids, never a subject, sender, snippet or body, and it skips the screen on purpose, because the caller names one Message-ID and real ones are not guessable. A malformed id exits 2 before the token is used.
+
 **What counts as private.** A message counts as private when a listed address appears in any of `From`, `To`, `Cc`, `Bcc`, `Reply-To`, `Sender`, `Return-Path`, `Delivered-To`, `X-Original-To`, `X-Gm-Original-To`, `X-Forwarded-To`, `X-Forwarded-For`, `X-Original-From`, `X-Original-Sender`, the `Resent-*` headers or `Subject`. Display names count too, including RFC 2047-encoded ones, so `"owner@example.com via Team" <team@example.org>` matches. Matching ignores case. A listed address also matches its plus-addressed forms (`owner+news@example.com`), and at gmail.com dots in the local part are ignored. **A thread that holds one private message is skipped whole.**
 
 **Metadata first.** A thread's headers are fetched without bodies or snippets, and the decision is made from them. Only a thread that passes has its snippets fetched, which are then scanned for a forwarded copy (`---------- Forwarded message --------- From: … <owner@example.com>`). A direct read also scans the fetched body before printing anything, and `export` drops the whole thread of any message whose body holds a forwarded copy. One limit remains: `read` scans only the body of the message it reads. A copy forwarded deep inside a sibling's body, past that sibling's snippet, therefore does not hide the message being read.
@@ -299,7 +310,7 @@ owner@example.com
 | Bot `/inbox`, `/search`, `/digest`, `/drafts`         | Left out by the CLI                                                                               |
 | Bot `/read`, read button, free-text `read_email`      | Answered with "This message is private: only the owner reads it."                                 |
 
-The bot runs on its own host, so the list protects it only when the same file is on that host.
+The bot runs on its own host, so the list protects it only when the same file is on that host. The scheduled digest has its own implementation in the private deployment and does not use this code, so neither rule reaches it from here.
 
 ### `drafts --json` field names
 

@@ -19,7 +19,10 @@ import {
   PRIVATE_LIST_EXIT,
   PrivateListError,
   PrivateMessageError,
+  MAX_REPLY_LINKS,
   headersArePrivate,
+  probeMessageId,
+  subjectIsPrivate,
   loadPrivateAddresses,
   parsePrivateAddresses,
   restThreadSource,
@@ -27,7 +30,7 @@ import {
   threadIsPrivate,
   withheldLine,
 } from "./private-addresses.ts";
-import { exportEmails, listEmails, readEmail, searchEmails } from "./gmail.ts";
+import { clientThreadSource, exportEmails, listEmails, messageExists, readEmail, searchEmails } from "./gmail.ts";
 import { readEmailWithImages } from "./gmail-images.ts";
 import { createDraft, listDrafts } from "./gmail-drafts.ts";
 
@@ -43,6 +46,7 @@ interface FakeMsg {
   snippet?: string;
   body?: string;
   draftId?: string;
+  labelIds?: string[];
 }
 
 interface Call {
@@ -50,9 +54,10 @@ interface Call {
   id?: string;
   format?: string;
   fields?: string;
+  q?: string;
 }
 
-function fakeClient(msgs: FakeMsg[]) {
+function fakeClient(msgs: FakeMsg[], opts: { failLinkLookup?: boolean } = {}) {
   const calls: Call[] = [];
   const byId = new Map(msgs.map((m) => [m.id, m]));
   const headerList = (m: FakeMsg, only?: string[]) =>
@@ -64,6 +69,7 @@ function fakeClient(msgs: FakeMsg[]) {
     const out: gmail_v1.Schema$Message = { id: m.id, threadId: m.threadId };
     if (wantSnippet) out.snippet = m.snippet ?? "";
     if (format === "metadata") out.payload = { headers: headerList(m, only) };
+    if (format === "minimal" && m.labelIds) out.labelIds = m.labelIds;
     if (format === "full") {
       out.payload = {
         headers: headerList(m),
@@ -77,8 +83,14 @@ function fakeClient(msgs: FakeMsg[]) {
   const client = {
     users: {
       messages: {
-        list: async () => {
-          calls.push({ api: "messages.list" });
+        list: async (p: { q?: string } = {}) => {
+          calls.push({ api: "messages.list", ...(p.q ? { q: p.q } : {}) });
+          const rfc = p.q?.match(/^rfc822msgid:(.+)$/)?.[1];
+          if (rfc !== undefined) {
+            if (opts.failLinkLookup) throw new Error("503");
+            const hits = msgs.filter((m) => (m.headers["Message-ID"] ?? "").replace(/[<>]/g, "") === rfc);
+            return { data: { messages: hits.map((m) => ({ id: m.id, threadId: m.threadId })) } };
+          }
           return { data: { messages: msgs.filter((m) => !m.draftId).map((m) => ({ id: m.id, threadId: m.threadId })) } };
         },
         get: async (p: { id: string; format: string; fields?: string; metadataHeaders?: string[] }) => {
@@ -113,6 +125,12 @@ function fakeClient(msgs: FakeMsg[]) {
         create: async () => {
           calls.push({ api: "drafts.create" });
           return { data: { id: "r1", message: { id: "new", threadId: "t-new" } } };
+        },
+      },
+      labels: {
+        list: async () => {
+          calls.push({ api: "labels.list" });
+          return { data: { labels: [{ id: "Label_7", name: "Privacy" }, { id: "Label_8", name: "Other" }] } };
         },
       },
       getProfile: async () => ({ data: { emailAddress: "me@example.org" } }),
@@ -429,5 +447,225 @@ describe("drafts", () => {
     const r = await createDraft(client, { to: "ann@example.net", subject: "Re: Lunch", body: "yes", replyToMessageId: "m1" });
     expect(r.draftId).toBe("r1");
     expect(calls.some((c) => c.api === "drafts.create")).toBe(true);
+  });
+});
+
+// ── the NO AI rule ───────────────────────────────────────────────────────────────────────────────
+
+const COMPANY = "example.com";
+const noAi = parsePrivateAddresses(`no-ai-domain ${COMPANY.toUpperCase()}\n`);
+const msg = (subject: string, to = `hello@${COMPANY}`) => [
+  { name: "From", value: "Someone <someone@example.net>" },
+  { name: "To", value: to },
+  { name: "Subject", value: subject },
+];
+
+describe("the NO AI subject", () => {
+  const yes = [
+    "NO AI",
+    "no ai",
+    "NOAI",
+    "NO-AI",
+    "NO_AI",
+    "NO\u2013AI", // en dash
+    "NO\u2014AI", // em dash
+    "NO\u2212AI", // minus sign
+    "NO\u2010AI", // hyphen
+    "NO\u00a0AI", // no-break space
+    "NO\u3000AI", // ideographic space
+    "\uff2e\uff2f \uff21\uff29", // full-width letters
+    "\uff4e\uff4f\uff41\uff49",
+    "\u8bf7NO AI\u5220\u9664", // Chinese text directly before and after
+    "NO AI\u8bf7\u5220\u9664",
+    "Re: NO AI request",
+    "Fwd: [NO AI] question",
+    "RE: Fw: no-ai",
+    "(no ai)",
+    "NO\u200bAI", // zero-width space
+    "NO   AI",
+    "no ai 2026",
+    "\u039d\u039f \u0391\u0399", // Greek look-alikes
+  ];
+  for (const s of yes) test(`private: ${JSON.stringify(s)}`, () => expect(subjectIsPrivate(s)).toBe(true));
+  const no = ["noair", "piano aid", "Casino AI", "snow ai", "No aid needed", "nonai", "Lunch", "NO A I", ""];
+  for (const s of no) test(`ordinary: ${JSON.stringify(s)}`, () => expect(subjectIsPrivate(s)).toBe(false));
+  test("an unreadable subject counts as NO AI", () => {
+    expect(subjectIsPrivate("=?x-unknown?B?AAAA?=")).toBe(true);
+    expect(subjectIsPrivate("broken \ufffd text")).toBe(true);
+    expect(subjectIsPrivate(undefined)).toBe(true);
+    expect(subjectIsPrivate(null)).toBe(true);
+  });
+});
+
+describe("the NO AI domain condition", () => {
+  test("a NO AI subject to the listed domain is private", () => {
+    expect(headersArePrivate(msg("NO AI please"), noAi)).toBe(true);
+  });
+  test("an ordinary subject to the listed domain is not", () => {
+    expect(headersArePrivate(msg("Lunch"), noAi)).toBe(false);
+  });
+  test("the same NO AI subject with no listed-domain address is not private", () => {
+    expect(headersArePrivate(msg("NO AI please", "friend@example.org"), noAi)).toBe(false);
+  });
+  test("a subdomain counts, a look-alike domain does not", () => {
+    expect(headersArePrivate(msg("NO AI", `x@mail.${COMPANY}`), noAi)).toBe(true);
+    expect(headersArePrivate(msg("NO AI", `x@${COMPANY}.evil.org`), noAi)).toBe(false);
+    expect(headersArePrivate(msg("NO AI", `x@not${COMPANY}`), noAi)).toBe(false);
+  });
+  test("every address header counts, Subject and reply links do not", () => {
+    for (const name of ["From", "Cc", "Bcc", "Delivered-To", "X-Forwarded-To", "X-Gm-Original-To", "Reply-To", "Resent-To"]) {
+      expect(headersArePrivate([{ name: "To", value: "a@example.org" }, { name, value: `b@${COMPANY}` }, { name: "Subject", value: "NO AI" }], noAi)).toBe(true);
+    }
+    expect(headersArePrivate([{ name: "To", value: "a@example.org" }, { name: "Subject", value: `NO AI for b@${COMPANY}` }], noAi)).toBe(false);
+    expect(headersArePrivate([{ name: "To", value: "a@example.org" }, { name: "References", value: `<id@${COMPANY}>` }, { name: "Subject", value: "NO AI" }], noAi)).toBe(false);
+  });
+  test("an RFC 2047 encoded NO AI subject is decoded and matched", () => {
+    const enc = `=?UTF-8?B?${Buffer.from("\u8bf7 NO AI").toString("base64")}?=`;
+    expect(headersArePrivate(msg(enc), noAi)).toBe(true);
+    const q = "=?UTF-8?Q?no=5Fai?=";
+    expect(headersArePrivate(msg(q), noAi)).toBe(true);
+  });
+  test("an encoded subject that cannot be decoded counts as NO AI", () => {
+    expect(headersArePrivate(msg("=?UTF-8?B?/w==?="), noAi)).toBe(true); // byte 0xFF decodes to U+FFFD
+  });
+  test("empty or malformed headers are private when screening is on, and only then", () => {
+    expect(headersArePrivate([], noAi)).toBe(true);
+    expect(headersArePrivate(undefined, noAi)).toBe(true);
+    expect(headersArePrivate([{ name: "Subject", value: null }], noAi)).toBe(true);
+    expect(headersArePrivate([], null)).toBe(false);
+  });
+});
+
+describe("the no-ai-domain line", () => {
+  test("parses case-insensitively, alongside addresses", () => {
+    const both = parsePrivateAddresses(`# private\n${OWNER_ONLY}\nNO-AI-DOMAIN Example.COM.\nno-ai-domain example.org\n`);
+    expect(both.entries).toHaveLength(1);
+    expect(both.noAiDomains).toEqual(["example.com", "example.org"]);
+  });
+  test("a domain line alone turns screening on", () => {
+    expect(headersArePrivate(msg("NO AI"), parsePrivateAddresses("no-ai-domain example.com\n"))).toBe(true);
+  });
+  test("a bad domain line refuses with exit 6, naming the line number only", () => {
+    for (const bad of ["no-ai-domain", "no-ai-domain example", "no-ai-domain exa mple.com", "no-ai-domain @example.com"]) {
+      let err: unknown;
+      try {
+        parsePrivateAddresses(`${OWNER_ONLY}\n${bad}\n`, "f");
+      } catch (e) {
+        err = e;
+      }
+      expect(err).toBeInstanceOf(PrivateListError);
+      expect((err as PrivateListError).exitCode).toBe(PRIVATE_LIST_EXIT);
+      expect((err as Error).message).toContain("line 2");
+    }
+  });
+});
+
+/** t-noai: a NO AI request; t-reply: a reply to it whose subject changed (a new Gmail thread); t-plain: ordinary. */
+const noAiMailbox = (): FakeMsg[] => [
+  { id: "m1", threadId: "t-plain", headers: { From: "Ann <ann@example.net>", To: `hello@${COMPANY}`, Subject: "Lunch", "Message-ID": "<lunch@example.net>" }, snippet: "noon", body: "noon" },
+  { id: "n1", threadId: "t-noai", headers: { From: "Vol <vol@example.net>", To: `hello@${COMPANY}`, Subject: "NO AI request", "Message-ID": "<req@example.net>" }, snippet: "private words", body: "private words" },
+  { id: "n2", threadId: "t-noai", headers: { From: `me@${COMPANY}`, To: "vol@example.net", Subject: "Re: NO AI request", "Message-ID": "<ans@example.com>", "In-Reply-To": "<req@example.net>" }, snippet: "answer", body: "answer" },
+  {
+    id: "r1",
+    threadId: "t-reply",
+    headers: { From: "Vol <vol@example.net>", To: `hello@${COMPANY}`, Subject: "something else", "Message-ID": "<r1@example.net>", "In-Reply-To": "<ans@example.com>", References: "<req@example.net> <ans@example.com>" },
+    snippet: "reply words",
+    body: "reply words",
+  },
+];
+
+describe("NO AI through the CLI library", () => {
+  beforeEach(() => writeFileSync(process.env[PRIVATE_ADDRESSES_ENV]!, `no-ai-domain ${COMPANY}\n`));
+
+  test("list leaves out the NO AI thread and the changed-subject reply, without fetching their snippets or bodies", async () => {
+    const { client, calls } = fakeClient(noAiMailbox());
+    let withheld = -1;
+    const emails = await listEmails(client, { maxResults: 10, onWithheld: (n) => (withheld = n) });
+    expect(emails.map((e) => e.id)).toEqual(["m1"]);
+    expect(withheld).toBe(3);
+    for (const id of ["n1", "n2", "r1"]) expect(fetchedBodyOf(calls, id)).toBe(false);
+    for (const t of ["t-noai", "t-reply"]) expect(calls.some((c) => c.api === "threads.get" && c.id === t && c.fields?.includes("snippet"))).toBe(false);
+  });
+
+  test("read refuses a reply linked to a NO AI message, before its body is fetched", async () => {
+    const { client, calls } = fakeClient(noAiMailbox());
+    await expect(readEmail(client, "r1")).rejects.toBeInstanceOf(PrivateMessageError);
+    expect(fetchedBodyOf(calls, "r1")).toBe(false);
+    expect(calls.some((c) => c.q === "rfc822msgid:ans@example.com")).toBe(true);
+  });
+
+  test("search and export leave them out the same way", async () => {
+    const { client } = fakeClient(noAiMailbox());
+    expect((await searchEmails(client, { query: "x", maxResults: 10, onWithheld: () => {} })).map((e) => e.id)).toEqual(["m1"]);
+    const out = join(dir, "noai.json");
+    await exportEmails(client, { query: "x", outputPath: out, maxResults: 10, onWithheld: () => {} });
+    expect(readFileSync(out, "utf-8")).not.toContain("NO AI");
+  });
+
+  test("a reply link that cannot be followed closes the thread", async () => {
+    const { client } = fakeClient(noAiMailbox(), { failLinkLookup: true });
+    await expect(readEmail(client, "r1")).rejects.toBeInstanceOf(PrivateMessageError);
+  });
+
+  test(`more than ${MAX_REPLY_LINKS} reply links close the thread without a lookup`, async () => {
+    const refs = Array.from({ length: MAX_REPLY_LINKS + 1 }, (_, i) => `<x${i}@example.net>`).join(" ");
+    const msgs: FakeMsg[] = [{ id: "z1", threadId: "t-z", headers: { From: "a@example.net", To: `hello@${COMPANY}`, Subject: "Lunch", References: refs }, body: "z" }];
+    const { client, calls } = fakeClient(msgs);
+    await expect(readEmail(client, "z1")).rejects.toBeInstanceOf(PrivateMessageError);
+    expect(calls.some((c) => c.q?.startsWith("rfc822msgid:"))).toBe(false);
+  });
+
+  test("ordinary mail with a NO AI subject outside the listed domain still reads, and ordinary replies follow links harmlessly", async () => {
+    const msgs: FakeMsg[] = [
+      { id: "o1", threadId: "t-o", headers: { From: "a@example.net", To: "b@example.org", Subject: "NO AI", "Message-ID": "<o1@example.net>" }, body: "fine" },
+      { id: "o2", threadId: "t-o2", headers: { From: "b@example.org", To: `hello@${COMPANY}`, Subject: "changed", "In-Reply-To": "<lunch@example.net>" }, body: "also fine" },
+      ...noAiMailbox().slice(0, 1),
+    ];
+    const { client } = fakeClient(msgs);
+    expect((await readEmail(client, "o1"))?.body).toBe("fine");
+    expect((await readEmail(client, "o2"))?.body).toBe("also fine");
+  });
+
+  test("a draft reply into a NO AI thread is refused", async () => {
+    const { client, calls } = fakeClient(noAiMailbox());
+    await expect(createDraft(client, { to: "vol@example.net", subject: "Re: x", body: "hi", replyToMessageId: "r1" })).rejects.toBeInstanceOf(PrivateMessageError);
+    expect(calls.some((c) => c.api === "drafts.create")).toBe(false);
+  });
+
+  test("the REST thread source follows reply links with ids only", async () => {
+    const asked: string[] = [];
+    const src = restThreadSource(async (path) => {
+      asked.push(decodeURIComponent(path));
+      if (path.startsWith("messages?")) return { messages: [{ id: "n1", threadId: "t-noai" }] };
+      if (path.startsWith("threads/t-noai")) return { messages: [{ payload: { headers: msg("NO AI") } }] };
+      return { messages: [{ payload: { headers: [...msg("other"), { name: "In-Reply-To", value: "<req@example.net>" }] } }] };
+    });
+    expect(await threadIsPrivate(src, "t-reply", noAi)).toBe(true);
+    expect(asked.some((p) => p.startsWith("messages?q=rfc822msgid:req@example.net&includeSpamTrash=true") && p.includes("fields=messages(id,threadId)"))).toBe(true);
+    expect(asked.some((p) => p.includes("snippet"))).toBe(false);
+  });
+
+  test("the client thread source asks Gmail for ids only", async () => {
+    const { client, calls } = fakeClient(noAiMailbox());
+    expect(await clientThreadSource(client).threadsOfMessageId("req@example.net")).toEqual(["t-noai"]);
+    expect(calls.at(-1)).toMatchObject({ api: "messages.list", q: "rfc822msgid:req@example.net" });
+  });
+});
+
+describe("the exists probe", () => {
+  test("counts messages by Message-ID and names only allowed labels, never reading content", async () => {
+    const msgs = noAiMailbox();
+    msgs[1]!.labelIds = ["INBOX", "Label_7", "Label_8", "UNREAD", "CATEGORY_UPDATES"];
+    const { client, calls } = fakeClient(msgs);
+    const r = await messageExists(client, "<req@example.net>", ["Privacy"]);
+    expect(r).toEqual({ messageId: "req@example.net", found: 1, labels: ["INBOX", "Privacy"] });
+    expect(calls.filter((c) => c.api === "messages.get").every((c) => c.format === "minimal" && c.fields === "id,labelIds")).toBe(true);
+    expect(calls.some((c) => c.api === "threads.get")).toBe(false);
+    const none = await messageExists(client, "nobody@example.net");
+    expect(none).toEqual({ messageId: "nobody@example.net", found: 0, labels: [] });
+  });
+  test("refuses an id that is not local@domain or could change the query", () => {
+    for (const bad of ["", "plain", "a b@example.net", "x@example.net OR subject:hi", "x@y}", "{x@y}", "a@b..c"]) expect(probeMessageId(bad)).toBeNull();
+    expect(probeMessageId(" <A.b+c=d$e@mail.example.net> ")).toBe("A.b+c=d$e@mail.example.net");
   });
 });
