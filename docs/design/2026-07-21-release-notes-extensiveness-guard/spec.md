@@ -57,12 +57,7 @@ into paragraphs; the longest paragraph is the "narrative". Pass requires:
 - narrative ≥ `NARRATIVE_MIN_CHARS` (240) **and** ≥ `NARRATIVE_MIN_SENTENCES` (3), **and**
 - bullets ≥ `POINT_FORM_MIN_BULLETS` (4).
 
-**Commit bodies** (`analyzeCommitBodies`): releasable = subject `feat`/`fix`/`perf`
-(optional scope, optional `!`) or body has `BREAKING CHANGE:`. Pass requires
-aggregate body chars ≥ `COMMIT_AGGREGATE_MIN_CHARS` (400) **and** the richest body
-≥ `COMMIT_RICH_PARAGRAPH_MIN_CHARS` (160). Zero releasable commits → pass
-(semantic-release would no-op). Bodies < `COMMIT_THIN_BODY_CHARS` (160) are listed
-by short hash in the deny message.
+**Commit bodies** (`analyzeCommitBodies`): releasable = subject `feat`/`fix`/`perf` (optional scope, optional `!`) or body has `BREAKING CHANGE:`. Pass requires aggregate body chars ≥ `COMMIT_AGGREGATE_MIN_CHARS` (400) **and** the richest body ≥ `COMMIT_RICH_PARAGRAPH_MIN_CHARS` (160) **and** at least `POINT_FORM_MIN_BULLETS` (4) bullets in total across those bodies (`countBullets`, shared with the notes text). Zero releasable commits → pass (semantic-release would no-op). Bodies < `COMMIT_THIN_BODY_CHARS` (160) are listed by short hash in the deny message.
 
 All six thresholds are named exports at the top of the patterns file (tunable).
 

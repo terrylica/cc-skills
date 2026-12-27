@@ -38,7 +38,7 @@
 // ════════════════════════════════════════════════════════════════════════
 //
 //  All six knobs live here (named exports) so tuning after real-world use is a
-//  one-file edit with an obvious landing spot. They split into two independent
+//  one-file edit with an obvious landing spot. They split into two
 //  paths, matching the two ways a release is measured:
 //
 //    • NOTES-TEXT path — `gh release …` / `git tag …` inline notes. A body
@@ -47,8 +47,9 @@
 //
 //    • COMMIT-BODY path — semantic-release / `moon run repo:release-full`, where notes are
 //      derived from commit bodies. Passes when the releasable commits since the
-//      last tag are collectively substantial:
+//      last tag are collectively substantial AND together carry the point form:
 //        COMMIT_AGGREGATE_MIN_CHARS · COMMIT_RICH_PARAGRAPH_MIN_CHARS · COMMIT_THIN_BODY_CHARS
+//        POINT_FORM_MIN_BULLETS (shared; the total across those commits, not per commit)
 //
 //  Rationale for the current values (raised from the initial set 2026-07-21 on
 //  operator request for a stricter bar): a genuine "why + what" release note is
@@ -65,7 +66,7 @@ import { extractFlagValue, extractFlagValues } from "./lib/shell-arg-extractor.t
 export const NARRATIVE_MIN_CHARS = 240;
 /** …and contain at least this many sentence terminators (`.`/`!`/`?`). */
 export const NARRATIVE_MIN_SENTENCES = 3;
-/** A release body must carry at least this many point-form bullet items. */
+/** Both paths: a release must carry at least this many point-form bullet items. */
 export const POINT_FORM_MIN_BULLETS = 4;
 
 /** Commit-body path: aggregate body chars across releasable commits. */
@@ -214,6 +215,19 @@ export interface ExtensivenessMeasurement {
 }
 
 const BULLET_LINE = /^\s*(?:[-*+]|\d+[.)])\s+\S/;
+
+function splitLines(text: string): string[] {
+  return (text ?? "").replace(/\r\n?/g, "\n").split("\n");
+}
+
+/**
+ * Point-form items in a text: lines that START a bullet, so a wrapped item counts
+ * once. The only bullet counter; both the notes-text and the commit-body path use it.
+ */
+export function countBullets(text: string): number {
+  return splitLines(text).filter((line) => BULLET_LINE.test(line)).length;
+}
+
 const HEADING_LINE = /^\s*#{1,6}\s/;
 const LINK_REF_ONLY = /^\s*\[[^\]]+\]:\s/;
 
@@ -225,9 +239,9 @@ const LINK_REF_ONLY = /^\s*\[[^\]]+\]:\s/;
  */
 export function measureNotesExtensiveness(text: string): ExtensivenessMeasurement {
   const reasons: string[] = [];
-  const lines = (text ?? "").replace(/\r\n?/g, "\n").split("\n");
+  const lines = splitLines(text);
 
-  let bulletCount = 0;
+  const bulletCount = countBullets(text);
   let bestNarrativeChars = 0;
   let bestNarrativeSentences = 0;
   let paraChars = 0;
@@ -269,7 +283,6 @@ export function measureNotesExtensiveness(text: string): ExtensivenessMeasuremen
   for (const line of lines) {
     const trimmed = line.trim();
     if (BULLET_LINE.test(line)) {
-      bulletCount++;
       flushParagraph();
       continue;
     }
@@ -322,6 +335,8 @@ export interface CommitBodyInspection {
   releasableCount: number;
   totalBodyChars: number;
   richestBodyChars: number;
+  /** Bullets across all releasable commit bodies, not per commit. */
+  bulletCount: number;
   thinCommits: { hash: string; subject: string }[];
   reasons: string[];
 }
@@ -355,6 +370,7 @@ export function analyzeCommitBodies(records: CommitRecord[]): CommitBodyInspecti
       releasableCount: 0,
       totalBodyChars: 0,
       richestBodyChars: 0,
+      bulletCount: 0,
       thinCommits: [],
       reasons: [],
     };
@@ -362,17 +378,22 @@ export function analyzeCommitBodies(records: CommitRecord[]): CommitBodyInspecti
 
   let total = 0;
   let richest = 0;
+  let bullets = 0;
   const thin: { hash: string; subject: string }[] = [];
   for (const c of releasable) {
     const len = c.body.trim().length;
     total += len;
     richest = Math.max(richest, len);
+    bullets += countBullets(c.body);
     if (len < COMMIT_THIN_BODY_CHARS) {
       thin.push({ hash: c.hash.slice(0, 8), subject: c.subject });
     }
   }
 
-  const ok = total >= COMMIT_AGGREGATE_MIN_CHARS && richest >= COMMIT_RICH_PARAGRAPH_MIN_CHARS;
+  const ok =
+    total >= COMMIT_AGGREGATE_MIN_CHARS &&
+    richest >= COMMIT_RICH_PARAGRAPH_MIN_CHARS &&
+    bullets >= POINT_FORM_MIN_BULLETS;
   if (total < COMMIT_AGGREGATE_MIN_CHARS) {
     reasons.push(
       `releasable commit bodies total ${total} chars (need ≥${COMMIT_AGGREGATE_MIN_CHARS})`,
@@ -383,12 +404,18 @@ export function analyzeCommitBodies(records: CommitRecord[]): CommitBodyInspecti
       `no releasable commit has a substantive body paragraph (longest = ${richest} chars, need ≥${COMMIT_RICH_PARAGRAPH_MIN_CHARS})`,
     );
   }
+  if (bullets < POINT_FORM_MIN_BULLETS) {
+    reasons.push(
+      `releasable commit bodies carry ${bullets} bullet items in total (need ≥${POINT_FORM_MIN_BULLETS})`,
+    );
+  }
 
   return {
     ok,
     releasableCount: releasable.length,
     totalBodyChars: total,
     richestBodyChars: richest,
+    bulletCount: bullets,
     thinCommits: thin,
     reasons,
   };
@@ -424,6 +451,7 @@ export function inspectReleasableCommitBodies(cwd: string, run?: GitRunner): Com
       releasableCount: 0,
       totalBodyChars: 0,
       richestBodyChars: 0,
+      bulletCount: 0,
       thinCommits: [],
       reasons: [],
     };
@@ -479,7 +507,7 @@ export function buildCommitDenyMessage(
   const preview = segment.length > 120 ? segment.slice(0, 117) + "..." : segment;
   const thin =
     inspection.thinCommits.length > 0
-      ? `\nThin commits (enrich their bodies via amend/rebase, or curate the GitHub Release body after):\n` +
+      ? `\nThin commits:\n` +
         inspection.thinCommits
           .slice(0, 10)
           .map((c) => `  • ${c.hash}  ${c.subject}`)
@@ -488,10 +516,20 @@ export function buildCommitDenyMessage(
   return `${HEADER}
 
 BLOCKED: ${preview}
-semantic-release derives notes from commit BODIES — and yours are thin.
+semantic-release derives notes from the BODIES of the feat/fix/perf (or BREAKING CHANGE)
+commits since the last tag. Together they need substance AND a point-form list.
 FAILED: ${inspection.reasons.join("; ")}${thin}
 
-Fix by writing extensive multi-paragraph Conventional-Commit bodies (the notes
-source), then optionally augment the published GitHub Release body.
+Fix, without rewriting published history:
+  • Commits NOT yet on the release branch: put the missing text in the commit body
+    (amend on the feature branch, or edit the squash message when merging).
+  • Commits already on the release branch: do NOT amend, rebase or force-push. The
+    totals run over every releasable commit since the last tag, so the next
+    feat/fix/perf commit can carry the missing bullets in its body. A docs/chore
+    commit or a notes file in the repository does not count.
+  • Nothing further to ship: the RELEASE-NOTES-OK escape below is the only way
+    through. Say so in the reason, then replace the published body with full notes:
+    gh release edit <tag> --notes-file <path>
+
 ${FORMAT_BLOCK}`;
 }
