@@ -291,6 +291,28 @@ owner@example.com
 no-ai-domain example.com
 ```
 
+
+**Cut-off times.** An address line may end with ` before <ISO-8601 UTC time>`:
+
+```text
+# Mail to this address is for the owner only when Gmail received it before this moment.
+owner@example.com before 2026-12-28T00:00:00Z
+```
+
+Use it when an address stops being owner-only from a known moment, but what arrived before must stay private. A message then counts as private for that address only when Gmail received it (its `internalDate`) before the time. A message whose `internalDate` cannot be read counts as earlier (fail closed). A cut-off address is judged by headers only, so the snippet and body scans for forwarded copies ignore it. A bad time refuses every read with **exit 6**. Older versions of this plugin refuse the line form with exit 6 too, so update the plugin on a machine before adding such a line there.
+
+**The reply line.** In a thread that involves a `no-ai-domain` address, a message is also private when any of its text parts quotes one of `REPLY_LINES`. These are the lines the owner puts at the top of a reply in a NO AI conversation:
+
+- `Please keep NO AI in the subject line`
+- the Simplified Chinese form, `请保留邮件主题中的 NO AI`
+- the Traditional Chinese form, `請保留郵件主旨中的 NO AI`
+
+So an answer that quotes the owner's reply stays with the owner even under a new subject.
+
+- **How it matches:** the match ignores all whitespace, quote markers at line starts, HTML tags and entities, and case. A mail client that breaks the line or puts `> ` in front cannot defeat it.
+- **When bodies are read:** the parts are fetched (`format=full`) and decoded in this process only, after the header, reply-link and snippet checks passed, and are never printed. A thread that does not involve a no-ai domain never has its bodies fetched.
+- **Fail closed:** a body fetch that fails makes the thread private.
+
 **Fail closed and reply links.** With screening on, a message whose headers come back empty or malformed is private, and so is a thread with no messages. Gmail starts a new thread when a reply changes its subject, so a thread that passes is also checked through its `In-Reply-To` and `References` headers: each Message-ID named there is looked up (`rfc822msgid:`, ids only), and a linked thread that is private by its headers makes this one private. This goes one level deep (References normally carries the whole chain); more than 50 ids, or a lookup that fails, makes the thread private. The links are checked before any snippet is fetched.
 
 **Delivery probe for tests.** `gmail exists --message-id <id> [--label <name>]...` prints `{"messageId", "found", "labels"}` for one RFC 822 Message-ID: how many messages carry it, and which of `INBOX`, `SPAM`, `TRASH`, `SENT` and the named user labels they have. It reads only ids and label ids, never a subject, sender, snippet or body, and it skips the screen on purpose, because the caller names one Message-ID and real ones are not guessable. A malformed id exits 2 before the token is used.

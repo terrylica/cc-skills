@@ -18,6 +18,7 @@ import { splitInlineQuotes } from "./inline-quotes.ts";
 import {
   assertMessageNotPrivate,
   headersArePrivate,
+  withInternalDate,
   loadPrivateAddresses,
   privateThreads,
   screening,
@@ -392,7 +393,7 @@ export async function listDrafts(
       });
       const headers = detail.data.message?.payload?.headers ?? [];
       // A draft whose own headers name a private address (a thread the screen raced) is left out too.
-      if (headersArePrivate(headers, list)) return null;
+      if (headersArePrivate(headers.length ? withInternalDate(headers, detail.data.message?.internalDate) : headers, list)) return null;
       const getH = (name: string) =>
         headers.find((h) => h.name?.toLowerCase() === name.toLowerCase())?.value ?? "";
 

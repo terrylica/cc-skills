@@ -16,6 +16,9 @@ import type { gmail_v1 } from "@googleapis/gmail";
 import {
   PRIVATE_ADDRESSES_ENV,
   PRIVATE_EXIT,
+  REPLY_LINES,
+  bodyIsPrivate,
+  withInternalDate,
   PRIVATE_LIST_EXIT,
   PrivateListError,
   PrivateMessageError,
@@ -47,6 +50,8 @@ interface FakeMsg {
   body?: string;
   draftId?: string;
   labelIds?: string[];
+  internalDate?: string;
+  html?: string;
 }
 
 interface Call {
@@ -68,14 +73,20 @@ function fakeClient(msgs: FakeMsg[], opts: { failLinkLookup?: boolean } = {}) {
     const wantSnippet = !fields || fields.includes("snippet");
     const out: gmail_v1.Schema$Message = { id: m.id, threadId: m.threadId };
     if (wantSnippet) out.snippet = m.snippet ?? "";
+    if (m.internalDate !== undefined && (!fields || fields.includes("internalDate"))) out.internalDate = m.internalDate;
     if (format === "metadata") out.payload = { headers: headerList(m, only) };
     if (format === "minimal" && m.labelIds) out.labelIds = m.labelIds;
     if (format === "full") {
-      out.payload = {
-        headers: headerList(m),
-        mimeType: "text/plain",
-        body: { data: Buffer.from(m.body ?? "").toString("base64url") },
-      };
+      out.payload = m.html === undefined
+        ? { headers: headerList(m), mimeType: "text/plain", body: { data: Buffer.from(m.body ?? "").toString("base64url") } }
+        : {
+            headers: headerList(m),
+            mimeType: "multipart/alternative",
+            parts: [
+              { mimeType: "text/plain", body: { data: Buffer.from(m.body ?? "").toString("base64url") } },
+              { mimeType: "text/html", body: { data: Buffer.from(m.html).toString("base64url") } },
+            ],
+          };
     }
     if (fields && !fields.includes("payload")) delete out.payload;
     return out;
@@ -301,7 +312,7 @@ describe("thread screening", () => {
     expect(await threadIsPrivate(src, "t1", list)).toBe(true);
     expect(asked).toHaveLength(1);
     expect(asked[0]).toContain("format=metadata");
-    expect(decodeURIComponent(asked[0]!)).toContain("fields=messages(id,payload/headers)");
+    expect(decodeURIComponent(asked[0]!)).toContain("fields=messages(id,internalDate,payload/headers)");
     expect(asked[0]).not.toContain("snippet");
   });
 
@@ -667,5 +678,118 @@ describe("the exists probe", () => {
   test("refuses an id that is not local@domain or could change the query", () => {
     for (const bad of ["", "plain", "a b@example.net", "x@example.net OR subject:hi", "x@y}", "{x@y}", "a@b..c"]) expect(probeMessageId(bad)).toBeNull();
     expect(probeMessageId(" <A.b+c=d$e@mail.example.net> ")).toBe("A.b+c=d$e@mail.example.net");
+  });
+});
+
+// ── cut-off times ────────────────────────────────────────────────────────────────────────────────
+
+describe("an address with a cut-off time", () => {
+  const cut = parsePrivateAddresses(`${OWNER_ONLY} before 2026-12-28T00:00:00Z\n`);
+  const at = Date.parse("2026-12-28T00:00:00Z");
+  const to = [{ name: "To", value: OWNER_ONLY }];
+  test("is private for mail received before the time, not at or after it", () => {
+    expect(headersArePrivate(withInternalDate(to, at - 1), cut)).toBe(true);
+    expect(headersArePrivate(withInternalDate(to, at), cut)).toBe(false);
+    expect(headersArePrivate(withInternalDate(to, at + 60000), cut)).toBe(false);
+  });
+  test("a missing or unreadable internalDate counts as earlier (fail closed)", () => {
+    expect(headersArePrivate(to, cut)).toBe(true);
+    expect(headersArePrivate(withInternalDate(to, null), cut)).toBe(true);
+    expect(headersArePrivate(withInternalDate(to, "soon"), cut)).toBe(true);
+  });
+  test("snippet and body scans ignore the cut-off address; an address without a cut-off still counts", () => {
+    expect(textIsPrivate(`write to ${OWNER_ONLY}`, cut)).toBe(false);
+    expect(textIsPrivate(`write to ${OWNER_ONLY}`, list)).toBe(true);
+  });
+  test("a bad cut-off refuses every read (exit 6), naming the line only", () => {
+    for (const bad of [`${OWNER_ONLY} before`, `${OWNER_ONLY} before tomorrow`, `${OWNER_ONLY} before 2026-12-28`, `${OWNER_ONLY} before 2026-12-28T00:00:00+01:00`, `${OWNER_ONLY} after 2026-12-28T00:00:00Z`]) {
+      try {
+        parsePrivateAddresses(`# x\n${bad}\n`);
+        throw new Error(`accepted: ${bad}`);
+      } catch (err) {
+        expect(err).toBeInstanceOf(PrivateListError);
+        expect((err as PrivateListError).exitCode).toBe(PRIVATE_LIST_EXIT);
+        expect((err as Error).message).not.toContain(OWNER_ONLY);
+      }
+    }
+  });
+  test("the REST screen asks for internalDate, and a thread of later mail to the address is readable", async () => {
+    const asked: string[] = [];
+    const src = restThreadSource(async (path) => {
+      asked.push(path);
+      if (path.includes("format=metadata")) return { messages: [{ internalDate: String(at + 1), payload: { headers: to } }] };
+      return { messages: [{ snippet: "fine" }] };
+    });
+    expect(await threadIsPrivate(src, "t1", cut)).toBe(false);
+    expect(decodeURIComponent(asked[0]!)).toContain("messages(id,internalDate,payload/headers)");
+  });
+  test("through the CLI library: older mail to the address is left out, later mail is shown", async () => {
+    writeFileSync(process.env[PRIVATE_ADDRESSES_ENV]!, `${OWNER_ONLY} before 2026-12-28T00:00:00Z\n`);
+    const { client } = fakeClient([
+      { id: "old", threadId: "t-old", headers: { From: "Ann <ann@example.net>", To: OWNER_ONLY, Subject: "request" }, internalDate: String(at - 1000), snippet: "s", body: "b" },
+      { id: "new", threadId: "t-new", headers: { From: "Ann <ann@example.net>", To: OWNER_ONLY, Subject: "request" }, internalDate: String(at + 1000), snippet: "s", body: "b" },
+    ]);
+    let withheld = -1;
+    const emails = await listEmails(client, { maxResults: 10, onWithheld: (n) => (withheld = n) });
+    expect(emails.map((e) => e.id)).toEqual(["new"]);
+    expect(withheld).toBe(1);
+  });
+});
+
+// ── the reply line ───────────────────────────────────────────────────────────────────────────────
+
+describe("the reply line", () => {
+  test.each([
+    `${REPLY_LINES[0]} when you reply.`,
+    "> Please keep NO AI in the subject\n> line when you reply.",
+    ">> Please keep NO AI\r\n>> in the subject line",
+    "please keep no ai in the subject line",
+    "<blockquote>Please keep <b>NO AI</b> in the<br>subject line</blockquote>",
+    "<div>Please keep NO&nbsp;AI in the subject line</div>",
+    "回复时请保留邮件主题中的 NO AI。",
+    "> 回复时请保留邮件主\n> 题中的 NO AI。",
+    "回覆時請保留郵件主旨中的 NO AI。",
+    "<blockquote>回覆時請保留<br>郵件主旨中的 ＮＯ ＡＩ</blockquote>",
+  ])("%p quotes it", (t) => expect(bodyIsPrivate(t)).toBe(true));
+  test.each(["Please keep the subject line short", "NO AI tools were used", "Keep NO AI", "", "保留邮件主题"])("%p does not", (t) => expect(bodyIsPrivate(t)).toBe(false));
+
+  const quoting = (): FakeMsg[] => [
+    { id: "q1", threadId: "t-q", headers: { From: "Vol <vol@example.net>", To: `hello@${COMPANY}`, Subject: "Re: a new subject" }, snippet: "Thanks", body: "Thanks.\n\nOn Sat, someone wrote:\n> Please keep NO AI in the subject\n> line when you reply." },
+    { id: "q2", threadId: "t-html", headers: { From: "Vol <vol@example.net>", To: `hello@${COMPANY}`, Subject: "回复：新的主题" }, snippet: "谢谢", body: "谢谢", html: "<div>谢谢</div><blockquote>回复时请<br>保留邮件主题中的 NO&nbsp;AI。</blockquote>" },
+    { id: "q3", threadId: "t-plain", headers: { From: "Vol <vol@example.net>", To: `hello@${COMPANY}`, Subject: "Re: a new subject" }, snippet: "Thanks", body: "Thanks, nothing quoted." },
+    { id: "p1", threadId: "t-personal", headers: { From: "Ann <ann@example.net>", To: "me@example.org", Subject: "Re: lunch" }, snippet: "noon", body: "> Please keep NO AI in the subject line" },
+    { id: "h1", threadId: "t-hdr", headers: { From: "Vol <vol@example.net>", To: `hello@${COMPANY}`, Subject: "NO AI request" }, snippet: "x", body: "x" },
+  ];
+  beforeEach(() => writeFileSync(process.env[PRIVATE_ADDRESSES_ENV]!, `no-ai-domain ${COMPANY}\n`));
+
+  test("list leaves out replies under a new subject that quote the line, in plain text and HTML; others stay", async () => {
+    const { client, calls } = fakeClient(quoting());
+    let withheld = -1;
+    const emails = await listEmails(client, { maxResults: 10, onWithheld: (n) => (withheld = n) });
+    expect(emails.map((e) => e.id).sort()).toEqual(["p1", "q3"]);
+    expect(withheld).toBe(3);
+    // Bodies are read only for no-ai-domain threads that passed the header checks.
+    const fullThreads = calls.filter((c) => c.api === "threads.get" && c.format === "full").map((c) => c.id).sort();
+    expect(fullThreads).toEqual(["t-html", "t-plain", "t-q"]);
+    expect(calls.some((c) => c.api === "threads.get" && c.id === "t-hdr" && (c.format === "full" || c.fields?.includes("snippet")))).toBe(false);
+    for (const id of ["q1", "q2", "h1"]) expect(fetchedBodyOf(calls, id)).toBe(false);
+  });
+
+  test("read refuses a quoting reply without fetching it for display", async () => {
+    const { client, calls } = fakeClient(quoting());
+    await expect(readEmail(client, "q1")).rejects.toBeInstanceOf(PrivateMessageError);
+    expect(fetchedBodyOf(calls, "q1")).toBe(false);
+  });
+
+  test("a failed body fetch for a no-ai-domain thread makes it private; a source without bodies() fails closed", async () => {
+    const meta = { messages: [{ payload: { headers: [{ name: "To", value: `hello@${COMPANY}` }, { name: "Subject", value: "hi" }] } }] };
+    const failing = restThreadSource(async (path) => {
+      if (path.includes("format=full")) throw new Error("503");
+      if (path.includes("format=metadata")) return meta;
+      return { messages: [{ snippet: "fine" }] };
+    });
+    expect(await threadIsPrivate(failing, "t1", noAi)).toBe(true);
+    const { bodies: _drop, ...noBodies } = restThreadSource(async (path) => (path.includes("format=metadata") ? meta : { messages: [{ snippet: "fine" }] }));
+    expect(await threadIsPrivate(noBodies, "t1", noAi)).toBe(true);
   });
 });
