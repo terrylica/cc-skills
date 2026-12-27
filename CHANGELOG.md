@@ -1,3 +1,38 @@
+## [36.3.1](https://github.com/terrylica/cc-skills/compare/v36.3.0...v36.3.1) (2026-12-27)
+
+
+### Bug Fixes
+
+* **itp-hooks:** require 4 bullets on the semantic-release path too ([#78](https://github.com/terrylica/cc-skills/issues/78)) ([8ad7a8d](https://github.com/terrylica/cc-skills/commit/8ad7a8d5933da44fece84286545d84a1629c4af0))
+
+Every release must carry a narrative and a point-form list of at least 4 bullets. The release-notes guard enforced both for `gh release` and semver tags, but on the semantic-release path it only measured how long the commit bodies were. Releases 36.2.0 and 36.3.0 therefore passed with 0 bullets.
+
+The guard now also counts bullets there, in total across the releasable commits since the last tag, so one good commit or several small ones both satisfy it. The denial used to advise amend or rebase, which is wrong for commits already on main; it now says what is allowed instead.
+
+- deny a semantic-release run whose releasable bodies hold fewer than 4 bullets in total
+- one exported `countBullets` serves the notes-text and commit-body paths
+- the denial gives bullets found and needed, and a way forward that never rewrites published history
+- bullets in docs, chore and other non-releasable commits do not count
+- length thresholds, the RELEASE-NOTES-OK escape and the fail-open cases are unchanged
+- guard spoke, ADR, design spec and RELEASE.md state the new rule
+
+* **pushover-commander:** ask the vault only for paths its scope holds ([#77](https://github.com/terrylica/cc-skills/issues/77)) ([9df4086](https://github.com/terrylica/cc-skills/commit/9df40865bc7a52f830fbbbc6df03f6c0ed8105c8))
+
+* fix(pushover-commander): ask the vault only for paths its scope holds
+
+resolve_pushover_secret.sh asked `vault get <scope> <field>` for every field before falling back to 1Password and the Keychain. When the configured scope holds only some fields (for example just user_key, with the app tokens and device in the Keychain), each absent field still ran sops, which exited non-zero, and the vault logged a failed decrypt. A send resolves three fields (app token, user key, device), so every send cost one success and two failed decrypts; a sound check or quota call cost one failure and no success. Measured on one Mac over about three weeks: several thousand failed decrypts of one scope, which buried any real failure in the vault's decrypt log.
+
+The resolver now reads `vault list` once per run (scope and path names only, nothing decrypted) and calls `vault get` only for a path the scope holds. If `vault list` fails, every label is tried as before, so a listing problem can cost a failed decrypt but never a secret the scope holds. The failure message now says which of the two happened.
+
+- skip `vault get` for a path the scope lacks, and for a scope missing from the listing
+- listing read once in the main shell, not per label subshell
+- fall back to trying every label when `vault list` fails
+- 8 new stubbed tests (vault, security and op are PATH stubs; nothing real is touched)
+
+* fix(pushover-commander): tell a failed vault read from a missing path
+
+When the scope holds the path but vault get returns nothing (refused, failed or empty), the error now says so instead of claiming the path is absent. One more stubbed test.
+
 # [36.3.0](https://github.com/terrylica/cc-skills/compare/v36.2.0...v36.3.0) (2026-12-27)
 
 
