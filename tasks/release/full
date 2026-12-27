@@ -257,6 +257,11 @@ fi
 # the Phase-2 assertion failed on every full release and aborted before Phase 3.
 export CC_SKILLS_RELEASE_ORCHESTRATED_BY_FULL=1
 
+# Thin commit bodies stop the release here, before preflight's minutes of tests and before
+# pre-sync touches ~/.claude. The version phase and semantic-release repeat the check, because
+# each can also be started on its own.
+bun scripts/check-release-notes.ts
+
 # Phase 1: Preflight (explicitly invoked rather than via `depends=` so iter-139
 # instrumentation can wrap it).
 __iter139_wrap_release_phase_invocation_with_epochrealtime_wall_clock_capture_for_release_timing_profile_top_n_bottleneck_ranking \

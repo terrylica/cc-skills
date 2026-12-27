@@ -20,6 +20,10 @@ if [ -n "$(git status --porcelain)" ]; then
 fi
 echo "✓ Working directory clean"
 
+# Release notes: every semantic-release run passes here, `npm run release` and a bare
+# `npx semantic-release` included. release.config.cjs passes --warn on a dry run.
+bun "${BASH_SOURCE[0]%/*}/check-release-notes.ts" "$@"
+
 # Step 3: Validate GitHub token (no API calls - avoids process storms)
 # Token resolved FRESH from this repo's account gh profile (ADR 2026-06-21 doctrine:
 # account = origin host-alias; no mise/.secrets dependency).

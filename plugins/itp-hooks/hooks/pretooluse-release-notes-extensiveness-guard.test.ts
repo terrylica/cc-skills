@@ -46,6 +46,7 @@ interface HookResult {
     hookSpecificOutput?: {
       permissionDecision: "allow" | "deny";
       permissionDecisionReason?: string;
+      additionalContext?: string;
     };
   } | null;
 }
@@ -357,6 +358,82 @@ describe("hook wiring", () => {
 
   it("allows non-Bash tools", () => {
     expect(decision(runHook(`gh release create v1.2.3`, "Read"))).toBe("allow");
+  });
+});
+
+/** Real hook runs from a repository whose pending commit has 0 bullets, so any measurement denies. */
+describe("only a release run is judged, and only in the session's own repository", () => {
+  const thin = mkdtempSync(join(tmpdir(), "release-notes-runs-"));
+  afterAll(() => rmSync(thin, { recursive: true, force: true }));
+  for (const args of [["init", "-q", "--template="], ["commit", "-q", "--allow-empty", "-m", "chore: base"], ["tag", "v1.0.0"], ["commit", "-q", "--allow-empty", "-m", "feat: a", "-m", LONG_PROSE]]) {
+    const p = Bun.spawnSync(["git", "-c", "core.hooksPath=/dev/null", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args], { cwd: thin });
+    if (p.exitCode !== 0) throw new Error(p.stderr.toString());
+  }
+  const FULL = "moon run repo:release-full";
+  /** "deny", "allow" (silent), or "notice" (allowed with a message for the agent). */
+  const outcome = (command: string): string => {
+    const r = runHook(command, "Bash", thin);
+    const context = r.parsed?.hookSpecificOutput?.additionalContext;
+    return context ? `${context.includes("NOT CHECKED") ? "not checked" : "warning"}` : `${decision(r)}`;
+  };
+
+  it.each([
+    FULL,
+    `GH_TOKEN="$(gh auth token)" nohup ${FULL} > log 2>&1 &`,
+    `bash -c '${FULL}'`,
+    "bash tasks/release/full",
+    "./tasks/release/version",
+    "npx semantic-release --no-ci",
+    "bunx semantic-release@latest",
+    "npm exec -- semantic-release",
+    "node_modules/.bin/semantic-release",
+    `op run -- ${FULL}`,
+    `${FULL}; cd /`,
+  ])("measured: %s", (command) => expect(outcome(command)).toBe("deny"));
+
+  it.each([
+    `cd /elsewhere && ${FULL}`,
+    `cd "$R"; ${FULL}`,
+    `(cd /elsewhere && ${FULL})`,
+    `pushd /elsewhere && ${FULL}`,
+    `bash -c 'cd /elsewhere && ${FULL}'`,
+    "env -C /elsewhere semantic-release",
+    "yarn --cwd /elsewhere semantic-release",
+    "bunx --cwd=/elsewhere semantic-release",
+    `pueue add -w /elsewhere -- ${FULL}`,
+    "bash /elsewhere/tasks/release/full",
+    `ssh host 'cd repo && ${FULL}'`,
+    `ssh host 'bash -s' <<'E'\ncd repo\n${FULL}\nE`,
+    `cat > /tmp/r.sh <<'E'\ncd /elsewhere && ${FULL}\nE\nbash /tmp/r.sh`,
+  ])("allowed, NOT CHECKED: %s", (command) => expect(outcome(command)).toBe("not checked"));
+
+  it.each([
+    "cat tasks/release/full",
+    "grep -rn semantic-release tasks/release",
+    "git commit -m 'fix: explain semantic-release notes'",
+    `gh pr create --title x --body 'then ${FULL}'`,
+    `orca orchestration send --body 'run ${FULL}'`,
+    `cat > notes.md <<'E'\n${FULL}\ngh release create v1.2.3\nE`,
+    "npm install semantic-release",
+    "semantic-release --version",
+    "ls # tasks/release",
+  ])("a mention is not a run: %s", (command) => expect(outcome(command)).toBe("allow"));
+
+  it.each(["moon run repo:release-dry", "moon run repo:release-status", "npx semantic-release --dry-run"])(
+    "nothing is published, so it only warns: %s",
+    (command) => expect(outcome(command)).toBe("warning"),
+  );
+
+  it("takes the escape the release task reads, with a real reason", () => {
+    expect(outcome(`RELEASE_NOTES_OK="commits already on main lack bullets" ${FULL}`)).toBe("allow");
+    expect(outcome(`export RELEASE_NOTES_OK='commits already on main lack bullets'; ${FULL}`)).toBe("allow");
+    expect(outcome(`RELEASE_NOTES_OK=yes ${FULL}`)).toBe("deny");
+  });
+
+  it("gh release and version tags keep their blocks", () => {
+    for (const command of [`gh release create v1.2.3 --notes "about semantic-release"`, "gh release create v1.2.3", `cd /elsewhere && git tag -a v1.2.3 -m "semantic-release cut"`, `RELEASE_NOTES_OK="long enough reason" gh release create v1.2.3`]) {
+      expect([command, outcome(command)]).toEqual([command, "deny"]);
+    }
   });
 });
 

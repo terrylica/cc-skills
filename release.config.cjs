@@ -295,7 +295,7 @@ module.exports = {
   plugins: [
     // Preflight: Block release if working directory is dirty
     // ADR: 2025-12-23-semantic-release-preflight-guard
-    ["@semantic-release/exec", { verifyConditionsCmd: "./scripts/release-preflight.sh" }],
+    ["@semantic-release/exec", { verifyConditionsCmd: `./scripts/release-preflight.sh ${DOLLAR_SIGN}{options.dryRun ? "--warn" : ""}` }],
 
     // Marketplace plugins require a version bump for ANY change.
     // Default: feat=minor, fix=patch, perf=patch, revert=patch.
