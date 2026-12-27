@@ -1,3 +1,21 @@
+## [36.3.2](https://github.com/terrylica/cc-skills/compare/v36.3.1...v36.3.2) (2026-12-27)
+
+
+### Bug Fixes
+
+* **itp-hooks:** check release notes inside the release task ([#80](https://github.com/terrylica/cc-skills/issues/80)) ([fe1817a](https://github.com/terrylica/cc-skills/commit/fe1817aadaaf4ed896c6f3288a5246aef3853541))
+
+The release-notes hook judged a release by the session's own folder, because it sees only the typed command. Releases are normally started in another clone, so it could deny a good release or pass a thin one, and it also blocked commands that merely named a release.
+
+The release task always knows what it releases, so it now makes the check itself and stops before anything is versioned, tagged or pushed. The hook judges only a release run in the session's own repository.
+
+- release-full, release-version and every other semantic-release run stop on thin commit bodies
+- unreadable git, or a last tag that is not a release, stops the release instead of passing
+- dry run, status and preflight only warn, because they publish nothing
+- `RELEASE_NOTES_OK="<reason>"` is one escape for both the hook and the task
+- the hook allows a release after cd, with a directory flag or over ssh, with a NOT CHECKED notice
+- text that only names a release (cat, grep, commit messages, heredocs) is no longer judged
+
 ## [36.3.1](https://github.com/terrylica/cc-skills/compare/v36.3.0...v36.3.1) (2026-12-27)
 
 
