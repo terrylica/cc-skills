@@ -35,7 +35,10 @@ fast-path: command lacks gh|git|release → allow
 isException (echo/printf/#/grep OR RELEASE-NOTES-OK: <≥10 chars>) → allow
 classifyReleaseCommand(command):
   ├─ semantic-release / mise run release[:*]
-  │     inspectReleasableCommitBodies(cwd) → ok ? allow : deny(commit msg)
+  │     inspectReleaseTargets(command, cwd): each repository the release runs in
+  │       a target fails the bar      → deny(commit msg, repository)
+  │       directory unknown, or ssh   → allow + NOT CHECKED notice
+  │       otherwise                   → allow
   ├─ gh release create|edit  (whole-command notes extraction)
   └─ git tag -a/-s/-m/-F <semver>  (message extraction)
        notesUnmeasurable ($(…)/$VAR/backtick)      → allow

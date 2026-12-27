@@ -23,9 +23,21 @@ Published commits are never amended to satisfy this guard. The totals run over e
 - **Another `feat`/`fix`/`perf` change is due**: carry the missing bullets in that commit's body.
 - **Nothing further to ship**: `RELEASE-NOTES-OK: <reason>` is the only way through. A curated notes file is not read on this path. After the release, replace the published body with full notes (`gh release edit <tag> --notes-file <path>`, or `bash tasks/release/augment` here), which this guard measures.
 
+### Which repository is measured
+
+The one the release command runs in, which is often not the session's directory. [`lib/shell-command-directory-tracker.ts`](../hooks/lib/shell-command-directory-tracker.ts) follows the command text, runs nothing, and reports one of three answers for each release command in it:
+
+- **A directory**: the guard measures it, and a denial names it in its `MEASURED:` line. Covers no `cd` at all (the session's directory) and literal existing paths: `cd`, `pushd` and `popd` in sequence, quoted, relative, `~`, `$HOME`; `( … )` and `$( … )`; `bash -c`, `eval`, `pueue add -w` and heredocs fed to a shell; `env -C`, `git -C`, `make -C`, `yarn --cwd`, `bunx --cwd` and similar flags.
+- **Unknown**: the guard allows, with a `NOT CHECKED` notice in the agent's context. A variable, a command substitution, a missing folder, `cd -`, a `cd` that runs only if something else succeeds, `case`, functions, or a release script in another folder (`bash /elsewhere/tasks/release/full`).
+- **Remote** (`ssh`): allowed with the same notice, never judged by a local folder.
+
+The guard never falls back to the session's directory when the answer is unknown: that denied good releases and passed thin ones, depending on where the session stood. Several releases in one command are all measured, and the first that fails is denied.
+
 ### What this path cannot see
 
-The hook sees the command the agent typed, and inspects the repository at the session's working directory. A release started inside another script or by hand in a terminal is not checked at all. A `cd <elsewhere> && …` or `ssh <host> '…'` release is matched, but the commits measured are those of the session's own directory; outside a repository that fails open.
+- A release started inside another script, or by hand in a terminal.
+- What an `ssh` release publishes: the notice says so, nothing more.
+- Commits the same command fetches first (`cd <dir> && git pull && …`): the hook runs before the command, so it measures the repository as it stands.
 
 ## Thresholds (tunable — top of the patterns file)
 
@@ -44,6 +56,7 @@ The hook sees the command the agent typed, and inspects the repository at the se
 - Notes value is a `$(…)` command substitution, backticks, or `$VAR` → allow (cannot prove thinness).
 - `--notes-file` path unreadable, or any git/parse error → allow (fail-open).
 - `gh release … --notes-from-tag` → allow here (the tag message is measured on the `git tag` path instead).
+- The repository a semantic-release command runs in cannot be determined, or is on another machine → allow with a visible `NOT CHECKED` notice.
 - No releasable commits for the semantic-release path → allow (semantic-release would no-op anyway).
 
 ## Escape hatch
@@ -52,4 +65,4 @@ The hook sees the command the agent typed, and inspects the repository at the se
 
 ## Tests
 
-`pretooluse-release-notes-extensiveness-guard.test.ts` — pure classifier + measurers + subprocess wiring (block/allow/escape/fail-open, semantic-release commit inspection via an injected git runner).
+`pretooluse-release-notes-extensiveness-guard.test.ts` — pure classifier + measurers + subprocess wiring (block/allow/escape/fail-open, semantic-release commit inspection via an injected git runner, and real temporary repositories for the thin-session/rich-target cases). `lib/shell-command-directory-tracker.test.ts` — which directory each command shape runs in.

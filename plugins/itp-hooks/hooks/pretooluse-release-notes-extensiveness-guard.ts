@@ -11,11 +11,13 @@
  *   - gh release create|edit  → measure inline --notes / --notes-file text
  *   - git tag -a/-s/-m/-F <semver>  → measure the annotated-tag message
  *   - semantic-release / moon run repo:release-*  → inspect releasable commit bodies
+ *    in the repository the command runs in (cd, subshells, `-C` style flags)
  *
  * Escape hatch: add `RELEASE-NOTES-OK: <≥10-char reason>` to the command for a
  * genuinely un-narratable release (pure dependency/chore bump).
  *
- * Fail-open: any parse/logic/IO error allows the command (never blocks work).
+ * Fail-open: any parse/logic/IO error allows the command (never blocks work). A
+ * release whose repository cannot be determined is allowed with a NOT CHECKED notice.
  *
  * Doctrine SSoT: ~/.claude/skills/release-notes/references/doctrine.md
  * ADR: /docs/adr/2026-07-21-release-notes-extensiveness-guard.md
@@ -24,12 +26,13 @@
 
 import { readFileSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
-import { allow, deny, parseStdinOrAllow, trackHookError } from "./pretooluse-helpers.ts";
+import { allow, deny, output, parseStdinOrAllow, trackHookError } from "./pretooluse-helpers.ts";
 import { hasFileWideEscapeHatchMarkerInContent } from "./lib/escape-hatch-marker-detection-iter107.ts";
 import {
   classifyReleaseCommand,
   measureNotesExtensiveness,
-  inspectReleasableCommitBodies,
+  inspectReleaseTargets,
+  buildUncheckedNotice,
   buildNotesDenyMessage,
   buildNotesAbsentDenyMessage,
   buildCommitDenyMessage,
@@ -101,12 +104,20 @@ export async function main() {
 
   // ---- semantic-release: inspect commit bodies (the notes source) --------
   if (verdict.kind === "semantic-release") {
-    const inspection = inspectReleasableCommitBodies(input.cwd ?? process.cwd());
-    if (inspection.ok) {
+    const { failing, unchecked } = inspectReleaseTargets(command, input.cwd ?? process.cwd());
+    if (failing) {
+      deny(buildCommitDenyMessage(segment, failing.inspection, failing.dir));
+    } else if (unchecked.length > 0) {
+      output({
+        hookSpecificOutput: {
+          hookEventName: "PreToolUse",
+          permissionDecision: "allow",
+          additionalContext: buildUncheckedNotice(unchecked),
+        },
+      });
+    } else {
       allow();
-      return;
     }
-    deny(buildCommitDenyMessage(segment, inspection));
     return;
   }
 

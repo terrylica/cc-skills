@@ -11,7 +11,7 @@
 
 import { afterAll, describe, expect, it } from "bun:test";
 import { execSync } from "child_process";
-import { mkdtempSync, rmSync } from "fs";
+import { mkdirSync, mkdtempSync, rmSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import {
@@ -46,6 +46,7 @@ interface HookResult {
     hookSpecificOutput?: {
       permissionDecision: "allow" | "deny";
       permissionDecisionReason?: string;
+      additionalContext?: string;
     };
   } | null;
 }
@@ -358,6 +359,92 @@ describe("hook wiring", () => {
   it("allows non-Bash tools", () => {
     expect(decision(runHook(`gh release create v1.2.3`, "Read"))).toBe("allow");
   });
+});
+
+/**
+ * The repository measured is the one the release runs in, not the session's. Two real
+ * repositories: THIN has a pending commit without bullets, RICH one with four.
+ */
+describe("measures the repository the release runs in", () => {
+  const base = mkdtempSync(join(tmpdir(), "release-notes-target-"));
+  afterAll(() => rmSync(base, { recursive: true, force: true }));
+  const makeRepo = (name: string, body: string): string => {
+    const dir = join(base, name);
+    mkdirSync(dir);
+    const git = (...args: string[]) => {
+      const p = Bun.spawnSync(["git", "-c", "core.hooksPath=/dev/null", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args], { cwd: dir });
+      if (p.exitCode !== 0) throw new Error(p.stderr.toString());
+    };
+    git("init", "-q", "--template=");
+    git("commit", "-q", "--allow-empty", "-m", "chore: base");
+    git("tag", "v1.0.0");
+    git("commit", "-q", "--allow-empty", "-m", "feat: a", "-m", body);
+    return dir;
+  };
+  const thin = makeRepo("thin", LONG_PROSE);
+  const rich = makeRepo("rich repo", withBullets(LONG_PROSE, 4));
+  mkdirSync(join(thin, "sub"));
+  const RELEASE = "moon run repo:release-full";
+  const run = (command: string, cwd: string) => {
+    const r = runHook(command, "Bash", cwd);
+    return { decision: decision(r), reason: r.parsed?.hookSpecificOutput?.permissionDecisionReason ?? "", context: r.parsed?.hookSpecificOutput?.additionalContext ?? "" };
+  };
+
+  it("a session in the thin repository releasing the rich one is allowed, silently", () => {
+    for (const command of [`cd '${rich}' && ${RELEASE}`, `cd "../rich repo" && ${RELEASE}`, `(cd '${rich}'; ${RELEASE})`]) {
+      expect(run(command, thin)).toEqual({ decision: "allow", reason: "", context: "" });
+    }
+  });
+
+  it("a session in the rich repository releasing the thin one is denied, naming it", () => {
+    for (const command of [
+      `cd ${thin} && ${RELEASE}`,
+      `cd ../thin\n${RELEASE}`,
+      `cd / && cd ${thin}/sub && ${RELEASE} > log 2>&1 &`,
+      `pushd ${thin} && ${RELEASE}`,
+      `bash -c 'cd ${thin} && ${RELEASE}'`,
+      `env -C ${thin} semantic-release`,
+      `cd . && ${RELEASE}; cd ${thin} && ${RELEASE}`,
+    ]) {
+      const r = run(command, rich);
+      expect([command, r.decision]).toEqual([command, "deny"]);
+      expect(r.reason).toContain(`MEASURED: the repository at ${thin}`);
+    }
+  });
+
+  it("a cd confined to a subshell leaves the session's repository the target", () => {
+    expect(run(`(cd '${rich}' && true); ${RELEASE}`, thin).decision).toBe("deny");
+  });
+
+  it("an undeterminable directory is allowed with a visible notice, never judged by the session", () => {
+    for (const command of [`cd "$R" && ${RELEASE}`, `cd $(mktemp -d) && ${RELEASE}`, `git clone u new && cd new && ${RELEASE}`, `bash '${rich}/tasks/release/full'`]) {
+      const r = run(command, thin);
+      expect([command, r.decision]).toEqual([command, "allow"]);
+      expect(r.context).toContain("NOT CHECKED");
+    }
+  });
+
+  it("an ssh release is not judged by the local folder", () => {
+    const r = run(`ssh host 'cd repo && ${RELEASE}'`, thin);
+    expect(r.decision).toBe("allow");
+    expect(r.context).toContain("runs over ssh");
+  });
+
+  it("a repository's own release script is measured from inside it", () => {
+    expect(run("bash ../tasks/release/full", join(thin, "sub")).decision).toBe("deny");
+    expect(run("bash ./tasks/release/full", thin).decision).toBe("deny");
+  });
+
+  it("the notice survives the Bash orchestrator that runs this guard in production", () => {
+    const orchestrator = join(import.meta.dir, "pretooluse-bash-guard-orchestrator.ts");
+    const p = Bun.spawnSync(["bun", orchestrator], {
+      stdin: Buffer.from(JSON.stringify({ tool_name: "Bash", tool_input: { command: `cd "$R" && ${RELEASE}` }, cwd: thin })),
+      stderr: "ignore",
+    });
+    const out = JSON.parse(p.stdout.toString()).hookSpecificOutput;
+    expect(out.permissionDecision).toBe("allow");
+    expect(out.additionalContext).toContain("[RELEASE-NOTES-GUARD] NOT CHECKED");
+  }, 30_000);
 });
 
 /**

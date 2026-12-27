@@ -21,11 +21,12 @@
  *      `moon run repo:release-*` wrappers) — notes are DERIVED from commit bodies,
  *      so inspect the Conventional-Commit bodies of releasable commits since the
  *      last tag. This enforces the "rich commit bodies" source exactly when they
- *      are about to become immutable release notes.
+ *      are about to become immutable release notes. They are read from the repository
+ *      the command runs in (`cd <dir> && …`), not from the session's directory.
  *
  * This module is PURE (the only IO is an injectable git runner used by
- * `inspectReleasableCommitBodies`, which defaults to a real `git` spawn but is
- * overridable in tests). The stdin/stdout wrapper lives in
+ * `inspectReleasableCommitBodies`, which defaults to a real `git` spawn, and the
+ * directory check of the shared directory tracker; both are overridable in tests). The stdin/stdout wrapper lives in
  * pretooluse-release-notes-extensiveness-guard.ts.
  *
  * Doctrine SSoT: ~/.claude/skills/release-notes/references/doctrine.md
@@ -60,7 +61,9 @@
 //  substance. The spoke's threshold table mirrors these values — update both.
 // ────────────────────────────────────────────────────────────────────────
 
+import { resolve } from "node:path";
 import { extractFlagValue, extractFlagValues } from "./lib/shell-arg-extractor.ts";
+import { locateCommands, type DirectoryTrackerOptions } from "./lib/shell-command-directory-tracker.ts";
 
 /** A narrative paragraph must reach this many characters of prose. */
 export const NARRATIVE_MIN_CHARS = 240;
@@ -459,6 +462,58 @@ export function inspectReleasableCommitBodies(cwd: string, run?: GitRunner): Com
   return analyzeCommitBodies(parseGitLogRecords(log.stdout));
 }
 
+export interface ReleaseTargetInspection {
+  /** The first repository whose pending commits fail the bar. */
+  failing: { dir: string; inspection: CommitBodyInspection } | null;
+  /** Why a release in the command was not measured, one entry per reason. */
+  unchecked: string[];
+}
+
+/** `bash /elsewhere/tasks/release/full`: the script decides which repository it releases. */
+function scriptOutsideDirectory(text: string, dir: string): boolean {
+  const prefix = text.match(/(?:^|\s)(\S*\/)tasks\/release\b/)?.[1];
+  if (prefix === undefined) return false;
+  const root = resolve(dir, prefix);
+  return dir !== root && !dir.startsWith(root === "/" ? root : `${root}/`);
+}
+
+/**
+ * Measure every repository a semantic-release command runs in. The session's own directory answers
+ * only for a command that stays there. A release that cannot be placed, or runs over ssh, is
+ * reported as unchecked and never judged by a local folder that is not its target.
+ */
+export function inspectReleaseTargets(
+  command: string,
+  cwd: string,
+  run?: (dir: string) => GitRunner,
+  options?: DirectoryTrackerOptions,
+): ReleaseTargetInspection {
+  const locations = locateCommands(command, cwd, isSemanticReleaseCommand, options);
+  const dirs = new Set<string>();
+  const unchecked = new Set<string>();
+  for (const at of locations) {
+    if (at.kind === "remote") unchecked.add("it runs over ssh, in a repository on another machine");
+    else if (at.kind === "unknown") unchecked.add(at.why);
+    else if (scriptOutsideDirectory(at.text, at.dir)) unchecked.add("its release script lies outside the directory it is started from");
+    else dirs.add(at.dir);
+  }
+  if (locations.length === 0) {
+    // Only a comment or a heredoc names a release. Without a `cd` this is the session's directory.
+    if (/\b(?:cd|pushd|ssh)\b/.test(command)) unchecked.add("no command in it could be identified as the release");
+    else dirs.add(cwd);
+  }
+  for (const dir of dirs) {
+    const inspection = inspectReleasableCommitBodies(dir, run?.(dir));
+    if (!inspection.ok) return { failing: { dir, inspection }, unchecked: [...unchecked] };
+  }
+  return { failing: null, unchecked: [...unchecked] };
+}
+
+/** Context attached to an allow, so a release nobody measured does not look approved. */
+export function buildUncheckedNotice(reasons: readonly string[]): string {
+  return `[RELEASE-NOTES-GUARD] NOT CHECKED, allowed anyway: ${reasons.join("; ")}. The guard could not measure the commits this command would release. If this is a release, check it yourself: the feat/fix/perf commits since the last tag need ≥${COMMIT_AGGREGATE_MIN_CHARS} characters and ≥${POINT_FORM_MIN_BULLETS} bullets in total. To have it checked, run it as: cd <literal existing path> && <release command>`;
+}
+
 // ────────────────────────────────────────────────────────────────────────
 //  Deny-message builders
 // ────────────────────────────────────────────────────────────────────────
@@ -503,6 +558,7 @@ ${FORMAT_BLOCK}`;
 export function buildCommitDenyMessage(
   segment: string,
   inspection: CommitBodyInspection,
+  dir?: string,
 ): string {
   const preview = segment.length > 120 ? segment.slice(0, 117) + "..." : segment;
   const thin =
@@ -515,7 +571,7 @@ export function buildCommitDenyMessage(
       : "";
   return `${HEADER}
 
-BLOCKED: ${preview}
+BLOCKED: ${preview}${dir ? `\nMEASURED: the repository at ${dir}` : ""}
 semantic-release derives notes from the BODIES of the feat/fix/perf (or BREAKING CHANGE)
 commits since the last tag. Together they need substance AND a point-form list.
 FAILED: ${inspection.reasons.join("; ")}${thin}

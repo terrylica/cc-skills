@@ -34,6 +34,29 @@ export interface LexResult {
    * 2026-12-07 so a consumer can tell `timeout 5 cmd &` from `timeout 5 cmd`.
    */
   readonly backgrounded: ReadonlySet<number>;
+  /**
+   * How each command in `commands` (same index) is joined to what ran before it, and which
+   * subshells enclose it. Added 2026-12-27 for shell-command-directory-tracker.ts, which has to
+   * know that the `cd` in `(cd x); y` or `a || cd x` may not apply to what follows.
+   */
+  readonly placements: readonly CommandPlacement[];
+}
+
+/** The operator before a command or group; `;` also stands for a newline and for the very start. */
+export type JoinOperator = ";" | "&&" | "||" | "|" | "&";
+
+/** One enclosing `(…)` group or substitution (`$(…)`, backticks, `<(…)`). */
+export interface ShellScope {
+  readonly id: number;
+  readonly kind: "group" | "substitution";
+  /** The operator before the group itself. */
+  readonly before: JoinOperator;
+}
+
+export interface CommandPlacement {
+  readonly before: JoinOperator;
+  /** Outermost first; empty for a command of the shell itself. */
+  readonly scopes: readonly ShellScope[];
 }
 
 type FrameKind = "top" | "substitution" | "backtick";
@@ -45,6 +68,12 @@ interface Frame {
   start: number;
   inDoubleQuotes: boolean;
   dropNextWord: boolean;
+  before: JoinOperator;
+  /** True once a command or group stood since `before`, so a newline ends the list. */
+  sawUnit: boolean;
+  scopes: readonly ShellScope[];
+  /** The `(…)` groups open in this frame, with what to restore when each closes. */
+  readonly openGroups: { before: JoinOperator; scopes: readonly ShellScope[] }[];
 }
 
 interface PendingHeredoc {
@@ -53,7 +82,7 @@ interface PendingHeredoc {
   readonly stripLeadingTabs: boolean;
 }
 
-function newFrame(kind: FrameKind): Frame {
+function newFrame(kind: FrameKind, scopes: readonly ShellScope[] = []): Frame {
   return {
     kind,
     words: [],
@@ -61,6 +90,10 @@ function newFrame(kind: FrameKind): Frame {
     start: 0,
     inDoubleQuotes: false,
     dropNextWord: false,
+    before: ";",
+    sawUnit: false,
+    scopes,
+    openGroups: [],
   };
 }
 
@@ -72,6 +105,8 @@ function newFrame(kind: FrameKind): Frame {
  */
 export function lexShellCommands(src: string): LexResult {
   const commands: Word[][] = [];
+  const placements: CommandPlacement[] = [];
+  let nextScopeId = 0;
   const heredocs: HeredocBody[] = [];
   const pending: PendingHeredoc[] = [];
   const stack: Frame[] = [newFrame("top")];
@@ -109,14 +144,51 @@ export function lexShellCommands(src: string): LexResult {
     endWord();
     const f = top();
     f.dropNextWord = false;
-    if (f.words.length > 0) commands.push(f.words);
+    if (f.words.length > 0) {
+      commands.push(f.words);
+      placements.push({ before: f.before, scopes: f.scopes });
+      f.sawUnit = true;
+    }
     f.words = [];
   }
 
-  function enterNested(kind: FrameKind): void {
+  /** Record the operator just passed. A newline right after `&&` or `|` does not end the list. */
+  function join(operator: JoinOperator, isNewline = false): void {
+    const f = top();
+    if (isNewline && !f.sawUnit) return;
+    f.before = operator;
+    f.sawUnit = false;
+  }
+
+  function openGroup(): void {
+    const f = top();
+    f.openGroups.push({ before: f.before, scopes: f.scopes });
+    f.scopes = [...f.scopes, { id: nextScopeId++, kind: "group", before: f.before }];
+    f.before = ";";
+    f.sawUnit = false;
+  }
+
+  function closeGroup(): void {
+    const f = top();
+    const outer = f.openGroups.pop();
+    if (outer) {
+      f.before = outer.before;
+      f.scopes = outer.scopes;
+      f.sawUnit = true;
+    } else {
+      join(";"); // the `)` of a `case` pattern
+    }
+  }
+
+  function pushSubstitution(kind: "substitution" | "backtick"): void {
+    const f = top();
+    stack.push(newFrame(kind, [...f.scopes, { id: nextScopeId++, kind: "substitution", before: f.before }]));
+  }
+
+  function enterNested(kind: "substitution" | "backtick"): void {
     // The nested command contributes an opaque placeholder to the enclosing word.
     append(kind === "backtick" ? "`…`" : "$(…)");
-    stack.push(newFrame(kind));
+    pushSubstitution(kind);
   }
 
   function exitNested(): void {
@@ -299,7 +371,7 @@ export function lexShellCommands(src: string): LexResult {
     if ((c === "<" || c === ">") && src[i + 1] === "(") {
       // Process substitution <(…) / >(…): a nested command.
       endWord();
-      stack.push(newFrame("substitution"));
+      pushSubstitution("substitution");
       i += 2;
       continue;
     }
@@ -328,16 +400,19 @@ export function lexShellCommands(src: string): LexResult {
       continue;
     }
     if (c === ")") {
-      if (f.kind === "substitution") {
+      // A `)` closes the innermost open `(` first, so `$((1 + 2))` and `$( (a) )` stay one word.
+      if (f.kind === "substitution" && f.openGroups.length === 0) {
         exitNested();
       } else {
         endCommand();
+        closeGroup();
       }
       i++;
       continue;
     }
     if (c === "&" && src[i + 1] === "&") {
       endCommand();
+      join("&&");
       i += 2;
       continue;
     }
@@ -347,18 +422,29 @@ export function lexShellCommands(src: string): LexResult {
         for (let idx = listStart; idx < commands.length; idx++) backgrounded.add(idx);
         listStart = commands.length;
       }
+      join("&");
       i++;
+      continue;
+    }
+    if (c === "|" && src[i + 1] === "|") {
+      endCommand();
+      join("||");
+      i += 2;
       continue;
     }
     if (c === "(" || c === ";" || c === "&" || c === "|") {
       endCommand();
       if (c === ";" && stack.length === 1) listStart = commands.length;
+      if (c === "(") openGroup();
+      else if (c === ";") join(";");
+      else if (c === "|") join("|"); // `&` here is the second half of `|&`
       i++;
       continue;
     }
     if (c === "\n") {
       endCommand();
       if (stack.length === 1) listStart = commands.length;
+      join(";", true);
       i++;
       if (pending.length > 0) consumeHeredocBodies();
       continue;
@@ -376,5 +462,5 @@ export function lexShellCommands(src: string): LexResult {
   if (stack.some((f) => f.inDoubleQuotes) || stack.length > 1 || pending.length > 0) incomplete = true;
   while (stack.length > 1) exitNested();
   endCommand();
-  return { commands, heredocs, incomplete, backgrounded };
+  return { commands, heredocs, incomplete, backgrounded, placements };
 }
