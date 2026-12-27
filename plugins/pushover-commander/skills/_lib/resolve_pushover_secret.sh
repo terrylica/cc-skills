@@ -58,10 +58,43 @@ SCS_SCOPE="${PUSHOVER_VAULT_SCOPE:-pushover-dashboard}"
 SCS_LOGIN_SCOPE="${PUSHOVER_VAULT_LOGIN_SCOPE:-$SCS_SCOPE}"
 case "$field" in login_email|login_password) SCS_SCOPE="$SCS_LOGIN_SCOPE" ;; esac
 
+# The paths the scope holds, read once per run from `vault list`, which prints scope and path
+# NAMES only and decrypts nothing. `vault get` is then asked only for a path the scope has.
+# Asking it for one the scope lacks still runs sops, which exits non-zero, and the vault records
+# that as a failed decrypt. Measured 2026-12-26: a send asks for its app token, the user key and the
+# device; a scope holding only the user key turned every send into one success and two failed
+# decrypts, thousands a month, which buried any real failure in the vault's decrypt log.
+# If `vault list` itself fails, the paths are unknown and every label is tried as before, so a
+# listing problem can cost a failed decrypt but never a secret the scope does hold.
+SCS_PATHS=""
+scs_paths_state="no vault"   # no vault | known | unknown
+scs_load_paths() {
+  command -v vault >/dev/null 2>&1 || return 0
+  local listing="" rc=0
+  listing="$(vault list 2>/dev/null)" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    scs_paths_state="unknown"
+    return 0
+  fi
+  # Listing format: a "[scope]  purpose" header, then one "  dot.path" line per secret path.
+  SCS_PATHS="$(awk -v want="[${SCS_SCOPE}]" '
+    /^\[/ { inside = ($1 == want); next }
+    inside && /^  [^ ]/ { sub(/^  /, ""); print }' <<<"$listing")"
+  scs_paths_state="known"
+}
+
+scs_has() {
+  case "$scs_paths_state" in
+    known)   grep -Fqx -- "$1" <<<"$SCS_PATHS" ;;
+    unknown) return 0 ;;
+    *)       return 1 ;;
+  esac
+}
+
 # Read from the self-custody `vault` CLI if it is installed and the scope holds the field.
 # Silent on every failure so an absent vault simply falls through to the ladder below.
 scs_read() {
-  command -v vault >/dev/null 2>&1 || return 0
+  scs_has "$1" || return 0
   vault get "${SCS_SCOPE}" "$1" 2>/dev/null || true
 }
 
@@ -106,6 +139,8 @@ ensure_sa_token() {
 }
 
 val=""
+# In this shell, not in the $(scs_read ...) subshells below, so the listing is read once.
+scs_load_paths
 for label in $candidates; do
   # Self-custody vault FIRST. Operator-controlled, offline, no company-visible store in the path.
   val="$(scs_read "$label")"
@@ -123,9 +158,17 @@ done
 
 if [ -z "$val" ]; then
   scs_state="absent"
-  if command -v vault >/dev/null 2>&1; then
-    scs_state="installed; scope '${SCS_SCOPE}' has no such path (check: vault list)"
-  fi
+  held=""
+  for label in $candidates; do scs_has "$label" && held="${held:+$held }$label"; done
+  case "$scs_paths_state" in
+    known)
+      if [ -n "$held" ]; then
+        scs_state="installed; scope '${SCS_SCOPE}' holds '${held}' but 'vault get' returned nothing (refused, failed or empty)"
+      else
+        scs_state="installed; scope '${SCS_SCOPE}' has none of those paths per 'vault list', so it was not asked"
+      fi ;;
+    unknown) scs_state="installed; 'vault list' failed, so each label was asked of scope '${SCS_SCOPE}' and none answered" ;;
+  esac
   op_state="configured (service-account token: ${sa_state})"
   if [ -z "$VAULT" ] || [ -z "$ITEM" ]; then
     op_state="NOT configured — PUSHOVER_OP_VAULT/PUSHOVER_OP_ITEM are empty; check ${PRIVATE_CONFIG} for renamed or commented-out keys (a disabled key looks exactly like a missing secret)"
