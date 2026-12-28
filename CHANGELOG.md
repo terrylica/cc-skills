@@ -1,3 +1,24 @@
+## [36.5.1](https://github.com/terrylica/cc-skills/compare/v36.5.0...v36.5.1) (2026-12-28)
+
+
+### Bug Fixes
+
+* **gmail-commander:** one decision for a whole conversation on every path ([#83](https://github.com/terrylica/cc-skills/issues/83)) ([aca239b](https://github.com/terrylica/cc-skills/commit/aca239b724f60de82451db34f3242d2837263bea))
+
+The mail tools kept private conversations away from agents in several places, and those places could disagree. An ordinary conversation was refused as private because Gmail answers a lookup for a message it does not hold with an empty 204. A private one could be shown in part when the listed address stood only in the text of one message. Now one check decides for the whole conversation, on every path.
+
+- One mention of a listed address in the text of any message hides the whole conversation. Addresses with a cut-off time are still judged by headers only, with no additional requests.
+- A check that cannot finish is its own answer (exit 7): the mail is not shown, and it is no longer called private.
+- An empty 204 answer to a reply-link lookup means that the message is not in the mailbox.
+- Every step must be about the same messages, missing text refuses, and ordinary spellings of an address are found.
+- Errors carry a status and fixed words, never the request or Gmail's answer.
+- draft-update makes the new draft before it deletes the old one, so a failure never loses the draft.
+- Both clients share one retry rule, with limits on attempts, time and pages.
+- Removed: the duplicate text scans and the unused threadIsPrivate; use privateThreads.
+- Known limits: PDFs, images and addresses written in words are not read, and this is a rule in the tool, not a lock.
+
+Co-authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+
 # [36.5.0](https://github.com/terrylica/cc-skills/compare/v36.4.0...v36.5.0) (2026-12-28)
 
 
