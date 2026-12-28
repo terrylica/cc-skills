@@ -10,7 +10,7 @@
  *   bun gmail-drafts-audit.ts --account <tokenbase>
  *     [--keep <draftId>[,<draftId>...]]...  # the drafts still in play; repeatable
  *     [--keep-file <file>]...                # any file; every draft id in it (r123… / r-123…) is kept
- *     [--prune]                              # delete what is flagged, then prove it is gone
+ *     [--prune]                              # delete what is flagged, then prove it is gone (not on the google-mcp route)
  *
  * FINDINGS (see lingering-drafts.ts)
  *   superseded   a newer draft repeats it: same sender, a shared recipient, the same subject once
@@ -32,9 +32,9 @@
  * --prune refused because a kept id is missing · 2 could not read or check the whole Drafts folder ·
  * 3 drafts linger (listed; re-run with --prune to delete them) · 6 private-address list unreadable.
  */
-import { accessToken, api } from "./gmail-draft.ts";
+import { connect, type Connection } from "./gmail-draft.ts";
 import { auditScreened, describe, listDraftMeta, type DraftMeta } from "./lingering-drafts.ts";
-import { PRIVATE_LIST_EXIT, loadPrivateAddresses, privateThreadsOrThrow, restThreadSource, screeningRun, withheldLine, type PrivateAddresses } from "./gmail-cli/lib/private-addresses.ts";
+import { PRIVATE_LIST_EXIT, loadPrivateAddresses, privateThreadsOrThrow, screeningRun, withheldLine, type PrivateAddresses } from "./gmail-cli/lib/private-addresses.ts";
 
 export const USAGE = "usage: gmail-drafts-audit.ts --account <tokenbase> [--keep <id>[,<id>...]]... [--keep-file <file>]... [--prune]";
 
@@ -87,8 +87,18 @@ if (import.meta.main) {
     process.exit(PRIVATE_LIST_EXIT);
   }
   let drafts: DraftMeta[];
-  const at = await accessToken(args.account);
-  const call = (path: string) => api(at, path);
+  let connection: Connection;
+  try {
+    connection = await connect(args.account, privateList);
+  } catch (e) {
+    console.error((e as Error).message);
+    process.exit(1);
+  }
+  const { call, source, mailbox } = connection;
+  if (args.prune && mailbox) {
+    console.error("REFUSED --prune: this account uses Google's MCP connection, which cannot delete a draft. Run without --prune; the owner deletes the flagged drafts in Gmail.");
+    process.exit(1);
+  }
   try {
     drafts = await listDraftMeta(call, 8, privateList);
   } catch (e) {
@@ -99,7 +109,7 @@ if (import.meta.main) {
   let found: Awaited<ReturnType<typeof auditScreened>>;
   try {
     const checks = screeningRun(); // one time budget for both screenings
-    found = await auditScreened(drafts, keep, (refs) => privateThreadsOrThrow(restThreadSource(call), refs, privateList, checks));
+    found = await auditScreened(drafts, keep, (refs) => privateThreadsOrThrow(source, refs, privateList, checks));
   } catch (e) {
     console.error(`could not check the Drafts folder, nothing was listed or deleted: ${(e as Error).message}`);
     process.exit(2);
@@ -119,7 +129,7 @@ if (import.meta.main) {
   }
   if (args.prune && flagged.length > 0) {
     for (const d of flagged) {
-      await api(at, `drafts/${d.id}`, "DELETE");
+      await call(`drafts/${d.id}`, "DELETE");
       pruned.push(d.id);
     }
     const left = new Set((await listDraftMeta(call, 8, privateList)).map((d) => d.id));

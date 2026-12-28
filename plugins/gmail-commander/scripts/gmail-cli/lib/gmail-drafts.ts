@@ -21,7 +21,8 @@ import {
   screenItems,
   screening,
 } from "./private-addresses.ts";
-import { clientThreadSource, reportWithheld } from "./gmail.ts";
+import { mailboxOf } from "./google-mcp.ts";
+import { threadSourceOf, reportWithheld } from "./gmail.ts";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // MIME builder (private helpers used by createDraft / updateDraft)
@@ -341,6 +342,8 @@ export interface DraftResult {
   threadId?: string;
   fromAddress?: string;
   fromAutoDetected?: boolean;
+  /** What the owner has to know before sending; only the google-mcp route says anything here. */
+  notes?: string[];
 }
 
 export interface DraftSummary {
@@ -373,7 +376,7 @@ export async function listDrafts(
 
   const listed = (res.data.drafts ?? []).filter((d) => d.id);
   // Private addresses: a draft in a private thread is left out before its metadata is fetched.
-  const screened = await screenItems(clientThreadSource(client), listed, (d) => d.message ?? {}, list);
+  const screened = await screenItems(threadSourceOf(client), listed, (d) => d.message ?? {}, list);
 
   const details = await Promise.all(
     screened.shown.map(async (d) => {
@@ -431,6 +434,8 @@ export async function updateDraft(
   draftId: string,
   options: DraftOptions
 ): Promise<DraftResult> {
+  // Google's MCP server cannot delete a draft, but it replaces one in place: one draft at any moment.
+  if (mailboxOf(client)) return createDraft(client, options, draftId);
   const created = await createDraft(client, options);
   if (!created.draftId || created.draftId === draftId) throw new Error(`Gmail did not name a new draft; the old draft ${draftId} was kept`);
   try {
@@ -451,18 +456,21 @@ export async function updateDraft(
  */
 export async function createDraft(
   client: gmail_v1.Gmail,
-  options: DraftOptions
+  options: DraftOptions,
+  /** Replace the content of this draft instead of making one; only the google-mcp route can. */
+  replaces?: string
 ): Promise<DraftResult> {
   let threadId: string | undefined;
   let inReplyTo: string | undefined;
   let references: string | undefined;
   let detectedFrom: string | undefined;
+  const mailbox = mailboxOf(client);
 
   // If replying, get the original message's thread, Message-ID, References,
   // and recipient headers
   if (options.replyToMessageId) {
     // Private addresses: refuse to reply into a private thread before its headers are read.
-    await assertMessageNotPrivate(clientThreadSource(client), options.replyToMessageId, loadPrivateAddresses());
+    await assertMessageNotPrivate(threadSourceOf(client), options.replyToMessageId, loadPrivateAddresses());
     const original = await client.users.messages.get({
       userId: "me",
       id: options.replyToMessageId,
@@ -470,6 +478,7 @@ export async function createDraft(
       metadataHeaders: ["Message-ID", "References", "To", "Cc", "Delivered-To"],
     });
     threadId = original.data.threadId ?? undefined;
+    mailbox?.answering(options.replyToMessageId);
     const msgIdHeader = original.data.payload?.headers?.find(
       (h) => h.name === "Message-ID"
     );
@@ -493,7 +502,8 @@ export async function createDraft(
     }
 
     // Auto-detect sender: find which of our aliases the original was sent to
-    if (!options.from) {
+    // Google's MCP server names no alias and sends from the mailbox itself; its notes say when that is wrong.
+    if (!options.from && !mailbox) {
       // Get user's configured Send As aliases
       const profile = await client.users.getProfile({ userId: "me" });
       const primaryEmail = profile.data.emailAddress;
@@ -542,10 +552,9 @@ export async function createDraft(
     message: messagePayload,
   };
 
-  const res = await client.users.drafts.create({
-    userId: "me",
-    requestBody: requestPayload,
-  });
+  const res = replaces
+    ? await client.users.drafts.update({ userId: "me", id: replaces, requestBody: requestPayload })
+    : await client.users.drafts.create({ userId: "me", requestBody: requestPayload });
 
   const resultThreadId = res.data?.message?.threadId;
   const result: DraftResult = {
@@ -558,6 +567,7 @@ export async function createDraft(
   if (resultThreadId) {
     result.threadId = resultThreadId;
   }
+  if (mailbox) result.notes = [...mailbox.notes];
 
   return result;
 }

@@ -19,6 +19,9 @@ import { writeFile } from "node:fs/promises";
 import { gmail } from "../vendor/googleapis-gmail.js";
 import type { gmail_v1 } from "@googleapis/gmail";
 import { getAuthClient } from "./auth.ts";
+import { getOpUuid } from "./config.ts";
+import { RouteCannotError, mailboxOf, openMcpMailbox } from "./google-mcp.ts";
+import { routeOf } from "./route.ts";
 import {
   IncompleteAnswerError,
   LINK_FIELDS,
@@ -71,6 +74,9 @@ export function clientThreadSource(client: gmail_v1.Gmail): ThreadSource {
   };
 }
 
+/** The check's way to Gmail for a client: the MCP mailbox behind it, or the Google client itself. */
+export const threadSourceOf = (client: gmail_v1.Gmail): ThreadSource => mailboxOf(client)?.source ?? clientThreadSource(client);
+
 /** Labels the `exists` probe may name: these system labels, plus user labels the caller allows by exact name. */
 export const PROBE_SYSTEM_LABELS = ["INBOX", "SPAM", "TRASH", "SENT"];
 
@@ -93,6 +99,7 @@ export interface ExistsResult {
 export async function messageExists(client: gmail_v1.Gmail, rawId: string, allowLabels: string[] = []): Promise<ExistsResult> {
   const messageId = probeMessageId(rawId);
   if (!messageId) throw new ProbeUsageError("exists: --message-id must look like local@domain (angle brackets optional)");
+  if (mailboxOf(client)) throw new RouteCannotError("tell whether a message was delivered", "It never shows Spam, so its answer would mislead. Look in Gmail.");
   const res = await client.users.messages.list({
     userId: "me",
     q: `rfc822msgid:${messageId}`,
@@ -125,11 +132,15 @@ export function reportWithheld(count: number, unchecked = 0, noun = "message"): 
 /** The messages a list names. */
 const listed = (messages: gmail_v1.Schema$Message[] | undefined) => (messages ?? []).filter((m) => m.id);
 
-/**
- * Create authenticated Gmail API service
- */
+/** Create the Gmail client of the signed-in account, over the route its settings name (route.ts). */
 export async function createGmailClient(): Promise<gmail_v1.Gmail> {
+  const account = getOpUuid();
+  const route = routeOf(account);
   const auth = await getAuthClient();
+  if (route === "google-mcp") {
+    const token = async () => (await auth.getAccessToken()).token ?? "";
+    return openMcpMailbox(account, token, loadPrivateAddresses()).client();
+  }
   return gmail({ version: "v1", auth });
 }
 
@@ -314,7 +325,7 @@ export async function listEmails(client: gmail_v1.Gmail, options: ListOptions): 
     ...(options.labelIds ? { labelIds: options.labelIds } : {}),
   });
 
-  const { shown, withheld, unchecked } = await screenItems(clientThreadSource(client), listed(res.data.messages), (m) => m, list);
+  const { shown, withheld, unchecked } = await screenItems(threadSourceOf(client), listed(res.data.messages), (m) => m, list);
   (options.onWithheld ?? reportWithheld)(withheld, unchecked);
   return fetchMessages(client, shown.map((m) => m.id!));
 }
@@ -330,7 +341,7 @@ export async function searchEmails(client: gmail_v1.Gmail, options: SearchOption
     maxResults: options.maxResults,
   });
 
-  const { shown, withheld, unchecked } = await screenItems(clientThreadSource(client), listed(res.data.messages), (m) => m, list);
+  const { shown, withheld, unchecked } = await screenItems(threadSourceOf(client), listed(res.data.messages), (m) => m, list);
   (options.onWithheld ?? reportWithheld)(withheld, unchecked);
   return fetchMessages(client, shown.map((m) => m.id!));
 }
@@ -348,7 +359,7 @@ export async function readEmail(client: gmail_v1.Gmail, messageId: string): Prom
   // Private addresses: the thread is checked before the message is fetched for display. Throws
   // PrivateMessageError, or UncheckedThreadError when the thread could not be checked.
   const list = loadPrivateAddresses();
-  await assertMessageNotPrivate(clientThreadSource(client), messageId, list);
+  await assertMessageNotPrivate(threadSourceOf(client), messageId, list);
   const res = await client.users.messages.get({
     userId: "me",
     id: messageId,
@@ -382,7 +393,7 @@ export async function exportEmails(
     maxResults: options.maxResults,
   });
 
-  const screened = await screenItems(clientThreadSource(client), listed(res.data.messages), (m) => m, list);
+  const screened = await screenItems(threadSourceOf(client), listed(res.data.messages), (m) => m, list);
   const messageIds = screened.shown.map((m) => m.id!);
   const emails: Email[] = [];
 

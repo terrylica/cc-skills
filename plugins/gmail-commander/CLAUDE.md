@@ -103,6 +103,7 @@ When the refresh token expires, the CLI reports `invalid_grant`. Fix for the CLI
 | `GMAIL_ALLOW_BROWSER_CONSENT` | CLI                              | No       | `1` lets a non-interactive process open the consent page                      |
 | `GMAIL_LAUNCHER_TRACE`        | `scripts/gmail-cli/gmail`        | No       | `1` prints which route the launcher took (binary or source) to stderr         |
 | `GMAIL_PRIVATE_ADDRESSES_FILE` | every read path                 | No       | Tests only: another private-address list than `~/.claude/tools/gmail-private-addresses.txt` |
+| `GMAIL_ROUTES_FILE`           | every program                    | No       | Another routes file than `~/.claude/tools/gmail-routes.json`                  |
 | `TELEGRAM_BOT_TOKEN`          | `lib/bot-factory.ts`, formatting | Bot      | Telegram bot token                                                            |
 | `TELEGRAM_CHAT_ID`            | `lib/bot-factory.ts`, formatting | Bot      | The one authorized chat ID                                                    |
 | `HAIKU_MODEL`                 | `lib/agent-router.ts`, commands  | Bot      | Claude model for triage and free-text routing                                 |
@@ -173,6 +174,15 @@ A conversation that involves an address listed in `~/.claude/tools/gmail-private
 - **Errors carry a status and fixed words**, never the request's address or Gmail's answer: both can repeat a Message-ID, an address or mail.
 - **Why:** the Google client accepted the 204 and the REST scripts failed on it, and a failed lookup counted as private. So `gmail-draft.ts --reply-to` refused ordinary threads that `gmail read` showed. The REST scripts also had no retries. A REST caller must use `gmailHttpError(…)` and `gmailJson(…)`, and a test uses `scripts/testing/fake-gmail.ts`, which answers 204 where Gmail does.
 - **`privateThreads`** keeps its old two answers for callers outside this plugin: a failed link or text lookup and an incomplete answer count as private, and any other failure throws.
+
+## Two routes to Gmail: direct, or Google's MCP server (2026-12-28)
+
+From 2027-02-01 Google's terms require agents on personal accounts to use Google's Gmail MCP server. `~/.claude/tools/gmail-routes.json` says per account (`GMAIL_OP_UUID` or `--account`) which route it takes, `direct` or `google-mcp`; an account it does not name stays direct, and a file that cannot be understood stops every program. Never infer a route. How it works, what it cannot do, the live check that must pass before an account is switched, and what to delete afterwards: [`docs/google-mcp-route.md`](./docs/google-mcp-route.md).
+
+- **One set of rules:** `McpMailbox` in `scripts/gmail-cli/lib/google-mcp.ts` is a `ThreadSource` for `threadVerdict`. Change a private-address rule in `private-addresses.ts` only.
+- **New Gmail calls:** in the CLI library go through the client that `createGmailClient()` returns, in the scripts through `connect()` in `gmail-draft.ts`, and check with `threadSourceOf(client)` or its `source`. A call the MCP server cannot serve must end in a `RouteCannotError` with its own words, and its line in the CLI help and in the skill.
+- **`SEARCH_FINDS`** holds what the live check proved about Google's search. Set a value to true only with that output as evidence.
+- **Tests:** `scripts/google-mcp.test.ts`, `scripts/google-mcp-programs.test.ts` (the real programs) and `scripts/google-mcp-live-check.test.ts`, all on the fake in `scripts/testing/`.
 
 ## Nothing here sends mail: send guard and the token directory
 

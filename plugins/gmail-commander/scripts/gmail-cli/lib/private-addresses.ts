@@ -178,6 +178,9 @@ export class PrivateMessageError extends Error {
   }
 }
 
+/** A fault of the whole run (a day's limit is used up), not a verdict about a thread: it ends the program with its own words. */
+export class RunStoppedError extends Error {}
+
 /** The thread could not be checked, so it is not shown. Says only the HTTP status, never what was asked. */
 export class UncheckedThreadError extends Error {
   readonly exitCode = UNCHECKED_EXIT;
@@ -581,13 +584,19 @@ export interface MessageRef {
 }
 
 /**
- * How a caller reaches Gmail for screening. Two adapters exist: `restThreadSource` here (for the raw
- * REST scripts) and `clientThreadSource` in gmail.ts (for the googleapis client). Every answer about a
+ * How a caller reaches Gmail for screening. Three adapters exist: `restThreadSource` here (for the raw
+ * REST scripts), `clientThreadSource` in gmail.ts (for the googleapis client) and the one of a
+ * `McpMailbox` in google-mcp.ts (for accounts on Google's MCP server). Every answer about a
  * thread is keyed by message id, so the check can see that all of them are about the same messages.
  */
 export interface ThreadSource {
   /** Each message's screened headers, fetched with format=metadata and no snippet. */
   headers(threadId: string): Promise<Map<string, Header[]>>;
+  /**
+   * Only for a connection that hides headers of some messages: whether what it hides names a listed
+   * address. Called when the headers it does show passed; throws when that cannot be known.
+   */
+  unseen?(threadId: string): Promise<boolean>;
   /** Each message's snippet; called only after the headers passed. */
   snippets(threadId: string): Promise<Map<string, string>>;
   /** The thread a message belongs to (format=minimal, id and threadId only). */
@@ -785,6 +794,7 @@ async function linksVerdict(src: ThreadSource, threadId: string, messages: Map<s
     try {
       const h = other === threadId ? withAll(messages, ids) : await headersWith(src, other, ids, send);
       if ([...h.values()].some((m) => headersArePrivate(m, list))) return hiddenBy("links");
+      if (src.unseen && other !== threadId && (await send(() => src.unseen!(other)))) return hiddenBy("links");
     } catch (e) {
       failed.push(e);
     }
@@ -811,11 +821,18 @@ async function messageText(src: ThreadSource, id: string, payload: unknown, send
  * an address, a subject or a text.
  */
 async function threadVerdict(src: ThreadSource, threadId: string, asked: Iterable<string>, list: PrivateAddresses, send: Send): Promise<ThreadVerdict> {
+  const v = await threadChecks(src, threadId, asked, list, send);
+  if (v.state === "unchecked" && v.cause instanceof RunStoppedError) throw v.cause;
+  return v;
+}
+
+async function threadChecks(src: ThreadSource, threadId: string, asked: Iterable<string>, list: PrivateAddresses, send: Send): Promise<ThreadVerdict> {
   let rule: ThreadRule = "headers";
   try {
     const messages = await headersWith(src, threadId, asked, send);
     const all = [...messages.values()];
     if (all.some((h) => headersArePrivate(h, list))) return hiddenBy(rule);
+    if (src.unseen && (await send(() => src.unseen!(threadId)))) return hiddenBy(rule);
     // Reply links before snippets, so no snippet of a reply to private mail is fetched.
     const links = await linksVerdict(src, threadId, messages, list, send);
     if (links.state !== "clear") return links;
@@ -910,6 +927,7 @@ export async function assertMessageNotPrivate(src: ThreadSource, messageId: stri
   try {
     threadId = await send(() => src.threadOf(messageId));
   } catch (e) {
+    if (e instanceof RunStoppedError) throw e;
     // "No such message" is an answer about the id; anything else means that the check could not finish.
     throw failureOf(e).status === 404 ? e : new UncheckedThreadError(messageId, e);
   }

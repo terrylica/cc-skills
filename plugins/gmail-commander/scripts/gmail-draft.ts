@@ -127,6 +127,12 @@
  * notes}}, privateRepos, accessOk}, accessNote: present|appended|suppressed|not-needed,
  * googleAuthuser: {email, links} | null} —
  * machine-readable per CLI-first doctrine.
+ * GOOGLE'S MCP ROUTE (2026-12-28; `gmail-cli/lib/route.ts`): for an account set to `google-mcp` the same
+ * command makes the draft through Google's Gmail MCP server. Google writes the sender and the reply headers,
+ * so `notes` (stderr and JSON) say what was read back: whether the reply link is confirmed, whether the owner
+ * must choose the sender in Gmail, and that attachments were not verified. --replace changes the old draft in
+ * place; --prune-superseded can only name the drafts, because Google offers no way to delete one.
+ *
  * EXIT: 0 done and clean · 1 failed (nothing to rely on) · 3 draft made and verified, but earlier
  * versions still linger (listed in `superseded`) · 4 draft made and verified, but the lingering
  * check could not read or check the Drafts folder · 5 --reply-to a private thread, no draft made ·
@@ -137,6 +143,7 @@ import { describe as describeDraft, findLingering, listDraftMeta, withoutPrivate
 import {
   PRIVATE_LIST_EXIT,
   PrivateMessageError,
+  RunStoppedError,
   UncheckedThreadError,
   assertMessageNotPrivate,
   gmailHttpError,
@@ -148,7 +155,10 @@ import {
   withheldLine,
   type MessageRef,
   type PrivateAddresses,
+  type ThreadSource,
 } from "./gmail-cli/lib/private-addresses.ts";
+import { RouteCannotError, openMcpMailbox, type McpMailbox } from "./gmail-cli/lib/google-mcp.ts";
+import { RouteConfigError, routeOf } from "./gmail-cli/lib/route.ts";
 import { GITHUB_LOGIN, GITHUB_REPO_SLUG, prepareGithubLinks } from "./github-links.ts";
 import { bodyBlockLines, findBulletedGreetings, findListProblems, isQuoteBlock, listItemFlags, QUOTE_LINE_PATTERN } from "./body-lists.ts";
 import { addGoogleAuthuser, GOOGLE_AUTHUSER_EMAIL } from "./google-authuser.ts";
@@ -356,6 +366,28 @@ export async function api(at: string, path: string, method = "GET", body?: unkno
   const res = await fetch(`https://gmail.googleapis.com/gmail/v1/users/me/${path}`, init);
   if (!res.ok) throw await gmailHttpError(res, method);
   return method === "DELETE" ? {} : gmailJson(res);
+}
+
+/** A request to Gmail by its REST path, over whichever route the account has. */
+export type Call = (path: string, method?: string, body?: unknown) => Promise<Record<string, unknown>>;
+
+export interface Connection {
+  call: Call;
+  source: ThreadSource;
+  /** Set when the account's route is `google-mcp`. */
+  mailbox?: McpMailbox;
+}
+
+/** Sign in to an account and reach it over the route its settings name (gmail-cli/lib/route.ts). */
+export async function connect(account: string, list: PrivateAddresses | null): Promise<Connection> {
+  const route = routeOf(account); // before the sign-in, so that a broken setting sends nothing
+  const at = await accessToken(account);
+  if (route === "google-mcp") {
+    const mailbox = openMcpMailbox(account, async () => at, list);
+    return { call: (path, method, body) => mailbox.rest(path, method, body), source: mailbox.source, mailbox };
+  }
+  const call: Call = (path, method, body) => api(at, path, method, body);
+  return { call, source: restThreadSource(call) };
 }
 
 // ── body conversion ──
@@ -1238,7 +1270,7 @@ export function flattenMimeParts(parts: GmailMimePart[] = []): GmailMimePart[] {
  * each one the downloaded bytes' SHA-256 equal to the original's. Size alone would miss a re-encoded
  * or truncated file of the same length; the hash cannot.
  */
-async function assertAttachmentsRoundTrip(at: string, messageId: string, leaves: GmailMimePart[], sent: Attachment[]): Promise<void> {
+async function assertAttachmentsRoundTrip(call: Call, messageId: string, leaves: GmailMimePart[], sent: Attachment[]): Promise<void> {
   const stored = leaves.filter((p) => p.filename);
   const names = stored.map((p) => decodeRfc2047EncodedWordSequence(p.filename ?? ""));
   const expected = sent.map((a) => a.filename);
@@ -1248,7 +1280,7 @@ async function assertAttachmentsRoundTrip(at: string, messageId: string, leaves:
   for (const [i, part] of stored.entries()) {
     const original = sent[i];
     if (!original || !part.body?.attachmentId) throw new Error(`Attachment ${names[i]} has no attachmentId in the stored draft`);
-    const fetched = await api(at, `messages/${messageId}/attachments/${part.body.attachmentId}`);
+    const fetched = await call(`messages/${messageId}/attachments/${part.body.attachmentId}`);
     const bytes = Buffer.from(String(fetched.data ?? ""), "base64url");
     if (sha256Hex(bytes) !== sha256Hex(original.bytes)) {
       throw new Error(`Attachment ${original.filename} changed in transit: sent ${original.bytes.length} bytes (sha256 ${sha256Hex(original.bytes)}), Gmail stored ${bytes.length} bytes (sha256 ${sha256Hex(bytes)})`);
@@ -1259,7 +1291,7 @@ async function assertAttachmentsRoundTrip(at: string, messageId: string, leaves:
 export const sha256Hex = (b: Uint8Array): string => new Bun.CryptoHasher("sha256").update(b).digest("hex");
 
 async function assertCreatedDraftMatchesWhatWeSent(
-  at: string,
+  call: Call,
   draftId: string,
   originalSubject: string,
   authoredHtml?: string,
@@ -1273,7 +1305,7 @@ async function assertCreatedDraftMatchesWhatWeSent(
   // this verifier then throws on every single draft, which is exactly what it did when first written
   // (2026-07-29): a verification layer that fails closed on correct input blocks all mail and teaches
   // people to delete it.
-  const fetchedDraft = await api(at, `drafts/${draftId}?format=full`);
+  const fetchedDraft = await call(`drafts/${draftId}?format=full`);
   const draftMessage = (fetchedDraft.message ?? {}) as Record<string, unknown>;
   const payload = draftMessage.payload as {
     headers?: Array<{ name: string; value: string }>;
@@ -1305,7 +1337,7 @@ async function assertCreatedDraftMatchesWhatWeSent(
   // ── attachments: same names, same order, byte-identical ──
   // Checked before the html comparison below, which returns early for authored html.
   const leaves = flattenMimeParts(payload.parts ?? []);
-  await assertAttachmentsRoundTrip(at, String(draftMessage.id ?? ""), leaves, attachments);
+  await assertAttachmentsRoundTrip(call, String(draftMessage.id ?? ""), leaves, attachments);
 
   // ── sanity-check the text/plain part is non-empty ──
   // If the MIME structure is corrupted (malformed boundary, missing part, empty body),
@@ -1366,6 +1398,26 @@ async function assertCreatedDraftMatchesWhatWeSent(
 
   // Success: the draft round-trips correctly.
   // (This function throws on any mismatch; the caller interprets silence as success.)
+}
+
+/**
+ * The same proof for a draft made through Google's MCP server. Google builds that message itself: it may
+ * reorder the html and puts the answered message below the text, so the stored draft must hold our words in
+ * order, and its subject must be ours. Attachments are not shown there; the route's notes say so.
+ */
+async function assertDraftHoldsWhatWeSent(call: Call, draftId: string, subject: string, plain: string, html: string): Promise<void> {
+  const stored = (await call(`drafts/${draftId}?format=full`)).message as { payload: { headers: Array<{ name: string; value: string }>; mimeType?: string; body?: { data?: string }; parts?: GmailMimePart[] } };
+  const storedSubject = decodeRfc2047EncodedWordSequence(stored.payload.headers.find((h) => h.name.toLowerCase() === "subject")?.value ?? "");
+  if (storedSubject !== subject) throw new Error(`Subject round-trip FAILED: sent "${subject}", Google stored "${storedSubject}"`);
+  const parts = stored.payload.parts ? flattenMimeParts(stored.payload.parts) : [stored.payload as GmailMimePart];
+  const textOf = (type: string) => {
+    const data = parts.find((p) => p.mimeType === type && !p.filename)?.body?.data;
+    if (!data) throw new Error(`draft ${draftId} has no ${type} part; Gmail would show it with broken lines`);
+    return Buffer.from(data, "base64url").toString("utf-8");
+  };
+  const words = (s: string) => s.normalize("NFKC").replace(/\s+/g, "");
+  if (!words(visibleTextOfHtml(textOf("text/html"))).includes(words(visibleTextOfHtml(html)))) throw new Error(`the html of draft ${draftId} does not hold the text that was sent`);
+  if (!words(textOf("text/plain")).includes(words(plain))) throw new Error(`the plain text of draft ${draftId} is not the text that was sent`);
 }
 
 /**
@@ -1454,6 +1506,12 @@ const brief = (d: { id: string; subject: string }) => ({ id: d.id, subject: d.su
 // parseArgs() at import time and exited with a usage error — which is why the header encoder had no
 // test until 2026-07-29. A script whose functions cannot be imported cannot be proven correct.
 if (import.meta.main) {
+  // A fault of the route (its setting, the day's limit, something Google cannot do) is one sentence, not a trace.
+  process.on("uncaughtException", (e) => {
+    const plain = e instanceof RunStoppedError || e instanceof RouteCannotError || e instanceof RouteConfigError;
+    console.error(plain ? e.message : e);
+    process.exit(1);
+  });
 
 
   let args: Args;
@@ -1500,8 +1558,7 @@ if (import.meta.main) {
     console.error((e as Error).message);
     process.exit(PRIVATE_LIST_EXIT);
   }
-  const at = await accessToken(args.account);
-  const source = restThreadSource((path) => api(at, path));
+  const { call, source, mailbox } = await connect(args.account, privateList);
   const checks = screeningRun(); // one time budget for every check of this run
   const screenThreads = (refs: MessageRef[]) => privateThreadsOrThrow(source, refs, privateList, checks);
 
@@ -1519,12 +1576,12 @@ if (import.meta.main) {
       console.error(e.message);
       process.exit(e.exitCode);
     }
-    const m = await api(
-      at,
+    const m = await call(
       `messages/${args.replyTo}?format=metadata&metadataHeaders=Message-ID&metadataHeaders=References&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=Reply-To`,
     );
     const hs = Object.fromEntries(((m.payload as { headers: Array<{ name: string; value: string }> }).headers ?? []).map((h) => [h.name.toLowerCase(), h.value]));
     threadId = m.threadId as string;
+    mailbox?.answering(args.replyTo);
     inReplyTo = hs["message-id"];
     references = `${hs.references ?? ""} ${hs["message-id"] ?? ""}`.trim() || undefined;
     subject = subject ?? (hs.subject?.startsWith("Re:") ? hs.subject : `Re: ${hs.subject}`);
@@ -1583,17 +1640,22 @@ if (import.meta.main) {
   // Create-then-delete therefore stays. What changes is that the outcome is VERIFIED rather than
   // assumed: the delete failure is fatal, and afterwards the thread is listed and must contain
   // exactly one draft. The guarantee comes from the check, not from which endpoint was called.
-  const draft = await api(at, "drafts", "POST", { message });
+  // Google's MCP server cannot delete a draft, but it can replace one in place, so there the old draft
+  // keeps its id and is the new one (measured limits and the shape: gmail-cli/lib/google-mcp.ts).
+  const inPlace = mailbox !== undefined && args.replace !== undefined;
+  const draft = inPlace ? await call(`drafts/${args.replace}`, "PUT", { message }) : await call("drafts", "POST", { message });
+  for (const note of mailbox?.notes ?? []) console.error(`NOTE: ${note}`);
 
   // ── LAYER 1: Verify the draft round-trips correctly ──
   const createdDraftId = draft.id as string;
-  if (!createdDraftId || createdDraftId === args.replace) {
+  if (!createdDraftId || (!inPlace && createdDraftId === args.replace)) {
     console.error("Gmail did not name a new draft. Nothing was deleted; check the Drafts folder.");
     process.exit(1);
   }
   const createdThreadId = ((draft.message as Record<string, unknown>)?.threadId as string) ?? threadId;
   try {
-    await assertCreatedDraftMatchesWhatWeSent(at, createdDraftId, subject, authoredHtml, attachments, blocks);
+    if (mailbox) await assertDraftHoldsWhatWeSent(call, createdDraftId, subject, plain, html);
+    else await assertCreatedDraftMatchesWhatWeSent(call, createdDraftId, subject, authoredHtml, attachments, blocks);
   } catch (e) {
     // The draft was created but round-trip verification failed. Report it clearly and exit non-zero.
     console.error(`LAYER 1 VERIFICATION FAILED on draft ${createdDraftId}:`);
@@ -1601,11 +1663,11 @@ if (import.meta.main) {
     process.exit(1);
   }
 
-  if (args.replace) {
+  if (args.replace && !inPlace) {
     // NOT swallowed. If the stale draft survives, the operator has two drafts of the same message
     // and no way to know which one they are about to send.
     try {
-      await api(at, `drafts/${args.replace}`, "DELETE");
+      await call(`drafts/${args.replace}`, "DELETE");
     } catch (e) {
       console.error(
         `FAILED to delete the superseded draft ${args.replace} after creating ${createdDraftId}: ${(e as Error).message}\n` +
@@ -1621,7 +1683,7 @@ if (import.meta.main) {
   // that 204s against an id that was never the live draft, or an earlier revision nobody cleaned up.
   // The only claim worth making is about what is actually there NOW, so ask.
   if (createdThreadId) {
-    const listed = (await api(at, "drafts?maxResults=100")) as {
+    const listed = (await call("drafts?maxResults=100")) as {
       drafts?: Array<{ id: string; message?: { threadId?: string } }>;
     };
     const inThread = (listed.drafts ?? []).filter((d) => d.message?.threadId === createdThreadId);
@@ -1642,7 +1704,7 @@ if (import.meta.main) {
   let related: ReturnType<typeof findLingering>["related"] = [];
   let lingeringError: string | null = null;
   try {
-    const all = await listDraftMeta((path) => api(at, path), 8, privateList);
+    const all = await listDraftMeta(call, 8, privateList);
     // Compare the draft as Gmail STORED it, not as it was asked for: Gmail rewrites a From that is
     // not one of the account's send-as aliases to the account's own address (measured 2026-11-21),
     // and the earlier versions were stored the same way.
@@ -1654,12 +1716,15 @@ if (import.meta.main) {
     const withheld = all.filter((d) => d.private && d.id !== stored.id).length + raw.superseded.length - found.superseded.length + raw.related.length - found.related.length;
     if (withheld > 0) console.error(withheldLine(withheld, "draft") + " They are neither listed nor pruned here.");
     related = found.related;
-    if (args.pruneSuperseded) {
+    if (args.pruneSuperseded && mailbox) {
+      superseded = found.superseded;
+      if (superseded.length > 0) console.error("--prune-superseded: this account uses Google's MCP connection, which cannot delete a draft. The owner deletes the drafts named below in Gmail.");
+    } else if (args.pruneSuperseded) {
       for (const d of found.superseded) {
-        await api(at, `drafts/${d.id}`, "DELETE");
+        await call(`drafts/${d.id}`, "DELETE");
         pruned.push(d.id);
       }
-      const left = new Set((await listDraftMeta((path) => api(at, path), 8, privateList)).map((d) => d.id));
+      const left = new Set((await listDraftMeta(call, 8, privateList)).map((d) => d.id));
       superseded = found.superseded.filter((d) => left.has(d.id));
     } else {
       superseded = found.superseded;
@@ -1673,7 +1738,7 @@ if (import.meta.main) {
     console.error(
       `LINGERING: ${superseded.length} earlier version(s) of this draft are still in the Drafts folder ` +
         `(same sender, a shared recipient, the same subject):\n  ${superseded.map(describeDraft).join("\n  ")}\n` +
-        `Delete them before anything is sent: re-run with --prune-superseded, or pass --replace <id> next time.`,
+        `Delete them before anything is sent: ${mailbox ? "the owner does that in Gmail; pass" : "re-run with --prune-superseded, or pass"} --replace <id> next time.`,
     );
   }
   if (related.length > 0) {
@@ -1700,6 +1765,7 @@ if (import.meta.main) {
     githubAccess: github.githubAccess,
     accessNote: github.accessNote,
     googleAuthuser,
+    ...(mailbox ? { notes: mailbox.notes } : {}),
   };
   console.log(JSON.stringify(out));
   process.exit(exitCode);

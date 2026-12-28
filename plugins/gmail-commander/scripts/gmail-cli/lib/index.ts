@@ -33,4 +33,5 @@ export type { DraftOptions, DraftResult, DraftSummary } from "./gmail-drafts.ts"
 export { getImageDir } from "./config.ts";
 export * from "./output.ts";
 export * from "./private-addresses.ts";
-export { clientThreadSource, messageExists, ProbeUsageError, PROBE_SYSTEM_LABELS, reportWithheld, type ExistsResult } from "./gmail.ts";
+export { RouteCannotError, CANNOT_DOWNLOAD, mailboxOf } from "./google-mcp.ts";
+export { clientThreadSource, threadSourceOf, messageExists, ProbeUsageError, PROBE_SYSTEM_LABELS, reportWithheld, type ExistsResult } from "./gmail.ts";

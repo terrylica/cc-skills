@@ -13,6 +13,9 @@ export function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+/** Google's MCP server does not say how large a file is. */
+const sizeText = (bytes: number) => (bytes > 0 ? formatBytes(bytes) : "size not given");
+
 /**
  * Print emails in human-readable format
  * Optional savedImagesMap provides download results keyed by email ID
@@ -40,7 +43,7 @@ export function printEmails(
     if (email.inlineImages && email.inlineImages.length > 0) {
       console.log(`\n--- Inline Images (${email.inlineImages.length}) ---`);
       for (const img of email.inlineImages) {
-        console.log(`  ${img.filename}  ${img.mimeType}  ${formatBytes(img.size)}`);
+        console.log(`  ${img.filename}  ${img.mimeType}  ${sizeText(img.size)}`);
       }
     }
 
@@ -48,7 +51,7 @@ export function printEmails(
     if (email.attachments && email.attachments.length > 0) {
       console.log(`\n--- Attachments (${email.attachments.length}) ---`);
       for (const att of email.attachments) {
-        console.log(`  ${att.filename}  ${att.mimeType}  ${formatBytes(att.size)}`);
+        console.log(`  ${att.filename}  ${att.mimeType}  ${sizeText(att.size)}`);
       }
     }
 

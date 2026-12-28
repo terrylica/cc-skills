@@ -371,6 +371,19 @@ Full row shape: `date`, `draftId`, `from`, `messageId`, `snippet`, `subject`, `t
 
 **`draft-update` returns a NEW `draftId`** (it makes the new draft, then deletes the old one). Any ID you noted earlier is dead the moment you update — re-list before a second update, and never cache a draft ID across edits.
 
+## Accounts on Google's MCP connection
+
+Some personal accounts reach Gmail through Google's own MCP server, because Google's terms require that of AI agents from 2027-02-01. `~/.claude/tools/gmail-routes.json` says which; never change it without the owner. **The commands are the same**, but Google offers no way to do these, and the tools say so:
+
+| Command | What to do instead |
+| --- | --- |
+| `gmail read --save-images`, `--save-attachments` (and their `-dir` forms) | ask the owner to open the file in Gmail |
+| `gmail draft-delete`, `gmail-drafts-audit.ts --prune`, `gmail-draft.ts --prune-superseded` | ask the owner to delete the drafts that the output names |
+| another sender (`--from`, or a reply to mail sent to an alias) | the draft is made from the mailbox's own address: **tell the owner to choose the sender in Gmail before sending** |
+| `gmail exists`, `gmail list -l SPAM` | ask the owner to look in Gmail |
+
+Pass on every `NOTE:` line and the `notes` of the JSON output: they say whether the reply link was confirmed and that attached files were not verified. `draft-update` and `--replace` change the draft in place. More conversations with attachments are left out as "could not be checked" than on the direct route; that does not say they are private. "Stopped: this account has used ..." means the day's limit; do not retry before midnight Pacific time. For `attribution-parse.ts --id`, pass `--account <tokenbase>` instead of `--token-cmd`. Details: [google-mcp-route.md](../../docs/google-mcp-route.md).
+
 ## Replying to someone: the house style (verbatim quotes, styled, one command)
 
 **Convention for every reply and every draft that quotes someone** (the person being answered, an earlier message, a document): quote their words **verbatim**, each passage in its own `>` block, and put your answer underneath, outside the block. Never paraphrase inside a quotation, never correct their spelling, and never merge two of their passages into one. When a reply answers several points, alternate: one quoted passage, then the answer to it.

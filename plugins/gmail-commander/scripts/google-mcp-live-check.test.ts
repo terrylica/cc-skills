@@ -1,0 +1,109 @@
+// The live check itself, offline: against the fake Google, in a mailbox that also holds unrelated mail.
+//
+// Run: bun test plugins/gmail-commander/scripts/google-mcp-live-check.test.ts
+import { afterAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { startFakeGmail } from "./testing/fake-gmail.ts";
+import { limitWithoutWaiting } from "./testing/fake-google-mcp.ts";
+import { liveCheck } from "./testing/google-mcp-live-check.ts";
+import { Gate, REST_ROOT, within } from "./testing/own-mail-gate.ts";
+import { SCOPE, withToken } from "./testing/test-mailbox-sign-in.ts";
+import { GOOGLE_MCP_URL } from "./gmail-cli/lib/google-mcp-client.ts";
+
+const g = startFakeGmail({ subject: "Kitchen quote", date: Date.now() });
+afterAll(() => g.stop());
+const sent: string[] = [];
+const network = (async (url: string, init?: RequestInit) => {
+  sent.push(`${url} ${init?.body ?? ""}`);
+  return fetch(String(url).startsWith(GOOGLE_MCP_URL) ? `${g.base}/mcp/v1` : String(url).replace("https://gmail.googleapis.com", g.base), init);
+}) as typeof fetch;
+
+beforeEach(() => {
+  g.reset();
+  sent.length = 0;
+  g.msgs = [{ id: "real", thread: "real-t", from: "builder@example.net", body: "The tiles arrive on Friday." }];
+  g.drafts = [];
+});
+const check = async (mailbox = "me@example.net") => {
+  const said: string[] = [];
+  const code = await liveCheck(mailbox, "made-up", network, (l) => void said.push(l), 1, limitWithoutWaiting());
+  const out = said.join("\n");
+  // Whatever happened: the unrelated message was never asked for, printed or changed.
+  for (const words of ["real", "builder", "tiles", "Kitchen"]) expect(sent.join("\n") + out).not.toContain(words);
+  expect(g.msgs[0]!.labels).toBeUndefined();
+  return { code, out };
+};
+const own = () => [...g.msgs.slice(1), ...g.drafts.map((d) => d.msg)];
+const trashed = () => own().every((m) => m.labels?.includes("TRASH"));
+
+describe("the live check", () => {
+  test("answers every open question, and cleans up", async () => {
+    const { code, out } = await check();
+    expect(out).toContain("| deliveredto | found | NOT found | NOT found |");
+    expect(out).toContain("Reply-To NOT found, Sender NOT found, X-Forwarded-To NOT found");
+    expect(out).toContain("SEARCH_FINDS may be set to: plusForms false, gmailDots false");
+    expect(out).toContain("| attachment, delivered to a private address | private | private |");
+    expect(out).toContain("Drafts are counted");
+    expect(out).toContain("Of these, none name the message it answers");
+    expect(out).toMatch(/Moved to Trash: (\d+) of this run's \1 own/);
+    expect([code, trashed()]).toEqual([0, true]);
+  });
+
+  test("notices when the search does find the other forms, and a confirmed reply link", async () => {
+    g.mcp.findsForms = true;
+    g.mcp.replyLink = true;
+    const { out } = await check();
+    expect(out).toContain("plusForms true, gmailDots true");
+    expect(out).toContain("Of these, In-Reply-To and References name the message it answers");
+  });
+
+  test("says do not switch when an operator finds nothing", async () => {
+    g.mcp.change = (tool, a) => (tool === "search_threads" && a.query.startsWith("(deliveredto:") ? {} : undefined);
+    const { out } = await check();
+    expect(out.match(/do NOT switch an account/g)).toHaveLength(2);
+  });
+
+  test("another mailbox: nothing is stored", async () => {
+    const { code, out } = await check("someone@example.org");
+    expect([code, sent.length]).toEqual([2, 1]);
+    expect(out).toContain("not the one given");
+  });
+
+  test("an answer that names unrelated mail ends it, and it still cleans up", async () => {
+    g.mcp.change = (tool, a) => (tool === "search_threads" && a.query.includes("cc:") ? { threads: [{ id: "real-t" }] } : undefined);
+    const { code, out } = await check();
+    expect(code).toBe(2);
+    expect(out).toContain("named an id outside this run");
+    expect([own().length > 0, trashed()]).toEqual([true, true]);
+  });
+});
+
+test("the gate lets no wider search out", async () => {
+  const run = { code: "gmlc0", rfcIds: ["m@x.example"], messages: ["m1"], threads: ["t1"], drafts: [] };
+  const passes = async (query: string) => {
+    let out = false;
+    const gate = new Gate(run, {}, true).wrap((async () => ((out = true), Response.json({ id: 1, jsonrpc: "2.0", result: { structuredContent: {} } }))) as unknown as typeof fetch);
+    await gate(GOOGLE_MCP_URL, { method: "POST", body: JSON.stringify({ id: 1, method: "tools/call", params: { name: "search_threads", arguments: { query } } }) });
+    return out;
+  };
+  for (const q of [within(run), "rfc822msgid:m@x.example", `({from:a "b c"} after:2026/01/01) ${within(run)}`]) expect([q, await passes(q)]).toEqual([q, true]);
+  for (const q of ["", "in:anywhere", `x ${within(run)}`, `(a) OR (b) ${within(run)}`, `("a) ${within(run)}`, `${within(run)} OR a`, "rfc822msgid:other@x.example"]) expect([q, await passes(q)]).toEqual([q, false]);
+  let reached = false;
+  await new Gate(run, {}, true).wrap((async () => ((reached = true), Response.json({}))) as unknown as typeof fetch)(`${REST_ROOT}gmail/v1/users/me/messages`);
+  expect(reached).toBe(false);
+});
+
+test("the sign-in for the test mailbox hands its token to one command and gives it back", async () => {
+  const seen: string[] = [];
+  const google = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (r) => (seen.push(new URL(r.url).pathname), Response.json({ access_token: "made-up", scope: SCOPE })) });
+  const quiet = spyOn(console, "error").mockImplementation(() => {});
+  const root = `http://127.0.0.1:${google.port}`;
+  const visit = (url: string) => {
+    const q = new URL(url).searchParams;
+    void fetch(`${q.get("redirect_uri")}/?state=${q.get("state")}&code=x`);
+  };
+  let token = "";
+  const code = await withToken({ client_id: "c", client_secret: "s" }, "a@example.com", visit, async (t) => ((token = t), 5), { auth: root, token: `${root}/token`, revoke: `${root}/revoke` }, 2000);
+  quiet.mockRestore();
+  google.stop(true);
+  expect([code, token, seen]).toEqual([5, "made-up", ["/token", "/revoke"]]);
+});
