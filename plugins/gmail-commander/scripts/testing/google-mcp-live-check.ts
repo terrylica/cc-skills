@@ -42,6 +42,10 @@ export async function liveCheck(mailbox: string, token: string, send: typeof fet
   let unanswered = 0;
   const gate = new Gate(run, {}, false, (c: Created) => void (unanswered += c.step === "asked" ? 1 : -1));
   const gated = gate.wrap(send);
+  // Ctrl-C, a closed terminal or a stop from the sign-in program: the run ends, and its clean-up still happens.
+  const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+  const stop = () => gate.stop();
+  for (const s of signals) process.on(s, stop);
   const rest = async (path: string, body?: Json): Promise<Json> => {
     const res = await gated(`${REST_ROOT}gmail/v1/users/me/${path}`, { method: body ? "POST" : "GET", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}) });
     gate.assertOpen();
@@ -214,7 +218,11 @@ export async function liveCheck(mailbox: string, token: string, send: typeof fet
     say(why instanceof Error ? `STOPPED: ${why.message}` : "STOPPED.");
   } finally {
     let moved = 0;
-    for (const id of gate.snapshot().drafts) await rest(`drafts/${id}?format=minimal&fields=id,message(id,threadId)`).catch(() => say(`The made-up draft was not found for clean-up: search Gmail for ${code}.`));
+    for (const id of gate.snapshot().drafts) {
+      // Tells the gate which message is behind the draft.
+      const res = await gated(`${REST_ROOT}gmail/v1/users/me/drafts/${id}?format=minimal&fields=id,message(id,threadId)`, { headers: { authorization: `Bearer ${token}` } }).catch(() => undefined);
+      if (!res?.ok) unanswered++; // reported below as something that may be left
+    }
     const { messages } = gate.snapshot();
     for (const id of messages) {
       const res = await gated(`${REST_ROOT}gmail/v1/users/me/messages/${id}/trash?fields=id`, { method: "POST", headers: { authorization: `Bearer ${token}` } }).catch(() => undefined);
@@ -225,6 +233,7 @@ export async function liveCheck(mailbox: string, token: string, send: typeof fet
       say(`Something of this run may be left: search Gmail for ${code}.`);
       result = 2;
     }
+    for (const s of signals) process.off(s, stop);
   }
   return result;
 }

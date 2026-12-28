@@ -77,6 +77,19 @@ describe("the live check", () => {
   });
 });
 
+test("a stop by Ctrl-C right after the draft was made still cleans up all of it", async () => {
+  let made = false;
+  g.mcp.change = (tool) => {
+    if (tool === "create_draft") made = true;
+    else if (made) process.emit("SIGINT");
+  };
+  const { code, out } = await check();
+  expect(code).toBe(2);
+  expect(out).toContain("stopped by request");
+  expect(out).not.toContain("may be left");
+  expect([g.drafts.length, trashed()]).toEqual([1, true]);
+});
+
 test("the gate lets no wider search out", async () => {
   const run = { code: "gmlc0", rfcIds: ["m@x.example"], messages: ["m1"], threads: ["t1"], drafts: [] };
   const passes = async (query: string) => {

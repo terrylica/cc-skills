@@ -63,6 +63,11 @@ export class Gate {
     this.#address = true;
   }
 
+  /** Ends the run from outside (Ctrl-C): nothing but the clean-up passes any more. */
+  stop(): void {
+    this.#ended ||= "The run was stopped by request.";
+  }
+
   /** Throws when the run has ended: callers see only a refused request, so they ask this afterwards. */
   assertOpen(): void {
     if (this.#ended) throw new RunEnded(this.#ended);
