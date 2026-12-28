@@ -178,8 +178,9 @@ TWO ROUTES:
   Drafts are made from the mailbox's own address. When --from or the answered
   message asks for another one, the draft is made and the output says that the
   owner must choose the sender in Gmail. draft-update changes the draft in place.
-  A search finds conversations and lists up to five messages of each. A thread
-  with attachments is shown only when Google's search can clear what it hides.
+  A search finds conversations and lists up to five messages of each. While a
+  private address is listed, a thread or draft with attachments is not shown:
+  Google hides most of its headers, and its search is not proved to find them.
   Google allows 5,000 requests a day; the CLI stops before that and says so.
 
 EXIT CODES:

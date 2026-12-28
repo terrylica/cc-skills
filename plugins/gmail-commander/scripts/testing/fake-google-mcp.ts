@@ -85,6 +85,7 @@ export async function answerMcp(g: FakeGmail, defaults: { subject: string; date:
     const h = headersOf(m);
     const [, op, value = ""] = /^([a-z0-9]+):"?([^"]*)"?$/.exec(term) ?? [];
     const at = m.date ?? defaults.date;
+    if (g.mcp.indexed && !g.mcp.indexed(m, op ?? "phrase")) return false;
     const roles: Record<string, string> = { from: "From", to: "To", cc: "Cc", bcc: "Bcc", deliveredto: "Delivered-To", list: "List-Id" };
     if (op && roles[op]) return addressesOf(h[roles[op]!]).some((a) => sameAddress(value.toLowerCase(), a));
     if (op === "rfc822msgid") return h["Message-ID"] === `<${value}>`;
@@ -94,7 +95,9 @@ export async function answerMcp(g: FakeGmail, defaults: { subject: string; date:
     if (op === "subject") return h.Subject.toLowerCase().includes(value.toLowerCase());
     if (op) return true;
     const word = term.replaceAll('"', "").toLowerCase();
-    return term.startsWith('"') ? `${text(m) ?? ""} ${m.html ?? ""}`.toLowerCase().includes(word) : true;
+    if (!term.startsWith('"')) return true;
+    if (g.mcp.phraseInHeaders && Object.values(h).some((v) => addressesOf(String(v)).some((a) => sameAddress(word, a)))) return true;
+    return `${text(m) ?? ""} ${m.html ?? ""}`.toLowerCase().includes(word);
   };
   const find = (q: string, mail: Msg[]) => {
     const any = [...q.matchAll(/\{([^}]*)\}/g)].map((x) => x[1]!.match(/[a-z0-9]+:"[^"]*"|"[^"]*"|\S+/g) ?? []);

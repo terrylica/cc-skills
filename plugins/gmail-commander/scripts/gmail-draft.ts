@@ -158,7 +158,7 @@ import {
   type ThreadSource,
 } from "./gmail-cli/lib/private-addresses.ts";
 import { RouteCannotError, openMcpMailbox, type McpMailbox } from "./gmail-cli/lib/google-mcp.ts";
-import { RouteConfigError, routeOf } from "./gmail-cli/lib/route.ts";
+import { RouteConfigError, plainAccount, routeOf } from "./gmail-cli/lib/route.ts";
 import { GITHUB_LOGIN, GITHUB_REPO_SLUG, prepareGithubLinks } from "./github-links.ts";
 import { bodyBlockLines, findBulletedGreetings, findListProblems, isQuoteBlock, listItemFlags, QUOTE_LINE_PATTERN } from "./body-lists.ts";
 import { addGoogleAuthuser, GOOGLE_AUTHUSER_EMAIL } from "./google-authuser.ts";
@@ -346,6 +346,7 @@ export async function loadDraftParts(
 const TOKENS_DIR = `${process.env.HOME}/.claude/tools/gmail-tokens`;
 
 export async function accessToken(account: string): Promise<string> {
+  plainAccount(account);
   const tok = await Bun.file(`${TOKENS_DIR}/${account}.json`).json();
   const app = await Bun.file(`${TOKENS_DIR}/${account}.app-credentials.json`).json().catch(() => ({}));
   const clientId = tok.client_id ?? app.client_id;
@@ -1408,7 +1409,7 @@ async function assertCreatedDraftMatchesWhatWeSent(
 async function assertDraftHoldsWhatWeSent(call: Call, draftId: string, subject: string, plain: string, html: string): Promise<void> {
   const stored = (await call(`drafts/${draftId}?format=full`)).message as { payload: { headers: Array<{ name: string; value: string }>; mimeType?: string; body?: { data?: string }; parts?: GmailMimePart[] } };
   const storedSubject = decodeRfc2047EncodedWordSequence(stored.payload.headers.find((h) => h.name.toLowerCase() === "subject")?.value ?? "");
-  if (storedSubject !== subject) throw new Error(`Subject round-trip FAILED: sent "${subject}", Google stored "${storedSubject}"`);
+  if (storedSubject !== subject) throw new Error(`the subject of draft ${draftId} is not the one that was sent`); // the stored one could be private
   const parts = stored.payload.parts ? flattenMimeParts(stored.payload.parts) : [stored.payload as GmailMimePart];
   const textOf = (type: string) => {
     const data = parts.find((p) => p.mimeType === type && !p.filename)?.body?.data;
@@ -1509,8 +1510,9 @@ if (import.meta.main) {
   // A fault of the route (its setting, the day's limit, something Google cannot do) is one sentence, not a trace.
   process.on("uncaughtException", (e) => {
     const plain = e instanceof RunStoppedError || e instanceof RouteCannotError || e instanceof RouteConfigError;
-    console.error(plain ? e.message : e);
-    process.exit(1);
+    const refused = e instanceof PrivateMessageError || e instanceof UncheckedThreadError; // --replace of a draft that may not be read
+    console.error(plain || refused ? e.message : e);
+    process.exit(refused ? e.exitCode : 1);
   });
 
 

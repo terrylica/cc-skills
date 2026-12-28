@@ -22,6 +22,15 @@ export const ROUTES_ENV = "GMAIL_ROUTES_FILE";
 
 export class RouteConfigError extends Error {}
 
+/**
+ * An account's name, which is also the name of its sign-in file. Another way to write the same file (./home,
+ * x/../home) would miss the account's route and still use its sign-in, so only a plain name is accepted.
+ */
+export function plainAccount(name: string): string {
+  if (!/^[A-Za-z0-9_][A-Za-z0-9_.@+-]*$/.test(name)) throw new RouteConfigError("an account is named by letters, digits and _ . @ + - only, without a path; nothing is sent to Gmail");
+  return name;
+}
+
 function readRoutes(): Record<string, Route> {
   const set = process.env[ROUTES_ENV];
   const path = set || join(homedir(), ".claude", "tools", "gmail-routes.json");
@@ -40,6 +49,7 @@ function readRoutes(): Record<string, Route> {
   }
   if (!routes || typeof routes !== "object" || Array.isArray(routes)) throw new RouteConfigError(`${path}: must be one object that maps accounts to routes`);
   for (const [account, route] of Object.entries(routes)) {
+    plainAccount(account);
     if (!ROUTES.includes(route as Route)) throw new RouteConfigError(`${path}: the route of ${account} must be one of: ${ROUTES.join(", ")}`);
   }
   return routes as Record<string, Route>;
@@ -47,7 +57,10 @@ function readRoutes(): Record<string, Route> {
 
 export function routeOf(account: string): Route {
   const routes = readRoutes();
-  return Object.hasOwn(routes, account) ? routes[account]! : "direct";
+  if (Object.hasOwn(routes, plainAccount(account))) return routes[account]!;
+  // The file system of a Mac takes HOME.json for home.json.
+  if (Object.keys(routes).some((a) => a.toLowerCase() === account.toLowerCase())) throw new RouteConfigError("the account routes write this account's name with other capitals; use the same name in both places");
+  return "direct";
 }
 
 /** Whether any account uses Google's MCP server: a tool that was not told the account must then ask for it. */

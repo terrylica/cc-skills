@@ -10,7 +10,7 @@ From 1 February 2027 Google's [Workspace AI Tools Addendum](https://workspace.go
 { "my-personal-account": "google-mcp" }
 ```
 
-An account the file does not name keeps the direct route. A file that cannot be read or holds another value stops every program (exit 1). The programs never infer a route. `GMAIL_ROUTES_FILE` names another file; a deployment that calls the CLI needs one too. `attribution-parse.ts --token-cmd` does not know whose token it has, so it asks for `--account` as soon as any account uses `google-mcp`.
+An account the file does not name keeps the direct route. A file that cannot be read or holds another value stops every program (exit 1). The programs never infer a route. An account is named by letters, digits and `_ . @ + -` only: a path such as `./home`, or other capitals than in the file, is refused, because it would reach the same sign-in without its route. `GMAIL_ROUTES_FILE` names another file; a deployment that calls the CLI needs one too. `attribution-parse.ts --token-cmd` does not know whose token it has, so it asks for `--account` as soon as any account uses `google-mcp`.
 
 An account on `google-mcp` needs a sign-in from an OAuth client marked "Use this client for an AI-powered agent"; Google answers any other with HTTP 401. The [personal setup page](https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=desktop&isAgent=true) creates one. The scopes stay `gmail.readonly` and `gmail.compose`.
 
@@ -23,26 +23,40 @@ An account on `google-mcp` needs a sign-in from an OAuth client marked "Use this
 | `mime.ts` | reads raw messages |
 | `google-mcp.ts` | `McpMailbox`: a `ThreadSource` for the shared `threadVerdict`, the part of the Google client that the CLI uses, and the REST paths that the scripts use |
 
-The private-address rules are not copied. `ThreadSource` has one optional step, `unseen`, for a connection that hides headers. Exits 5, 6 and 7 mean the same on both routes.
+The private-address rules are not copied. `ThreadSource` has two optional steps for such a connection: `unseen` for headers it hides, and `unchanged` as the last look before a thread counts as clear. The direct route has neither. Exits 5, 6 and 7 mean the same on both routes.
 
 ## What the check does here
 
 - `get_message` RAW gives the whole message, so its headers and text go through the shared rules. What is shown is the copy that was checked.
-- `messageCount` must match what Google returned, drafts included. Otherwise the thread could not be checked.
-- A reply link to a message of the same run needs no search. One that Google does not find counts as not in the mailbox, unless Google reports omitted content.
+- **Complete, and the same at the end.** Drafts are listed before the thread is read, and the thread and the drafts are asked for once more at the end. The ids must be the same both times and `messageCount` must be exactly their number. So a message Google holds back shows, and so does one that arrives, or a draft that comes or goes, during the check. Any `omittedContent` anywhere in an answer leaves the thread unchecked.
+- A reply link to a message of the same run needs no search. One that Google does not find counts as not in the mailbox only when the message that answers it is found by the same kind of search and is at least `SEARCH_SAFE_DELAY_MS` old (one hour). Otherwise the thread is unchecked.
 
-Google refuses RAW for a message with attachments, inline images or an invitation. Sender, recipients, subject and text are then still checked by the shared rules, and Google's search answers for the rest:
+### Messages with attachments: hidden until proved
 
-1. The message must be found by its sender's domain in the days around it.
-2. No listed address may be found in those days in `from`, `to`, `cc`, `bcc`, `deliveredto`, `list` or as a phrase. A hit in the thread means private. An address with a cut-off is left out only when the message is known to have arrived after it.
-3. `owner+tag@` and dots at gmail.com count as the same address in the shared rules. Whether the search finds them is not proved yet (`SEARCH_FINDS` in `google-mcp.ts`). Until then a thread is unchecked when anything in it was delivered to the listed address's domain, **and every thread with attachments is unchecked when the list holds a gmail.com address**.
-4. The reply links of such a message are hidden. When it starts its thread and its subject begins with "Re:" or the like, the thread is unchecked.
+Google refuses RAW for a message with attachments, inline images or an invitation, so most of its headers are hidden. One rule decides about them. Such a message is cleared only when all of this holds:
 
-**A gap that stays:** a message with attachments that answers a private conversation under a new subject without "Re:", and names no listed address anywhere, looks like a new message. Google offers nothing that would show it.
+1. The live check has proved that Google's **phrase search** finds an address in **every** header place the rules look at (`PLACES` in `google-mcp.ts`: From, To, Cc, Bcc, Reply-To, Sender, Return-Path, Delivered-To, the X-Original, X-Forwarded and Resent headers, and List-Id), in every written form that counts as the listed address: as written, as `owner+tag@`, and with dots at gmail.com. Where a tagged form is not proved, finding the address's whole domain can take its place, except at gmail.com.
+2. The same phrase search finds this very message by an address that stands only in its headers.
+3. It then finds no listed address in the thread, and, where the domain takes the place of a form, nothing at that domain.
 
-**Headers without a search operator:** an address that stands only in `Reply-To`, `Sender`, `Return-Path` or a forwarding header such as `X-Forwarded-To` of such a message is found only if the phrase search covers headers. The live check asks that.
+A hit always means private. `SEARCH_FINDS` holds what is proved. **It is empty today, so every conversation with an attachment, inline image or invitation is left out as "could not be checked" as long as a private address is listed.** The same goes for a draft with files, for which no search is proved at all.
+
+The reply links of such a message are hidden too. When it starts its thread and its subject begins with "Re:" or the like, the thread is unchecked.
+
+**A gap that stays, once the search is proved:** a message with attachments that answers a private conversation under a new subject without "Re:", and names no listed address anywhere, looks like a new message. Google offers nothing that would show it.
 
 File content is never fetched, so an address that stands only inside a file is found only if Google's phrase search finds it there.
+
+### What the owner notices
+
+| Rule | Effect, on an account that uses this route and while a private address is listed |
+| --- | --- |
+| attachments unproved | agents cannot show or answer a conversation with an attachment, inline image or invitation: exit 7, or a count in a list |
+| drafts with files | `gmail drafts` leaves them out, and `draft-update` or `--replace` refuses them; make a new draft, and the owner deletes the old one |
+| search delay | an answer younger than an hour whose older message is not in the mailbox is left out until the hour is over |
+| nothing may change during the check | a conversation in which mail or a draft arrives at that moment is left out; the next try shows it |
+| `draft-update`, `--replace` | refused for a draft in a private or unchecked conversation (exit 5 or 7), and for one that was edited or moved since it was listed |
+| domain instead of a tagged form, once proved | mail with attachments from or to anyone at a listed address's domain is left out |
 
 ## What this route cannot do
 
@@ -54,11 +68,11 @@ File content is never fetched, so an address that stands only inside a file is f
 | `gmail exists`, listing Spam, the mailbox's own address | a message |
 | Verify a draft's attachments | the output says that they were sent but not verified |
 
-`draft-update` and `gmail-draft.ts --replace` change the draft in place. Google puts the answered message below the new text by itself, writes the reply headers itself, and drops display names from recipients. An update keeps the old Cc when the new content names none, and the output then says so. The output says whether the reply link could be read back. A search finds conversations and lists up to five messages of each.
+`draft-update` and `gmail-draft.ts --replace` change the draft in place. Google puts the answered message below the new text by itself, writes the reply headers itself, and drops display names from recipients. An update keeps the old Cc when the new content names none, and the output then says so. Just before an update the draft is read again: its id, message id and thread must be the ones that were checked. Nothing of a stored draft that involves a private address is printed. The output says whether the reply link could be read back. A search finds conversations and lists up to five messages of each.
 
 ## Limits
 
-Google allows 5,000 requests a day per Cloud project and counts a search or a draft listing as 10. Every program adds to one count per account in `~/.claude/tools/gmail-mcp-usage/` and stops at 4,900 with a sentence of its own. Two accounts that share a Cloud project share Google's limit but not this count. Within a run, requests wait for Google's per-minute limit.
+Google allows 5,000 requests a day per Cloud project and counts a search or a draft listing as 10. Every program adds to one count per account in `~/.claude/tools/gmail-mcp-usage/` before it asks, and stops at 4,900 with a sentence of its own. Looking at a thread again at the end costs one request, and the drafts ten, shared by the threads that end at the same time: a ten-message thread counts 32. Two accounts that share a Cloud project share Google's limit but not this count. Within a run, requests wait for Google's per-minute limit.
 
 ## The live check
 
@@ -69,7 +83,7 @@ cd plugins/gmail-commander/scripts/testing
 bun test-mailbox-sign-in.ts --client <downloaded.json> --mailbox <address> -- bun google-mcp-live-check.ts --mailbox <address>
 ```
 
-It answers what offline tests cannot: which search operators find an address in a stored message with an attachment, and in which written form; whether `deliveredto` and `list` match by domain; whether the phrase finds an address in a header without an operator; how long a new message stays unknown to the search; whether drafts are in `messageCount`; whether `internalDate` is there; and whether a stored reply draft names the message it answers. Its last lines say which `SEARCH_FINDS` value may be set to true. Changing one is a pull request of its own, with the output as evidence.
+It stores one message with an attachment for each header place and each written form, and prints a table of what the phrase search finds. It also measures how long new mail stays unknown to the search and compares that with `SEARCH_SAFE_DELAY_MS`, and it says whether a search names only the messages it found, whether drafts are in `messageCount`, whether `internalDate` is there, and whether a stored reply draft names the message it answers. It ends with exit 0 only when everything is proved, with exit 1 and a list when something is not. The line `SEARCH_FINDS as proved` is what may be copied into `google-mcp.ts`, in a pull request of its own with the output as evidence. It moves only the exact messages it stored to Trash; a made-up draft that a person changed meanwhile is left alone and reported.
 
 ## What to remove once the personal accounts are switched
 

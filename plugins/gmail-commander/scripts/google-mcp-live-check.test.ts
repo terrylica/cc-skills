@@ -4,6 +4,7 @@
 import { afterAll, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { startFakeGmail } from "./testing/fake-gmail.ts";
 import { limitWithoutWaiting } from "./testing/fake-google-mcp.ts";
+import { PLACES } from "./gmail-cli/lib/google-mcp.ts";
 import { liveCheck } from "./testing/google-mcp-live-check.ts";
 import { Gate, REST_ROOT, within } from "./testing/own-mail-gate.ts";
 import { SCOPE, withToken } from "./testing/test-mailbox-sign-in.ts";
@@ -38,28 +39,44 @@ const trashed = () => own().every((m) => m.labels?.includes("TRASH"));
 describe("the live check", () => {
   test("answers every open question, and cleans up", async () => {
     const { code, out } = await check();
-    expect(out).toContain("| deliveredto | found | NOT found | NOT found |");
-    expect(out).toContain("Reply-To NOT found, Sender NOT found, X-Forwarded-To NOT found");
-    expect(out).toContain("SEARCH_FINDS may be set to: plusForms false, gmailDots false");
-    expect(out).toContain("| attachment, delivered to a private address | private | private |");
+    // This fake's phrase search covers the text alone, as Gmail's own search may.
+    for (const place of PLACES) expect(out).toMatch(new RegExp(`\\| ${place} \\| NOT found.* \\| NOT found.* \\| NOT found.* \\| NOT found \\|`));
+    expect(out).toContain("| Delivered-To | NOT found (only by an operator) |");
+    expect(out).toContain('SEARCH_FINDS as proved: {"plain":[],"plus":[],"dots":[],"domain":[],"namesHitsOnly":true}');
+    expect(out).toMatch(/NOT PROVED.*plain: every header; plus: every header; dots: every header; domain: every header/);
+    expect(out).toContain("| attachment, delivered to a private address | unchecked | unchecked |");
     expect(out).toContain("Drafts are counted");
     expect(out).toContain("Of these, none name the message it answers");
     expect(out).toMatch(/Moved to Trash: (\d+) of this run's \1 own/);
-    expect([code, trashed()]).toEqual([0, true]);
+    expect([code, trashed()]).toEqual([1, true]);
   });
 
   test("notices when the search does find the other forms, and a confirmed reply link", async () => {
-    g.mcp.findsForms = true;
-    g.mcp.replyLink = true;
-    const { out } = await check();
-    expect(out).toContain("plusForms true, gmailDots true");
+    g.mcp.findsForms = g.mcp.phraseInHeaders = g.mcp.replyLink = true;
+    const { code, out } = await check();
+    for (const place of PLACES) expect(out).toContain(`| ${place} | found | found | found | found |`);
+    expect(out).toContain("Everything the route rests on is proved.");
+    expect(out).toContain("| attachment, delivered to a private address | private | private |");
+    expect(out).toContain("| with an attachment | clear | clear |");
+    expect([code, trashed()]).toEqual([0, true]);
     expect(out).toContain("Of these, In-Reply-To and References name the message it answers");
   });
 
-  test("says do not switch when an operator finds nothing", async () => {
-    g.mcp.change = (tool, a) => (tool === "search_threads" && a.query.startsWith("(deliveredto:") ? {} : undefined);
-    const { out } = await check();
-    expect(out.match(/do NOT switch an account/g)).toHaveLength(2);
+  test("one header place without proof is named, is not success, and keeps attachments hidden", async () => {
+    g.mcp.phraseInHeaders = true;
+    g.mcp.indexed = (m, kind) => !(kind === "phrase" && m.payload && String((m.payload.headers as Array<{ name: string; value: string }>).find((h) => h.name === "Subject")?.value).endsWith("Reply-To-plain"));
+    const { code, out } = await check();
+    expect(out).toMatch(/NOT PROVED.*plain: Reply-To; plus: every header.*domain: Reply-To/);
+    expect(out).toContain("| with an attachment | unchecked | unchecked |");
+    expect(code).toBe(1);
+  });
+
+  test("messages the search does not find in time are not taken for a proof", async () => {
+    g.mcp.indexed = (_m, kind) => kind !== "subject";
+    const { code, out } = await check();
+    expect(out).toContain("more than two minutes by subject");
+    expect(out).toContain("NOT PROVED");
+    expect(code).toBe(1);
   });
 
   test("another mailbox: nothing is stored", async () => {
@@ -69,7 +86,7 @@ describe("the live check", () => {
   });
 
   test("an answer that names unrelated mail ends it, and it still cleans up", async () => {
-    g.mcp.change = (tool, a) => (tool === "search_threads" && a.query.includes("cc:") ? { threads: [{ id: "real-t" }] } : undefined);
+    g.mcp.change = (tool, a) => (tool === "search_threads" && a.query.includes(" cc:") ? { threads: [{ id: "real-t" }] } : undefined);
     const { code, out } = await check();
     expect(code).toBe(2);
     expect(out).toContain("named an id outside this run");

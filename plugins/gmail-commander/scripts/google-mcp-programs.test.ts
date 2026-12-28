@@ -89,12 +89,13 @@ describe("every program, for an account on Google's MCP server", () => {
     expect([rest(), writes()]).toEqual([[], []]);
   });
 
-  test("shows an ordinary conversation, one with attachments included", async () => {
-    g.msgs = [{ ...a, files: [{ filename: "plan.pdf", type: "application/pdf", content: "%PDF" }] }];
+  test("shows an ordinary conversation, and hides one with attachments until the search is proved", async () => {
+    g.msgs = [{ id: "f", thread: "u", files: [{ filename: "plan.pdf", type: "application/pdf", content: "%PDF" }], body: "See the plan." }, a];
+    const hidden = await gmail("read", "f");
+    expect([hidden.code, hidden.all.includes("plan")]).toEqual([7, false]);
     const read = await gmail("read", "a");
     expect(read.stdout).toContain("ordinary answer");
-    expect(read.stdout).toContain("plan.pdf  application/pdf  size not given");
-    for (const r of await every(LISTS)) expect([r.name, r.code]).toEqual([r.name, 0]);
+    for (const r of await every(LISTS)) expect([r.name, r.code, r.all.includes("See the plan")]).toEqual([r.name, 0, false]);
     expect(readFileSync(join(dir, "out.json"), "utf-8")).toContain("ordinary answer");
     const parsed = await run(DIRECT["attribution-parse.ts --account"]!);
     expect(parsed.stdout).toContain("ordinary answer");
@@ -224,6 +225,16 @@ describe("drafts", () => {
     expect(g.drafts).toHaveLength(2);
   });
 
+  test("a draft that only the owner reads is not replaced by any program", async () => {
+    g.drafts = [draftOf("r1", { cc: BOSS })];
+    for (const r of [await gmail("draft-update", "r1", ...TO, "--subject", "New", "--body", "b"), await make(...TO, "--subject", "The plan", "--replace", "r1")]) {
+      expect(r.code).toBe(5);
+      expect(r.all).not.toContain(BOSS);
+      expect(r.all).not.toContain("    at ");
+    }
+    expect(writes()).toEqual([]);
+  });
+
   test("gmail-drafts-audit.ts reports, and refuses --prune", async () => {
     g.drafts = [draftOf("r1"), draftOf("r2", { date: Date.parse("2026-12-21T00:00:00Z") })];
     const r = await run(["gmail-drafts-audit.ts", "--account", "home"]);
@@ -262,7 +273,7 @@ describe("the route and the day's limit", () => {
     g.msgs = [a];
     await gmail("read", "a");
     const [day] = readdirSync(usage);
-    expect(statSync(join(usage, day!)).size).toBe(13);
+    expect(statSync(join(usage, day!)).size).toBe(24);
     mkdirSync(usage, { recursive: true });
     writeFileSync(join(usage, day!), ".".repeat(4900));
     g.forget();

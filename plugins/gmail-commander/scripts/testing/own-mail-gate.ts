@@ -46,6 +46,8 @@ interface Allowed {
 export class Gate {
   #ended = "";
   #address: boolean;
+  /** The message behind each draft, as this run made it. A person who edits the draft gives it another. */
+  readonly #behind = new Map<string, string>();
   readonly #ids: { messages: Set<string>; threads: Set<string>; drafts: Set<string> };
 
   constructor(
@@ -205,7 +207,7 @@ export class Gate {
       this.#end(FOREIGN); // an answer that cannot be read cannot be cleared
     }
     if (allowed.creates && answers.length) this.#learn(allowed.creates, allowed.threadId, answers[0]);
-    for (const a of answers) this.#walk(a);
+    for (const a of answers) this.#walk(a, allowed.cleanUp !== true);
     // Another request may have ended the run while this one was under way.
     if (!allowed.cleanUp) this.assertOpen();
   }
@@ -227,16 +229,20 @@ export class Gate {
     this.#ids.threads.add(threadId);
   }
 
-  #walk(v: unknown): void {
+  /** `learning`: while the run goes on. The clean-up takes no new id: what it does not know, a person made. */
+  #walk(v: unknown, learning: boolean): void {
     if (Array.isArray(v)) {
-      for (const x of v) this.#walk(x);
+      for (const x of v) this.#walk(x, learning);
       return;
     }
     if (!isObject(v)) return;
-    // The message behind this run's own draft gets its id from Gmail; it is known only from the draft.
+    // The message behind this run's own draft gets its id from Gmail; it is known only from the first answer about the draft.
     if (typeof v.id === "string" && this.#ids.drafts.has(v.id)) {
       const inner = isObject(v.message) ? v.message : { id: v.messageId, threadId: v.threadId };
-      if (typeof inner.id === "string" && this.#ids.threads.has(String(inner.threadId))) this.#ids.messages.add(inner.id);
+      if (typeof inner.id === "string" && this.#ids.threads.has(String(inner.threadId)) && learning && !this.#behind.has(v.id)) {
+        this.#behind.set(v.id, inner.id);
+        this.#ids.messages.add(inner.id);
+      }
     }
     for (const list of ["messages", "threads", "drafts"]) {
       if (Array.isArray(v[list]) && v[list].some((x) => !isObject(x) || typeof x.id !== "string")) this.#end(FOREIGN);
@@ -245,7 +251,7 @@ export class Gate {
       if (["id", "messageId", "threadId", "draftId", "originalMessageId"].includes(key)) {
         const id = String(value);
         if (!this.#ids.messages.has(id) && !this.#ids.threads.has(id) && !this.#ids.drafts.has(id)) this.#end(FOREIGN);
-      } else if (key !== "attachments") this.#walk(value); // attachment ids are not message ids
+      } else if (key !== "attachments") this.#walk(value, learning); // attachment ids are not message ids
     }
   }
 }

@@ -79,13 +79,14 @@ export class DayCount {
   get used(): number {
     return statSync(this.#file, { throwIfNoEntry: false })?.size ?? 0;
   }
+  /** Counts first and looks afterwards, so of two programs at the same moment at least one sees both. */
   add(units: number): void {
-    if (this.used + units > DAY_STOP) {
+    appendFileSync(this.#file, ".".repeat(units), { mode: 0o600 });
+    if (this.used > DAY_STOP) {
       throw new RunStoppedError(
-        `Stopped: this account has used ${this.used} of the ${DAY_LIMIT.toLocaleString("en-US")} requests Google allows its Gmail MCP connection per day. The count starts again at midnight Pacific time.`,
+        `Stopped: this account has used ${DAY_STOP} of the ${DAY_LIMIT.toLocaleString("en-US")} requests Google allows its Gmail MCP connection per day. The count starts again at midnight Pacific time.`,
       );
     }
-    appendFileSync(this.#file, ".".repeat(units), { mode: 0o600 });
   }
 }
 

@@ -597,6 +597,8 @@ export interface ThreadSource {
    * address. Called when the headers it does show passed; throws when that cannot be known.
    */
   unseen?(threadId: string): Promise<boolean>;
+  /** Only for a connection that cannot give a whole thread at once: the last step before `clear`; throws when the thread changed during the check. */
+  unchanged?(threadId: string): Promise<void>;
   /** Each message's snippet; called only after the headers passed. */
   snippets(threadId: string): Promise<Map<string, string>>;
   /** The thread a message belongs to (format=minimal, id and threadId only). */
@@ -821,7 +823,14 @@ async function messageText(src: ThreadSource, id: string, payload: unknown, send
  * an address, a subject or a text.
  */
 async function threadVerdict(src: ThreadSource, threadId: string, asked: Iterable<string>, list: PrivateAddresses, send: Send): Promise<ThreadVerdict> {
-  const v = await threadChecks(src, threadId, asked, list, send);
+  let v = await threadChecks(src, threadId, asked, list, send);
+  if (v.state === "clear" && src.unchanged) {
+    try {
+      await send(() => src.unchanged!(threadId));
+    } catch (cause) {
+      v = { state: "unchecked", rule: "headers", cause };
+    }
+  }
   if (v.state === "unchecked" && v.cause instanceof RunStoppedError) throw v.cause;
   return v;
 }

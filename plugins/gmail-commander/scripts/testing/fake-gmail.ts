@@ -69,6 +69,10 @@ export interface McpBehaviour {
   heldBack?: string[];
   /** The search also finds owner+tag@ and, at gmail.com, any dots. */
   findsForms?: boolean;
+  /** The phrase search also looks at headers. The live check asks whether Google's does. */
+  phraseInHeaders?: boolean;
+  /** Whether a message is in the index that an operator (`from`, `rfc822msgid`, ...) or the `phrase` uses; new mail may not be yet. */
+  indexed?: (m: Msg, kind: string) => boolean;
   /** A reply draft names the message it answers. The live run could not confirm that it does. */
   replyLink?: boolean;
   /** The mailbox's own address, which every draft is made from. */

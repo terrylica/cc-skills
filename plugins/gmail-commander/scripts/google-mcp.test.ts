@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { DAY_STOP, DayCount, McpClient, MinuteLimit, TOOLS, parseReply, type Tool } from "./gmail-cli/lib/google-mcp-client.ts";
-import { McpMailbox, SEARCH_FINDS } from "./gmail-cli/lib/google-mcp.ts";
+import { McpMailbox, PLACES, SEARCH_FINDS, type SearchFinds } from "./gmail-cli/lib/google-mcp.ts";
 import { headerOf, readMime } from "./gmail-cli/lib/mime.ts";
 import { IncompleteAnswerError, REPLY_LINES, RunStoppedError, UncheckedThreadError, assertMessageNotPrivate, parsePrivateAddresses, screenThreads } from "./gmail-cli/lib/private-addresses.ts";
 import { ROUTES_ENV, RouteConfigError, anyGoogleMcp, routeOf } from "./gmail-cli/lib/route.ts";
@@ -27,10 +27,12 @@ afterAll(() => {
 
 const toFake = ((_url: string, init?: RequestInit) => fetch(`${g.base}/mcp/v1`, init)) as typeof fetch;
 let units = 0;
-const open = (lines = BOSS, more: { finds?: typeof SEARCH_FINDS; within?: string } = {}) => {
+/** As if the live check had proved this much; the real SEARCH_FINDS is empty. */
+const PROVED: SearchFinds = { plain: PLACES, plus: [], dots: [], domain: PLACES, namesHitsOnly: true };
+const open = (lines = BOSS, more: { finds?: SearchFinds } = {}) => {
   units = 0;
   const client = new McpClient({ token: async () => "made-up", day: { add: (n) => void (units += n) }, minute: limitWithoutWaiting(), fetch: toFake });
-  return new McpMailbox({ client, list: parsePrivateAddresses(lines), ...more });
+  return new McpMailbox({ client, list: parsePrivateAddresses(lines), finds: PROVED, ...more });
 };
 /** The verdict of the shared rules on one thread. */
 const verdict = async (lines = BOSS, thread = "t", mailbox = open(lines)) => {
@@ -146,7 +148,7 @@ describe("the shared rules over Google's connection", () => {
     let failed = 0;
     g.mcp.change = (_tool, a) => (a.messageId === "b" && failed++ === 0 ? new Response("", { status: 503 }) : undefined);
     expect(await verdict()).toBe("clear");
-    expect([asked("get_thread"), asked("get_message")]).toEqual([1, 3]);
+    expect([asked("get_thread"), asked("get_message")]).toEqual([3, 3]); // the thread again too, and once more at the end
   });
 
   test("a direct read refuses with the shared errors", async () => {
@@ -160,6 +162,53 @@ describe("the shared rules over Google's connection", () => {
 });
 
 describe("messages with attachments: Google's search answers for the hidden headers", () => {
+  beforeEach(() => void (g.mcp.phraseInHeaders = true));
+
+  test("nothing is proved yet, so none is shown, and no search is spent on it", async () => {
+    expect([SEARCH_FINDS.plain, SEARCH_FINDS.plus, SEARCH_FINDS.dots, SEARCH_FINDS.domain, SEARCH_FINDS.namesHitsOnly]).toEqual([[], [], [], [], false]);
+    g.msgs = [withFile()];
+    expect(await verdict(BOSS, "t", open(BOSS, { finds: SEARCH_FINDS }))).toBe("unchecked");
+    expect(asked("search_threads")).toBe(0);
+  });
+
+  test("one header place that is not proved is enough to hide it", async () => {
+    g.msgs = [withFile()];
+    for (const place of PLACES) {
+      const others = PLACES.filter((p) => p !== place);
+      expect([place, await verdict(BOSS, "t", open(BOSS, { finds: { ...PROVED, plain: others, domain: others } }))]).toEqual([place, "unchecked"]);
+    }
+    expect(PLACES).toEqual(expect.arrayContaining(["From", "To", "Cc", "Bcc", "Delivered-To", "Reply-To", "Sender", "X-Forwarded-To", "X-Forwarded-For", "List-Id"]));
+  });
+
+  test("an address in any header place is found, whichever it is", async () => {
+    for (const place of PLACES) {
+      g.msgs = [withFile({ more: { "Delivered-To": "me@example.net", [place]: BOSS } })];
+      expect([place, await verdict()]).toEqual([place, "private"]);
+    }
+  });
+
+  test("the phrase search has to know this very message, by an address that only its headers hold", async () => {
+    g.msgs = [withFile()];
+    g.mcp.indexed = (_m, kind) => kind !== "phrase"; // every other operator works
+    expect(await verdict()).toBe("unchecked");
+    delete g.mcp.indexed;
+    g.msgs = [withFile({ body: "from ann@example.net to me@example.net" })];
+    expect(await verdict()).toBe("unchecked");
+    // Another message of the thread is no proof, unless a search names only what it found.
+    g.msgs = [withFile(), { id: "b" }];
+    expect(await verdict(BOSS, "t", open(BOSS, { finds: { ...PROVED, namesHitsOnly: false } }))).toBe("unchecked");
+  });
+
+  test("a draft with a file is not shown: no search is proved for drafts", async () => {
+    g.msgs = [{ id: "a" }];
+    g.drafts = [{ id: "r1", msg: { id: "d", files: [file], more: { "Reply-To": BOSS } } }];
+    expect(await verdict()).toBe("unchecked");
+    // Not even when a search does name the draft.
+    g.drafts[0]!.msg.thread = "u";
+    g.mcp.change = (tool, a) => (tool === "search_threads" && a.query.includes("ann@example.net") ? { threads: [{ id: "u", messages: [{ id: "d" }] }] } : undefined);
+    expect(await verdict(BOSS, "u")).toBe("unchecked");
+  });
+
   test("an ordinary one is shown, and no file is fetched", async () => {
     g.msgs = [withFile(), { id: "b" }];
     expect(await verdict()).toBe("clear");
@@ -168,9 +217,9 @@ describe("messages with attachments: Google's search answers for the hidden head
 
   test("the message must be found by its own search first", async () => {
     g.msgs = [withFile()];
-    g.mcp.change = (tool, a, r) => (tool === "search_threads" && a.query.startsWith("from:") ? {} : r);
+    g.mcp.change = (tool, a, r) => (tool === "search_threads" && a.query.includes("ann@example.net") ? {} : r);
     expect(await verdict()).toBe("unchecked");
-    g.mcp.change = (tool, a, r) => (tool === "search_threads" && a.query.startsWith("from:") ? { threads: [{ id: "t", messages: [{ id: "another" }] }] } : r);
+    g.mcp.change = (tool, a, r) => (tool === "search_threads" && a.query.includes("ann@example.net") ? { threads: [{ id: "t", messages: [{ id: "another" }] }] } : r);
     expect(await verdict()).toBe("unchecked");
   });
 
@@ -186,7 +235,7 @@ describe("messages with attachments: Google's search answers for the hidden head
     g.msgs = [withFile()];
     g.mcp.change = (tool, a) => void (tool === "search_threads" && queries.push(a.query));
     await verdict(`${BOSS}\nsecond@example.com`);
-    const q = queries.find((x) => x.includes(`from:${BOSS}`))!;
+    const q = queries.find((x) => x.includes(`from:${BOSS}`)) ?? "";
     for (const a of [BOSS, "second@example.com"]) for (const term of [`from:${a}`, `to:${a}`, `cc:${a}`, `bcc:${a}`, `deliveredto:${a}`, `list:${a}`, `"${a}"`]) expect(q).toContain(term);
     expect(q).toEndWith("after:2026/12/19 before:2026/12/22");
   });
@@ -194,8 +243,8 @@ describe("messages with attachments: Google's search answers for the hidden head
   test("everything visible still goes through our own rules", async () => {
     for (const over of [{ from: BOSS }, { cc: "boss+x@example.com" }, { body: `see b&#111;ss@example.com` }, { subject: `Fwd: ${BOSS}` }]) {
       g.msgs = [withFile(over)];
-      g.mcp.change = (tool, a, r) => (tool === "search_threads" && a.query.startsWith("{") ? {} : r);
-      expect(await verdict()).toBe("private");
+      g.mcp.change = (tool, a, r) => (tool === "search_threads" && a.query.includes(BOSS) ? {} : r);
+      expect(await verdict()).toBe(over.body ? "unchecked" : "private"); // the text names the domain, so the search stops it first
     }
     g.msgs = [withFile({ from: "x@corp.example", subject: "NO AI" })];
     expect(await verdict("no-ai-domain corp.example")).toBe("private");
@@ -217,9 +266,11 @@ describe("messages with attachments: Google's search answers for the hidden head
     expect(await verdict()).toBe("private");
     g.msgs = [withFile()];
     expect(await verdict("no.such.person.example@gmail.com")).toBe("unchecked");
-    const proved = { plusForms: true, gmailDots: true };
+    const proved = { ...PROVED, plus: PLACES, dots: PLACES, domain: [] };
+    for (const missing of ["plain", "plus", "dots"]) {
+      expect([missing, await verdict("no.such.person.example@gmail.com", "t", open("no.such.person.example@gmail.com", { finds: { ...proved, domain: PLACES, [missing]: [] } }))]).toEqual([missing, "unchecked"]);
+    }
     expect(await verdict("no.such.person.example@gmail.com", "t", open("no.such.person.example@gmail.com", { finds: proved }))).toBe("clear");
-    expect(SEARCH_FINDS).toEqual({ plusForms: false, gmailDots: false });
   });
 
   test("a cut-off address is asked about only for mail received before it", async () => {
@@ -238,7 +289,7 @@ describe("messages with attachments: Google's search answers for the hidden head
       () => new Response("", { status: 400 }),
     ];
     for (const change of answers) {
-      g.mcp.change = (tool, a, r) => (tool === "search_threads" && a.query.startsWith("{") ? change(r) : r);
+      g.mcp.change = (tool, a, r) => (tool === "search_threads" && a.query.includes(BOSS) ? change(r) : r);
       expect(await verdict()).toBe("unchecked");
     }
   });
@@ -277,14 +328,15 @@ describe("messages with attachments: Google's search answers for the hidden head
 });
 
 describe("speed and limits", () => {
-  test("a ten-message thread needs no reply-link search, and a second look needs no request", async () => {
+  test("a ten-message thread needs no reply-link search, and a second look asks only whether it changed", async () => {
     g.msgs = Array.from({ length: 10 }, (_, i) => ({ id: `m${i}`, refs: Array.from({ length: i }, (_x, j) => `<m${j}@mail.example.net>`).join(" ") }));
     const mailbox = open();
     expect(await verdict(BOSS, "t", mailbox)).toBe("clear");
-    expect([asked("search_threads"), asked("get_message"), asked("list_drafts"), units]).toEqual([0, 10, 1, 21]);
+    expect([asked("search_threads"), asked("get_message"), asked("list_drafts"), units]).toEqual([0, 10, 2, 32]);
     await mailbox.getMessage("m3");
+    expect(units).toBe(32);
     expect(await verdict(BOSS, "t", mailbox)).toBe("clear");
-    expect(units).toBe(21);
+    expect(units).toBe(43);
   });
 
   test("the day's count is shared by all programs, starts anew each Pacific day and stops before Google does", () => {
