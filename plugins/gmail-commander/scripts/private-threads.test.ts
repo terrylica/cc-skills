@@ -427,6 +427,11 @@ describe("the ordinary spellings of an address", () => {
     "<p>Call</p><p>bo<b>ss</b>@example.com</p>",
     "<td>Call</td><td><span style='x'>boss</span>@example.com</td><td>now</td>",
     "Call<br>bo<!-- x -->ss@example.com<br>now",
+    "<p>Contact <bdi>boss</bdi>@example.com</p>",
+    "<p>Contact <bdo dir='rtl'>boss</bdo>@example.com</p>",
+    "<p>bo<made-up>ss</made-up>@example.com</p>",
+    "<p>boss<o:p></o:p>@example.com</p>",
+    "<p>Call</p><h2>bo<p:x/>ss@example.com</h2>",
     "boss\u200b@example.com",
     "*boss+news@example.com*",
   ])("%p is the address", (t) => expect(P.textIsPrivate(t, list)).toBe(true));
@@ -445,6 +450,9 @@ describe("the ordinary spellings of an address", () => {
     "<td>bo</td><td>ss@example.com</td>",
     "bo<br>ss@example.com",
     "<li>bo<li>ss@example.com",
+    "<h1>bo</h1>ss@example.com",
+    "<option>bo<option>ss@example.com",
+    "bo<HR />ss@example.com",
     "boss%example.com",
   ])("%p is another address, or none", (t) => expect(P.textIsPrivate(t, list)).toBe(false));
 

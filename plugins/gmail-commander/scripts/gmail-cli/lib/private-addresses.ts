@@ -435,16 +435,21 @@ function readings(candidate: string): string[] {
   return [candidate, ...[candidate, afterSign].map((c) => c.replace(/^[^A-Za-z0-9@]+/, ""))].filter((c) => !c.startsWith("@"));
 }
 
-/** Tags inside a line of text, and comments. Every other tag (a block, `br`, a cell, a list item) ends the words before it. */
-const INLINE_TAG = /<\/?(?:!--|(?:a|abbr|b|big|cite|code|del|em|font|i|ins|kbd|mark|q|s|small|span|strike|strong|sub|sup|tt|u|var|wbr)(?=[\s/>]))[^<>]*>/gi;
-const TAG = /<\/?[a-z!][^<>]*>/gi;
+/**
+ * Tags that end the words before them: `br`, and the elements that the HTML standard's rendering section
+ * (https://html.spec.whatwg.org/multipage/rendering.html) displays as a block, a list item or a part of a
+ * table. Any other tag, known or not, joins the letters around it, as a browser shows them.
+ */
+const BOUNDARY_TAG =
+  /<\/?(?:br|html|body|address|blockquote|center|dialog|div|figure|figcaption|footer|form|header|hr|legend|listing|main|p|plaintext|pre|search|xmp|article|aside|h[1-6]|hgroup|nav|section|dir|dd|dl|dt|menu|ol|ul|li|table|caption|colgroup|col|thead|tbody|tfoot|tr|td|th|fieldset|details|summary|option|optgroup)(?=[\s/>])[^<>]*>/gi;
+const TAG = /<\/?[a-z!?][^<>]*>/gi;
 
 /** Whether any address written anywhere in the text (headers, snippet, body) is on the list. */
 export function textIsPrivate(text: string | null | undefined, list: PrivateAddresses | null | undefined, received?: number): boolean {
   if (!text || !screening(list)) return false;
   const written = decodeEncodedWords(text);
   // As written (attributes of tags included), as read, and as read without tags (`owner<b>@example.com</b>`).
-  const forms = new Set([written.replace(/&(?:lt|gt|quot|#39|amp);/g, " "), readable(written), readable(written.replace(INLINE_TAG, "").replace(TAG, "\n"))]);
+  const forms = new Set([written.replace(/&(?:lt|gt|quot|#39|amp);/g, " "), readable(written), readable(written.replace(BOUNDARY_TAG, "\n").replace(TAG, ""))]);
   return [...forms].some((t) => addressesIn(t).some((a) => readings(a).some((c) => addressIsPrivate(c, list, received))));
 }
 
