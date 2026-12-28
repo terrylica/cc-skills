@@ -55,6 +55,24 @@ Add `# CWD-DELETE-OK` comment to bypass:
 rm -rf ~/fork-tools/repo  # CWD-DELETE-OK
 ```
 
+## Temporary folders
+
+`pretooluse-temp-folder-deletion-guard.ts` refuses a delete that would remove or empty a whole temporary folder. It guards against accidents; it is **not a security boundary**, and anyone who wants to get past it can. It has no escape marker: name your own items instead.
+
+| Question             | Answer                                                                                                                                                                                               |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Which folders        | `/tmp`, `/var/tmp`, `$TMPDIR` and the macOS per-user folder, under every name for the same real folder, and every folder above them                                                                  |
+| Which deletes        | `rm`, `rmdir`, `unlink`, and `find` with `-delete` or `-exec rm`, found with the shared invocation walker (wrappers, `bash -c`, heredocs fed to a shell)                                             |
+| What counts as whole | The folder itself, or a glob with no literal part: `X`, `X/*`, `X/.*`, `X/{*,.*}`, `cd X && rm -rf *`                                                                                                |
+| `find`               | Refused unless every alternative (`-o`) that leads to the delete selects by name (`-name 'my-task-*'`, `-path`, `-regex`, `-inum`); age, type and owner tests alone also match other programs' files |
+| What passes          | Named items, a glob with a literal part (`/tmp/my-task-*`), any target the text does not reveal (`"$d"`, `$(…)`), and commands run on another host                                                   |
+
+Knowingly missed: a variable that turns out to be empty or to hold the folder (`rm -rf "/tmp/$unset"`, `for f in /tmp/*; do rm -rf "$f"; done`), names piped to `xargs`, `eval`, `find … -exec sh -c '…'`, `trap` strings, script files, `mv`, deletes made by other programs (`python`, `rsync --delete`), a variable given two different values in one command, a relative delete after `popd` or a bare `pushd` (the folder stack is not followed), and a heredoc fed to a local shell when an `ssh` command follows it.
+
+Knowingly refused without need: a quoted glob (`'/tmp/*'`) is read as a glob, and a `cd` in backticks is believed to hold afterwards (one in `( … )` or `$( … )` is not).
+
+The file system is read only when a delete with a known target is present.
+
 ## Original hub-table narrative (PreToolUse, moved 2026-06-11)
 
 > Moved VERBATIM from the PreToolUse hook table of the pre-refactor plugin CLAUDE.md when the full-table snapshot docs were dissolved (operator decision 2026-06-11 — snapshots drift; per-hook spokes are the living home).

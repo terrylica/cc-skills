@@ -26,6 +26,7 @@ Orchestrator arc: [pretooluse-write-edit-orchestrator.md](./docs/pretooluse-writ
 | `pretooluse-version-guard.ts`                         | Write\|Edit orch.              | Hardcoded-version blocker for markdown          | [→](./docs/version-guard.md)                                       |
 | `pretooluse-process-storm-guard.mjs`                  | Bash orch. + Write\|Edit       | Blocks fork-bomb patterns                       | [→](./docs/process-storm-guard.md)                                 |
 | `pretooluse-cwd-deletion-guard.ts`                    | Bash orch.                     | Blocks deleting the CWD                         | [→](./docs/cwd-deletion-guard.md)                                  |
+| `pretooluse-temp-folder-deletion-guard.ts`            | Bash orch.                     | Blocks deleting a whole temporary folder        | [→](./docs/cwd-deletion-guard.md#temporary-folders)                |
 | `pretooluse-git-worktree-guard.ts`                    | Bash orch.                     | Enforces worktree-per-branch                    | [→](./docs/git-worktree-guard.md)                                  |
 | `pretooluse-vale-claude-md-guard.ts`                  | Write\|Edit orch.              | Rejects CLAUDE.md edits with vale findings      | [→](./docs/vale-terminology-enforcement.md)                        |
 | `pretooluse-hoisted-deps-guard.ts`                    | Write\|Edit orch.              | pyproject.toml hoisting/path-escape policy      | [→](./docs/hoisted-deps-guard.md)                                  |

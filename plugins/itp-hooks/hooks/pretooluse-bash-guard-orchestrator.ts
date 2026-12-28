@@ -40,6 +40,7 @@ import { main as reviewRoundGate } from "./pretooluse-review-round-gate.ts";
 import { main as reviewQuotaLimiter } from "./pretooluse-review-quota-limiter.ts";
 import { main as processStormGuard } from "./pretooluse-process-storm-guard.mjs";
 import { main as cwdDeletionGuard } from "./pretooluse-cwd-deletion-guard.ts";
+import { main as tempFolderDeletionGuard } from "./pretooluse-temp-folder-deletion-guard.ts";
 import { main as uvEnforcementGuard } from "./pretooluse-uv-enforcement-guard.ts";
 import { main as pthContaminationGuard } from "./pretooluse-pth-contamination-guard.ts";
 import { main as pueueLocalGuard } from "./pretooluse-pueue-local-guard.ts";
@@ -89,6 +90,7 @@ export const BASH_GUARD_REGISTRY: readonly BashGuardEntry[] = [
   { name: "pretooluse-review-quota-limiter", main: reviewQuotaLimiter, timeoutMs: 14000, description: "Caps reviews from a shared human reviewer at 2 per rolling hour, counted by distinct head sha on an open PR. Drafts are NOT exempt (measured)." },
   { name: "pretooluse-process-storm-guard", main: processStormGuard, timeoutMs: 4000, description: "" },
   { name: "pretooluse-cwd-deletion-guard", main: cwdDeletionGuard, timeoutMs: 4000, description: "" },
+  { name: "pretooluse-temp-folder-deletion-guard", main: tempFolderDeletionGuard, timeoutMs: 4000, description: "Denies a delete (rm, rmdir, unlink, find -delete / -exec rm) of a whole temporary folder, of everything in it or of a folder above it. Named items and unknown targets pass. Spoke: docs/cwd-deletion-guard.md." },
   { name: "pretooluse-uv-enforcement-guard", main: uvEnforcementGuard, timeoutMs: 4000, description: "" },
   { name: "pretooluse-pth-contamination-guard", main: pthContaminationGuard, timeoutMs: 4000, description: "" },
   { name: "pretooluse-pueue-local-guard", main: pueueLocalGuard, timeoutMs: 4000, description: "" },
