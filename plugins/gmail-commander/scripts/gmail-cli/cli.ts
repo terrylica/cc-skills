@@ -27,7 +27,7 @@ import {
   ProbeUsageError,
 } from "./lib/index.ts";
 import type { SavedImage, SavedAttachment } from "./lib/types.ts";
-import { PrivateListError, PrivateMessageError, UncheckedThreadError, loadPrivateAddresses, probeMessageId } from "./lib/private-addresses.ts";
+import { PrivateListError, PrivateMessageError, UncheckedThreadError, httpReason, loadPrivateAddresses, probeMessageId } from "./lib/private-addresses.ts";
 
 /**
  * Resolve the email body from --body OR --body-file (mutually exclusive).
@@ -60,9 +60,9 @@ async function resolveBody(
  * The googleapis library (via gaxios) throws errors whose .message is
  * often empty — particularly for HTTP 5xx responses from a proxy that
  * can't tunnel to the API host. The default `error.message` rendering
- * surfaces an empty "Error:" with no signal. This helper extracts the
- * HTTP status, request URL, response body snippet, and a category-
- * specific hint so users can diagnose without source-spelunking.
+ * surfaces an empty "Error:" with no signal. This helper gives the HTTP
+ * status, a fixed reason and a category-specific hint. It never prints
+ * the request URL or the answer: both can repeat an address or mail.
  */
 function formatError(error: unknown): string {
   if (!(error instanceof Error)) return String(error);
@@ -75,16 +75,7 @@ function formatError(error: unknown): string {
 
   if (e.response?.status) {
     const status = e.response.status;
-    const statusText = e.response.statusText ?? "";
     const method = e.config?.method?.toUpperCase() ?? "?";
-    const url = e.config?.url ?? "(no url)";
-    let dataStr = "";
-    if (e.response.data) {
-      const raw = typeof e.response.data === "string"
-        ? e.response.data
-        : JSON.stringify(e.response.data);
-      dataStr = raw.slice(0, 400);
-    }
     let hint = "";
     if (status === 502 || status === 503 || status === 504) {
       hint = "\n  hint: HTTP 5xx from a gateway often means a proxy can't tunnel to Google. This CLI auto-injects *.googleapis.com into NO_PROXY at startup — if you still see this, check that HTTPS_PROXY is set BEFORE the CLI runs (NO_PROXY is only injected when a proxy is detected).";
@@ -97,8 +88,11 @@ function formatError(error: unknown): string {
     } else if (status === 413) {
       hint = "\n  hint: attachment(s) exceed Gmail's 25 MB per-message limit. Split or use Drive links.";
     }
-    return `HTTP ${status} ${statusText} ${method} ${url}${dataStr ? "\n  body: " + dataStr : ""}${hint}`;
+    return `HTTP ${status} ${method}: ${httpReason(status, e.response.data)}${hint}`;
   }
+
+  // No answer at all: the client's message names the whole request, so only its code is shown.
+  if (e.config) return `${e.code ?? "no answer"}: Gmail could not be reached, or its answer could not be read`;
 
   if (e.code) {
     return `${e.code}${e.message ? ": " + e.message : ""}`;
@@ -122,7 +116,7 @@ COMMANDS:
   draft             Create a draft email
   drafts            List drafts with draft IDs
   draft-delete <id> Delete a draft by draft ID
-  draft-update <id> Replace a draft (delete + recreate)
+  draft-update <id> Replace a draft (make the new one, then delete the old)
   exists --message-id <id> [--label <name>]...
                     Delivery probe for tests: how many messages carry this
                     Message-ID header, and which of INBOX, SPAM, TRASH, SENT and

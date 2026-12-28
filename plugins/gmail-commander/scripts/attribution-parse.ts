@@ -242,10 +242,7 @@ async function main() {
       const res = await fetch(`https://gmail.googleapis.com/gmail/v1/users/me/${path}`, {
         headers: { Authorization: `Bearer ${tok}` },
       })
-      if (!res.ok) {
-        const text = await res.text()
-        throw gmailHttpError(`Gmail API ${res.status} — ${text}`, res, text)
-      }
+      if (!res.ok) throw await gmailHttpError(res)
       return gmailJson(res)
     }
     // The whole thread is checked before the message is fetched (exit 5 when private, 7 when unchecked).

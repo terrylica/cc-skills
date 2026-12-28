@@ -260,7 +260,7 @@ $GMAIL_CLI draft --to "user@example.com" --subject "Re: Project" \
 # List drafts with their draft IDs
 $GMAIL_CLI drafts -n 10
 
-# Replace a draft in place (delete + recreate — the draft ID CHANGES)
+# Replace a draft in place (new draft first, then the old one is deleted — the draft ID CHANGES)
 $GMAIL_CLI draft-update <draft_id> --to "user@example.com" --from "me@example.com" \
   --subject "Same subject" --body-file ./revised-body.txt
 ```
@@ -323,7 +323,7 @@ So an answer that quotes the owner's reply stays with the owner even under a new
 
 **Fail closed and reply links.** With screening on, a message whose headers come back empty or malformed is private. Gmail starts a new thread when a reply changes its subject, so a thread that passes is also checked through its `In-Reply-To` and `References` headers: each Message-ID named there is looked up (`rfc822msgid:`, ids only), and a linked thread that is private by its headers makes this one private. This goes one level deep (References normally carries the whole chain); more than 50 ids make the thread private, and a lookup that fails leaves it unchecked. A lookup that finds nothing hides nothing: the mailbox does not hold that message, which is common. The links are checked before any snippet is fetched.
 
-**A thread that could not be checked** is never shown and never called private. Every path uses the same check with the same retries: at most 8 requests at a time, and a short retry when Gmail is busy (it honours `Retry-After`). When a request still fails, or Gmail sends back less than the whole thread, a direct read or reply is refused with **exit 7** and the text `Not shown: message … could not be checked for private addresses`; lists leave the thread out and print a separate count. Try again in a minute. If it keeps failing, tell the operator; do not read the message another way.
+**A thread that could not be checked** is never shown and never called private. Every path uses the same check with the same retries: at most 8 requests at a time, and a short retry when Gmail is busy (it honours `Retry-After`). When a request still fails, Gmail leaves something out, or the thread changes during the check, a direct read or reply is refused with **exit 7** and the text `Not shown: message … could not be checked for private addresses`; lists leave the thread out and print a separate count. Try again in a minute. If it keeps failing, tell the operator; do not read the message another way.
 
 **Delivery probe for tests.** `gmail exists --message-id <id> [--label <name>]...` prints `{"messageId", "found", "labels"}` for one RFC 822 Message-ID: how many messages carry it, and which of `INBOX`, `SPAM`, `TRASH`, `SENT` and the named user labels they have. It reads only ids and label ids, never a subject, sender, snippet or body, and it skips the screen on purpose, because the caller names one Message-ID and real ones are not guessable. A malformed id exits 2 before the token is used.
 
@@ -338,7 +338,9 @@ So an answer that quotes the owner's reply stays with the owner even under a new
 
 The first private result ends the check, so the text of a thread that its headers already hide is never fetched. In steps 3 and 4 a listed address counts wherever it stands: in a sentence, a quoted line, a forwarded copy or a signature. **One mention in one message hides the whole conversation.** The text is fetched only when the list holds an address without a cut-off time, or when the reply-line rule needs it, and then once for both. It is read in memory and never printed.
 
-**What the text check does not find:** an address inside single quotes or asterisks, in a link parameter, written with `%40` or `&#64;`, or split by an HTML tag; and anything in a PDF or another attachment that is not text.
+**Spellings.** An address is also found with marks around it (`*owner@example.com*`, `'owner@example.com'`), in a link parameter, written with `%40` or `&#64;`, and with an HTML tag inside it. A letter, a digit or `_` directly before it makes it another address, so `coowner@example.com` does not match. Text files that Gmail sends separately, such as a calendar invitation or a CSV, are fetched and checked too, up to 10 MB each.
+
+**What the text check does not find:** an address inside a PDF, an image or another attachment that is not text, and an address written in words (`owner at example dot com`).
 
 | Path (an unchecked thread: exit 7, or a separate count)   | Private mail                                                                                                                                                                        |
 | --------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -367,7 +369,7 @@ $GMAIL_CLI drafts -n 10 --json | jq -r '.[] | "\(.draftId)\t\(.subject)"'
 
 Full row shape: `date`, `draftId`, `from`, `messageId`, `snippet`, `subject`, `threadId`, `to`. Note the two distinct identifiers — **`draftId`** is what `draft-update` and `draft-delete` take; **`messageId`** is what `read` takes. Passing one where the other belongs fails or returns the wrong record.
 
-**`draft-update` returns a NEW `draftId`** (it deletes and recreates). Any ID you noted earlier is dead the moment you update — re-list before a second update, and never cache a draft ID across edits.
+**`draft-update` returns a NEW `draftId`** (it makes the new draft, then deletes the old one). Any ID you noted earlier is dead the moment you update — re-list before a second update, and never cache a draft ID across edits.
 
 ## Replying to someone: the house style (verbatim quotes, styled, one command)
 

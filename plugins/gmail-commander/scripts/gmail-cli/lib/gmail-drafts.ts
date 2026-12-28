@@ -18,7 +18,7 @@ import { splitInlineQuotes } from "./inline-quotes.ts";
 import {
   assertMessageNotPrivate,
   loadPrivateAddresses,
-  screenThreads,
+  screenItems,
   screening,
 } from "./private-addresses.ts";
 import { clientThreadSource, reportWithheld } from "./gmail.ts";
@@ -373,21 +373,17 @@ export async function listDrafts(
 
   const listed = (res.data.drafts ?? []).filter((d) => d.id);
   // Private addresses: a draft in a private thread is left out before its metadata is fetched.
-  let drafts = listed;
-  let unchecked = 0;
-  if (screening(list)) {
-    const screened = await screenThreads(clientThreadSource(client), listed.map((d) => d.message?.threadId ?? ""), list);
-    unchecked = listed.filter((d) => !d.message?.threadId || screened.unchecked.has(d.message.threadId)).length;
-    drafts = listed.filter((d) => d.message?.threadId && !screened.private.has(d.message.threadId) && !screened.unchecked.has(d.message.threadId));
-  }
+  const screened = await screenItems(clientThreadSource(client), listed, (d) => d.message ?? {}, list);
 
-  const shown = await Promise.all(
-    drafts.map(async (d) => {
+  const details = await Promise.all(
+    screened.shown.map(async (d) => {
       const detail = await client.users.drafts.get({
         userId: "me",
         id: d.id!,
         format: "metadata",
       });
+      // A draft keeps its id when it is edited, but its message gets a new one: only the version checked is shown.
+      if (screening(list) && detail.data.message?.id !== d.message?.id) return null;
       const headers = detail.data.message?.payload?.headers ?? [];
       const getH = (name: string) =>
         headers.find((h) => h.name?.toLowerCase() === name.toLowerCase())?.value ?? "";
@@ -404,7 +400,8 @@ export async function listDrafts(
       };
     })
   );
-  onWithheld(listed.length - shown.length - unchecked, unchecked);
+  const shown = details.filter((d): d is DraftSummary => d !== null);
+  onWithheld(screened.withheld, screened.unchecked + details.length - shown.length);
   return shown;
 }
 
@@ -426,23 +423,22 @@ export async function deleteDraft(
 /**
  * Update (replace) an existing Gmail draft
  *
- * Deletes the old draft and creates a new one in the same thread.
- * Gmail API's drafts.update replaces the entire message, so this
- * delete-then-create approach is equivalent and simpler.
+ * Gmail API's drafts.update replaces the entire message and refuses threaded drafts, so the new draft
+ * is made first and the old one deleted after it: whatever fails, a draft is left.
  */
 export async function updateDraft(
   client: gmail_v1.Gmail,
   draftId: string,
   options: DraftOptions
 ): Promise<DraftResult> {
-  // Refuse a bad body (a stray or unmarked inline quotation) BEFORE the delete,
-  // or the old draft would be gone and no replacement made.
-  renderDraftBodies(options.body);
-  // The same for a reply that will be refused: the old draft must not be gone when the thread cannot be checked.
-  if (options.replyToMessageId) await assertMessageNotPrivate(clientThreadSource(client), options.replyToMessageId, loadPrivateAddresses());
-  // Delete old draft then create replacement
-  await client.users.drafts.delete({ userId: "me", id: draftId });
-  return createDraft(client, options);
+  const created = await createDraft(client, options);
+  if (!created.draftId) throw new Error(`Gmail did not confirm the new draft; the old draft ${draftId} was kept`);
+  try {
+    await deleteDraft(client, draftId);
+  } catch {
+    throw new Error(`the new draft ${created.draftId} was made, but the old draft ${draftId} could not be deleted; delete it before anything is sent`);
+  }
+  return created;
 }
 
 /**

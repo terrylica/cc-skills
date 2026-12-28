@@ -2,7 +2,7 @@
 // vendored Google client (the CLI) and gmail-draft.ts's own api() (the raw REST scripts). Made-up data only.
 //
 // Run: bun test plugins/gmail-commander/scripts/private-threads.test.ts
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,7 +13,8 @@ import { readEmailWithImages } from "./gmail-cli/lib/gmail-images.ts";
 import { createDraft, listDrafts, updateDraft } from "./gmail-cli/lib/gmail-drafts.ts";
 import * as P from "./gmail-cli/lib/private-addresses.ts";
 import { api } from "./gmail-draft.ts";
-import { withoutPrivateThreads } from "./lingering-drafts.ts";
+import { listDraftMeta, withoutPrivateThreads } from "./lingering-drafts.ts";
+import { startFakeGmail, type Failing, type Msg } from "./testing/fake-gmail.ts";
 
 const CUT = "2026-12-20T00:00:00Z";
 const AT = Date.parse(CUT);
@@ -21,89 +22,8 @@ const OWNER = "owner@example.com"; // listed with the cut-off
 const BOSS = "boss@example.com"; // listed without one
 const SECRET = "Quiet matter"; // the subject and text no refusal may repeat
 
-interface Msg {
-  id: string;
-  thread?: string;
-  from?: string;
-  to?: string;
-  date?: number | null;
-  body?: string;
-  /** An HTML-only message, with a snippet that shows nothing. */
-  html?: string;
-  refs?: string;
-}
-interface Failing {
-  /** Which requests fail: a reply-link lookup, or a thread fetched in this format. */
-  on: "links" | "metadata" | "minimal" | "full" | "message";
-  status: number;
-  /** How many of them fail; the rest are answered. */
-  times?: number;
-  headers?: Record<string, string>;
-  body?: unknown;
-}
-
-let msgs: Msg[] = [];
-let failing: Failing | undefined;
-let atOnce = Number.POSITIVE_INFINITY;
-let failures = 0;
-let running = 0;
-let peak = 0;
-let requests: string[] = [];
-
-const shape = (m: Msg, format: string) => ({
-  id: m.id,
-  threadId: m.thread ?? "t",
-  ...(m.date === null ? {} : { internalDate: String(m.date ?? AT + 5) }),
-  snippet: (m.html ? "see below" : (m.body ?? SECRET)).slice(0, 60),
-  payload: {
-    mimeType: m.html ? "text/html" : "text/plain",
-    headers: [
-      { name: "From", value: m.from ?? "Ann <ann@example.net>" },
-      { name: "To", value: m.to ?? "me@example.net" },
-      { name: "Subject", value: SECRET },
-      { name: "Message-ID", value: `<${m.id}@mail.example.net>` },
-      ...(m.refs ? [{ name: "References", value: m.refs }] : []),
-    ],
-    ...(format === "full" ? { body: { data: Buffer.from(m.html ?? m.body ?? SECRET).toString("base64url") } } : {}),
-  },
-});
-
-const server = Bun.serve({
-  port: 0,
-  async fetch(req) {
-    const url = new URL(req.url);
-    const path = url.pathname.split("/me/")[1] ?? "";
-    const format = url.searchParams.get("format") ?? "full";
-    const rfc = url.searchParams.get("q")?.match(/^rfc822msgid:(.+)@/)?.[1];
-    const [kind, id] = path.split("/");
-    const what = rfc ? "links" : kind === "threads" ? format : kind === "messages" && id ? "message" : path;
-    requests.push(req.method === "GET" ? what : `${req.method} ${path}`);
-    peak = Math.max(peak, ++running);
-    try {
-      if (running > atOnce || (failing?.on === what && failures < (failing.times ?? Infinity))) {
-        failures++;
-        if (failing?.status === 204) return new Response(null, { status: 204 });
-        const body = failing?.body ?? { error: { code: failing?.status ?? 429, message: "no" } };
-        return Response.json(body, { status: failing?.status ?? 429, headers: failing?.headers ?? {} });
-      }
-      await Bun.sleep(5);
-      if (req.method !== "GET") return Response.json({ id: "r2", message: { id: "new", threadId: "t" } });
-      if (kind === "drafts") return Response.json(id ? { id, message: shape(msgs[0]!, format) } : { drafts: [{ id: "r1", message: { id: "a", threadId: "t" } }] });
-      if (kind === "messages" && !id) {
-        const found = msgs.filter((m) => !rfc || m.id === rfc).map((m) => ({ id: m.id, threadId: m.thread ?? "t" }));
-        // As Gmail does: a lookup that finds nothing has no content at all, not an empty list.
-        return found.length > 0 ? Response.json({ messages: found }) : new Response(null, { status: 204 });
-      }
-      if (kind === "threads") return Response.json({ messages: msgs.filter((m) => (m.thread ?? "t") === id).map((m) => shape(m, format)) });
-      const m = msgs.find((x) => x.id === id);
-      return m ? Response.json(shape(m, format)) : Response.json({ error: { code: 404, message: "Not Found" } }, { status: 404 });
-    } finally {
-      running--;
-    }
-  },
-});
-const base = `http://localhost:${server.port}`;
-const client = gmail({ version: "v1", rootUrl: `${base}/` } as never) as Parameters<typeof readEmail>[0];
+const g = startFakeGmail({ subject: SECRET, date: AT + 5 });
+const client = gmail({ version: "v1", rootUrl: `${g.base}/` } as never) as Parameters<typeof readEmail>[0];
 
 const realFetch = globalThis.fetch;
 const savedList = process.env[P.PRIVATE_ADDRESSES_ENV];
@@ -116,26 +36,18 @@ beforeAll(() => {
   // api() names Gmail's host itself: send it to the fake server, and let nothing leave this machine.
   globalThis.fetch = ((input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
-    if (url.hostname !== "gmail.googleapis.com" && url.origin !== base) throw new Error(`blocked ${url.hostname}`);
-    return realFetch(`${base}${url.pathname}${url.search}`, init);
+    if (url.hostname !== "gmail.googleapis.com" && url.origin !== g.base) throw new Error(`blocked ${url.hostname}`);
+    return realFetch(`${g.base}${url.pathname}${url.search}`, init);
   }) as typeof fetch;
 });
 afterAll(() => {
   globalThis.fetch = realFetch;
   if (savedList === undefined) delete process.env[P.PRIVATE_ADDRESSES_ENV];
   else process.env[P.PRIVATE_ADDRESSES_ENV] = savedList;
-  server.stop(true);
+  g.stop();
   rmSync(dir, { recursive: true, force: true });
 });
-const reset = () => {
-  failures = running = peak = 0;
-  requests = [];
-};
-beforeEach(() => {
-  failing = undefined;
-  atOnce = Number.POSITIVE_INFINITY;
-  reset();
-});
+beforeEach(() => g.reset());
 
 type Answer = "shown" | "private" | "unchecked" | "error";
 
@@ -165,14 +77,17 @@ const PATHS: Record<string, () => Promise<Answer>> = {
   [REST]: direct(() => P.assertMessageNotPrivate(rest(), "a", P.loadPrivateAddresses())),
 };
 
-const everyPath = async (want: Answer) => {
+const everyPath = async (want: Answer, paths = PATHS) => {
   const got: Record<string, Answer> = {};
-  for (const [name, run] of Object.entries(PATHS)) {
-    reset();
+  for (const [name, run] of Object.entries(paths)) {
+    g.forget();
+    g.drafts = [{ id: "r1", msg: g.msgs[0]! }];
     got[name] = await run();
   }
-  expect(got).toEqual(Object.fromEntries(Object.keys(PATHS).map((n) => [n, want])));
+  expect(got).toEqual(Object.fromEntries(Object.keys(paths).map((n) => [n, want])));
 };
+/** For the slow retry cases: a direct read and a list with the Google client, and the REST scripts. */
+const eachClient = (want: Answer) => everyPath(want, { read: PATHS.read!, search: PATHS.search!, [REST]: PATHS[REST]! });
 
 const a: Msg = { id: "a" };
 const refs = (n: number) => Array.from({ length: n }, (_, i) => `<old${i}@mail.example.net>`).join(" ");
@@ -193,7 +108,7 @@ describe("every path gives the same answer for the same thread", () => {
   // Search and export list every message, so a linked thread that is private itself is counted there too.
   for (const [name, thread, want] of cases) {
     test(name, async () => {
-      msgs = thread;
+      g.msgs = thread;
       await everyPath(want);
     });
   }
@@ -210,20 +125,20 @@ describe("one mention in the text of another message hides the whole conversatio
   };
   for (const [name, m] of Object.entries(mentions)) {
     test(name, async () => {
-      msgs = [a, { id: "b" }, { id: "p", ...m }];
+      g.msgs = [a, { id: "b" }, { id: "p", ...m }];
       await everyPath("private");
     });
   }
 
   test("a mention of a cut-off address in the text hides nothing", async () => {
-    msgs = [a, { id: "p", date: AT - 9, body: `${long}\nPlease ask ${OWNER} about it.` }];
+    g.msgs = [a, { id: "p", date: AT - 9, body: `${long}\nPlease ask ${OWNER} about it.` }];
     await everyPath("shown");
   });
 
   test("a draft in such a conversation is not compared, listed or pruned", async () => {
-    msgs = [a, { id: "p", ...mentions["a sentence"] }, { id: "c", thread: "open" }];
-    const drafts = ["t", "open"].map((threadId, i) => ({ id: `r${i}`, threadId, from: "", to: "", cc: "", subject: "", date: 1 }));
-    const kept = await withoutPrivateThreads(drafts, (ids) => P.privateThreads(rest(), ids, P.loadPrivateAddresses()));
+    g.msgs = [a, { id: "p", ...mentions["a sentence"] }, { id: "c", thread: "open" }];
+    const drafts = ["t", "open"].map((threadId, i) => ({ id: `r${i}`, messageId: i ? "c" : "a", threadId, from: "", to: "", cc: "", subject: "", date: 1 }));
+    const kept = await withoutPrivateThreads(drafts, (refs) => P.privateThreadsOrThrow(rest(), refs, P.loadPrivateAddresses()));
     expect(kept.map((d) => d.threadId)).toEqual(["open"]);
   });
 });
@@ -233,16 +148,16 @@ describe("the text is fetched only when a rule needs it, and once", () => {
     const saved = process.env[P.PRIVATE_ADDRESSES_ENV];
     writeFileSync(join(dir, "cut-only.txt"), `${OWNER} before ${CUT}\n`);
     process.env[P.PRIVATE_ADDRESSES_ENV] = join(dir, "cut-only.txt");
-    msgs = [{ ...a, refs: refs(1) }, { id: "b" }];
+    g.msgs = [{ ...a, refs: refs(1) }, { id: "b" }];
     try {
       for (const [name, want] of [
         ["read", ["message", "metadata", "links", "minimal", "message"]],
         ["search", ["messages", "metadata", "links", "minimal", "message", "message"]],
         [REST, ["message", "metadata", "links", "minimal"]],
       ] as Array<[string, string[]]>) {
-        reset();
+        g.forget();
         await PATHS[name]!();
-        expect(requests).toEqual(want);
+        expect(g.requests).toEqual(want);
       }
     } finally {
       process.env[P.PRIVATE_ADDRESSES_ENV] = saved;
@@ -251,25 +166,25 @@ describe("the text is fetched only when a rule needs it, and once", () => {
 
   test("with an address without a cut-off, one more request, also when the reply line needs the text", async () => {
     for (const to of ["me@example.net", "info@example.org"]) {
-      msgs = [{ ...a, to }, { id: "b" }];
-      reset();
+      g.msgs = [{ ...a, to }, { id: "b" }];
+      g.forget();
       expect(await PATHS[REST]!()).toBe("shown");
-      expect(requests).toEqual(["message", "metadata", "minimal", "full"]);
+      expect(g.requests).toEqual(["message", "metadata", "minimal", "full"]);
     }
   });
 
   test("a thread its headers or snippets hide never has its text fetched", async () => {
     for (const p of [{ id: "p", from: BOSS }, { id: "p", body: BOSS }]) {
-      msgs = [a, p];
-      reset();
+      g.msgs = [a, p];
+      g.forget();
       expect(await PATHS.read!()).toBe("private");
-      expect(requests).not.toContain("full");
+      expect(g.requests).not.toContain("full");
     }
   });
 
   test("a failed text fetch is unchecked for an address without a cut-off too", async () => {
-    msgs = [a];
-    failing = { on: "full", status: 403 };
+    g.msgs = [a];
+    g.failing = { on: "full", status: 403 };
     await everyPath("unchecked");
   });
 
@@ -281,7 +196,7 @@ describe("the text is fetched only when a rule needs it, and once", () => {
       [[a, { id: "p", html: BOSS }], "text"],
       [[{ ...a, to: "info@example.org", body: "Please keep NO AI in the subject line" }], "reply line"],
     ] as Array<[Msg[], string]>) {
-      msgs = thread;
+      g.msgs = thread;
       await expect(readEmail(client, "a")).rejects.toMatchObject({ rule });
     }
   });
@@ -289,18 +204,18 @@ describe("the text is fetched only when a rule needs it, and once", () => {
 
 describe("a reply link to a message this mailbox does not hold (Gmail answers 204) hides nothing", () => {
   test("on all lookups", async () => {
-    msgs = [{ ...a, refs: refs(3) }];
+    g.msgs = [{ ...a, refs: refs(3) }];
     await everyPath("shown");
-    expect(requests.filter((r) => r === "links")).toHaveLength(3); // an answer, so never asked again
+    expect(g.requests.filter((r) => r === "links")).toHaveLength(3); // an answer, so never asked again
   });
 
   test("on some lookups", async () => {
-    msgs = [{ ...a, refs: `${refs(3)} <b@mail.example.net>` }, { id: "b", thread: "older" }];
+    g.msgs = [{ ...a, refs: `${refs(3)} <b@mail.example.net>` }, { id: "b", thread: "older" }];
     await everyPath("shown");
   });
 
   test("beside a link to a private thread, that thread decides", async () => {
-    msgs = [{ ...a, refs: `${refs(3)} <p@mail.example.net>` }, { id: "p", thread: "old", from: BOSS }];
+    g.msgs = [{ ...a, refs: `${refs(3)} <p@mail.example.net>` }, { id: "p", thread: "old", from: BOSS }];
     await everyPath("private");
   });
 });
@@ -314,23 +229,23 @@ describe("a passing failure is retried by one rule, so it changes no answer", ()
     ["one 429 on the body fetch of a no-ai-domain thread", { on: "full", status: 429, times: 1 }],
   ] as Array<[string, Failing]>) {
     test(name, async () => {
-      msgs = [{ ...a, to: "info@example.org", refs: refs(1) }];
-      failing = f;
-      await everyPath("shown");
+      g.msgs = [{ ...a, to: "info@example.org", refs: refs(1) }];
+      g.failing = f;
+      await eachClient("shown");
     });
   }
 
   test("a private thread stays private when a lookup fails first", async () => {
-    msgs = [{ ...a, refs: "<p@mail.example.net>" }, { id: "p", thread: "old", from: BOSS }];
-    failing = { on: "links", status: 429, times: 1 };
-    await everyPath("private");
+    g.msgs = [{ ...a, refs: "<p@mail.example.net>" }, { id: "p", thread: "old", from: BOSS }];
+    g.failing = { on: "links", status: 429, times: 1 };
+    await eachClient("private");
   });
 
   test("30 reply links stay within the request limit, where 30 at once would be refused", async () => {
-    msgs = [{ ...a, refs: refs(30) }];
-    atOnce = 20;
-    await everyPath("shown");
-    expect(peak).toBeLessThanOrEqual(8);
+    g.msgs = [{ ...a, refs: refs(30) }];
+    g.atOnce = 20;
+    await eachClient("shown");
+    expect(g.peak).toBeLessThanOrEqual(8);
   });
 });
 
@@ -346,95 +261,307 @@ describe("a thread that cannot be checked is refused everywhere, and never calle
     ["a reply link, with a Retry-After longer than we wait", { on: "links", status: 429, headers: { "retry-after": "60" } }],
   ] as Array<[string, Failing]>) {
     test(name, async () => {
-      msgs = [{ ...a, to: "info@example.org", refs: refs(1) }];
-      failing = f;
+      g.msgs = [{ ...a, to: "info@example.org", refs: refs(1) }];
+      g.failing = f;
       await everyPath("unchecked");
     });
   }
 
   test("an empty answer for the message itself", async () => {
-    msgs = [a];
-    failing = { on: "message", status: 204 };
+    g.msgs = [a];
+    g.failing = { on: "message", status: 204 };
     for (const name of ["read", "gmail draft --reply-to", REST]) {
       expect(await PATHS[name]!()).toBe("unchecked");
     }
   });
 
-  test("a later answer that lacks a message of the thread", async () => {
-    msgs = [a, { id: "b" }];
-    const src = rest();
-    const snippets = src.snippets;
-    src.snippets = async (t) => (await snippets(t)).slice(1);
-    expect(await direct(() => P.assertMessageNotPrivate(src, "a", P.loadPrivateAddresses()))()).toBe("unchecked");
-  });
-
-  test("a text answer in which one message has no content", () => {
-    expect(() => P.messageTexts([{ payload: {} }, {}])).toThrow(P.EmptyAnswerError);
-  });
-
   test("nothing of such a message is fetched for display", async () => {
-    msgs = [{ ...a, refs: refs(1) }];
-    failing = { on: "links", status: 403 };
+    g.msgs = [{ ...a, refs: refs(1) }];
+    g.failing = { on: "links", status: 403 };
     await PATHS.search!();
-    expect(requests).toEqual(["messages", "metadata", "links"]);
+    expect(g.requests).toEqual(["messages", "metadata", "links"]);
   });
 
   test("a private linked thread decides even when another lookup fails", async () => {
-    msgs = [{ ...a, refs: `<p@mail.example.net> ${refs(1)}` }, { id: "p", thread: "old", from: BOSS }];
+    g.msgs = [{ ...a, refs: `<p@mail.example.net> ${refs(1)}` }, { id: "p", thread: "old", from: BOSS }];
     const src = rest();
-    const lookup = src.threadsOfMessageId;
-    src.threadsOfMessageId = (id) => (id.startsWith("old0") ? Promise.reject(new Error("no")) : lookup(id));
+    const lookup = src.linkedMessages;
+    src.linkedMessages = (id) => (id.startsWith("old0") ? Promise.reject(new Error("no")) : lookup(id));
     expect(await direct(() => P.assertMessageNotPrivate(src, "a", P.loadPrivateAddresses()))()).toBe("private");
   });
 });
 
 describe("the retries are bounded", () => {
   test("a lasting 429 is asked four times by each client, no more", async () => {
-    msgs = [{ ...a, refs: refs(1) }];
-    failing = { on: "links", status: 429 };
+    g.msgs = [{ ...a, refs: refs(1) }];
+    g.failing = { on: "links", status: 429 };
     for (const name of ["read", REST]) {
-      reset();
+      g.forget();
       expect(await PATHS[name]!()).toBe("unchecked");
-      expect(requests.filter((r) => r === "links")).toHaveLength(4);
+      expect(g.requests.filter((r) => r === "links")).toHaveLength(4);
     }
   });
 
   test("Retry-After is waited for, and one that does not fit ends the attempts", async () => {
-    msgs = [{ ...a, refs: refs(1) }];
-    failing = { on: "links", status: 429, times: 1, headers: { "retry-after": "1" } };
+    g.msgs = [{ ...a, refs: refs(1) }];
+    g.failing = { on: "links", status: 429, times: 1, headers: { "retry-after": "1" } };
     for (const name of ["read", REST]) {
-      reset();
+      g.forget();
       const start = performance.now();
       expect(await PATHS[name]!()).toBe("shown");
       expect(performance.now() - start).toBeGreaterThanOrEqual(990);
     }
-    failing = { on: "links", status: 429, headers: { "retry-after": "60" } };
-    reset();
+    g.failing = { on: "links", status: 429, headers: { "retry-after": "60" } };
+    g.forget();
     expect(await PATHS.read!()).toBe("unchecked");
-    expect(requests.filter((r) => r === "links")).toHaveLength(1);
+    expect(g.requests.filter((r) => r === "links")).toHaveLength(1);
   });
 
   test("a lasting error is not retried, and a message that does not exist keeps its own error", async () => {
-    msgs = [a];
-    failing = { on: "metadata", status: 403 };
+    g.msgs = [a];
+    g.failing = { on: "metadata", status: 403 };
     await PATHS.read!();
-    expect(requests.filter((r) => r === "metadata")).toHaveLength(1);
-    failing = undefined;
+    expect(g.requests.filter((r) => r === "metadata")).toHaveLength(1);
+    g.failing = undefined;
     await expect(readEmail(client, "gone")).rejects.toThrow("Not Found");
   });
 });
 
+describe("every answer must be about the same messages", () => {
+  const b: Msg = { id: "b" };
+  const at = (stage: string, edit: (messages: Array<{ id?: string }>) => void) => {
+    g.change = (what, answer) => {
+      if (what === stage) edit(answer.messages);
+      return answer;
+    };
+  };
+  for (const stage of ["minimal", "full"]) {
+    test(`another message in place of one, in the ${stage} answer`, async () => {
+      g.msgs = [a, b];
+      at(stage, (m) => (m[1]!.id = "z"));
+      await everyPath("unchecked");
+    });
+    test(`one message more in the ${stage} answer, from a private sender`, async () => {
+      g.msgs = [a, b];
+      at(stage, (m) => m.push({ ...m[1], id: "p" }));
+      await everyPath("unchecked");
+    });
+    test(`one message less, or one without an id, in the ${stage} answer`, async () => {
+      g.msgs = [a, b];
+      at(stage, (m) => m.pop());
+      await everyPath("unchecked");
+      at(stage, (m) => delete m[1]!.id);
+      await everyPath("unchecked");
+    });
+  }
+  test("the message asked for is not in the thread's first answer", async () => {
+    g.msgs = [a, b];
+    at("metadata", (m) => m.shift());
+    await everyPath("unchecked");
+  });
+
+  test("a draft edited after the check is not shown", async () => {
+    g.msgs = [a];
+    g.drafts = [{ id: "r1", msg: a }];
+    g.change = (what, answer) => (what === "drafts/r1" ? { ...answer, message: { ...answer.message, id: "newer" } } : answer);
+    expect(await PATHS.drafts!()).toBe("unchecked");
+  });
+});
+
+describe("a text that did not arrive is fetched or refused, never taken as empty", () => {
+  const text = (type: string, body: unknown): Record<string, unknown> => ({ mimeType: "multipart/mixed", parts: [{ mimeType: "text/plain", body: { size: 2, data: "aGk" } }, { mimeType: type, body }] });
+  const cases: Array<[string, Record<string, unknown>, Answer]> = [
+    ["a large text part sent by id, with a mention", text("text/plain", { size: 40, attachmentId: "f-boss" }), "private"],
+    ["an attached calendar file without one", text("text/calendar", { size: 40, attachmentId: "f-plain" }), "shown"],
+    ["a text part whose content is empty when fetched", text("text/csv", { size: 40, attachmentId: "f-gone" }), "unchecked"],
+    ["a text part too large to fetch", text("text/csv", { size: 1e9, attachmentId: "f-plain" }), "unchecked"],
+    ["a text part with a size and nothing else", text("text/html", { size: 40 }), "unchecked"],
+    ["a text part of size 0", text("text/html", { size: 0 }), "shown"],
+    ["an attached PDF", text("application/pdf", { size: 40, attachmentId: "f-boss" }), "shown"],
+    ["a type in capitals", text("Text/Plain", { size: 16, data: Buffer.from(BOSS).toString("base64url") }), "private"],
+    ["an empty payload", {}, "unchecked"],
+    ["a multipart without parts", { mimeType: "Multipart/Mixed" }, "unchecked"],
+  ];
+  for (const [name, payload, want] of cases) {
+    test(name, async () => {
+      g.files = { "f-boss": `ask ${BOSS}`, "f-plain": "BEGIN:VCALENDAR" };
+      g.msgs = [a, { id: "p", payload }];
+      await everyPath(want);
+    });
+  }
+
+  test("a text part that cannot be fetched", async () => {
+    g.msgs = [a, { id: "p", payload: text("text/plain", { size: 40, attachmentId: "f-boss" }) }];
+    g.failing = { on: "attachment", status: 403 };
+    await everyPath("unchecked");
+  });
+});
+
+describe("the ordinary spellings of an address", () => {
+  const list = P.parsePrivateAddresses(`${BOSS}\n`);
+  test.each([
+    `*${BOSS}*`,
+    `**${BOSS}**`,
+    `_${BOSS}_`,
+    `'${BOSS}'`,
+    `"${BOSS}"`,
+    `\`${BOSS}\``,
+    `...${BOSS}...`,
+    `- ${BOSS}-`,
+    "boss&#64;example.com",
+    "boss&#x40;example&period;com",
+    "&#39;boss@example.com&#39;",
+    "x&amp;boss@example.com",
+    "boss%40example.com",
+    "https://x.example/?to=boss%40example.com&amp;s=1",
+    "https://x.example/?s=1&to=boss@example.com",
+    "%3Cboss%40example.com%3E",
+    "boss<b>@example.com</b>",
+    "<b>boss</b>@example<wbr>.com",
+    "boss\u200b@example.com",
+    "*boss+news@example.com*",
+  ])("%p is the address", (t) => expect(P.textIsPrivate(t, list)).toBe(true));
+  test.each([
+    "coboss@example.com",
+    "co_boss@example.com",
+    "co-boss@example.com",
+    "co.boss@example.com",
+    "o'boss@example.com",
+    "boss@example.community",
+    "boss@example.com.example.net",
+    "boss@sub.example.com",
+    "boss at example.com",
+    "co<b>boss</b>&#64;example.net",
+    "boss%example.com",
+  ])("%p is another address, or none", (t) => expect(P.textIsPrivate(t, list)).toBe(false));
+
+  test("a long text without spaces costs little", () => {
+    const start = performance.now();
+    for (const t of ["a".repeat(2_000_000), "@".repeat(300_000), "<".repeat(300_000), "&#".repeat(300_000)]) expect(P.textIsPrivate(t, list)).toBe(false);
+    expect(performance.now() - start).toBeLessThan(5000);
+  });
+});
+
+describe("what a reply-link lookup may answer", () => {
+  const onLinks = (answer: (page: number) => unknown) => {
+    let page = 0;
+    g.change = (what, plain, url) => {
+      if (what !== "links") return plain;
+      page = url.searchParams.has("pageToken") ? page + 1 : 0;
+      return answer(page);
+    };
+  };
+  test("a blank 200 is no answer, a proper empty list is one", async () => {
+    g.msgs = [{ ...a, refs: refs(1) }];
+    onLinks(() => " ");
+    await everyPath("unchecked");
+    for (const empty of [{}, { messages: [] }]) {
+      onLinks(() => empty);
+      await everyPath("shown");
+    }
+  });
+
+  test("the private message on the second page decides", async () => {
+    g.msgs = [{ ...a, refs: refs(1) }, { id: "b", thread: "older" }, { id: "p", thread: "old", from: BOSS }];
+    onLinks((page) => (page ? { messages: [{ id: "p", threadId: "old" }] } : { messages: [{ id: "b", threadId: "older" }], nextPageToken: "2" }));
+    expect(await PATHS.read!()).toBe("private");
+    expect(await PATHS[REST]!()).toBe("private");
+  });
+
+  test("pages without an end, and a page that repeats, are not finished", async () => {
+    g.msgs = [{ ...a, refs: refs(1) }];
+    onLinks((page) => ({ nextPageToken: `${page + 1}` }));
+    await everyPath("unchecked");
+    onLinks(() => ({ nextPageToken: "same" }));
+    await everyPath("unchecked");
+  });
+
+  test("a linked message that is not in the thread it names", async () => {
+    g.msgs = [{ ...a, refs: refs(1) }, { id: "b", thread: "older" }];
+    onLinks(() => ({ messages: [{ id: "gone", threadId: "older" }] }));
+    for (const name of ["read", REST]) expect(await PATHS[name]!()).toBe("unchecked");
+  });
+});
+
+describe("one time budget for a whole run", () => {
+  const twice = async (between: () => void) => {
+    g.msgs = [{ ...a, refs: refs(1) }];
+    g.failing = { on: "links", status: 429 };
+    const checks = P.screeningRun();
+    const check = () => P.assertMessageNotPrivate(rest(), "a", P.loadPrivateAddresses(), checks).catch(refusal);
+    expect(await check()).toBe("unchecked");
+    between();
+    g.forget();
+    expect(await check()).toBe("unchecked");
+    return g.requests.filter((r) => r === "links").length;
+  };
+  test("a second check gets no new ten seconds", async () => {
+    try {
+      expect(await twice(() => setSystemTime(Date.now() + P.RETRY_WINDOW_MS))).toBe(1);
+    } finally {
+      setSystemTime();
+    }
+  });
+
+  test("a wait that ends after the budget is not followed by a request", async () => {
+    g.msgs = [{ ...a, refs: refs(1) }];
+    g.failing = { on: "links", status: 429 };
+    try {
+      const late = setTimeout(() => setSystemTime(Date.now() + P.RETRY_WINDOW_MS + 1), 150); // during the first wait
+      expect(await PATHS[REST]!()).toBe("unchecked");
+      clearTimeout(late);
+      expect(g.requests.filter((r) => r === "links")).toHaveLength(1);
+    } finally {
+      setSystemTime();
+    }
+  });
+});
+
+describe("replacing a draft never loses it", () => {
+  const update = () => updateDraft(client, "r1", { to: "ann@example.net", from: "me@example.net", subject: "s", body: "b", replyToMessageId: "a" });
+  const writes = () => g.requests.filter((r) => /^(DELETE|POST)/.test(r));
+  beforeEach(() => {
+    g.msgs = [a];
+    g.drafts = [{ id: "r1", msg: { id: "d" } }];
+  });
+  test("the new draft is made first", async () => {
+    await update();
+    expect(writes()).toEqual(["POST drafts", "DELETE drafts/r1"]);
+  });
+  test("the old one stays when the reply can no longer be read, or the new one cannot be made", async () => {
+    // The check passes; the request for the reply's own headers right after it fails.
+    g.change = (what, answer) => {
+      if (what === "full") g.failing = { on: "message", status: 403 };
+      return answer;
+    };
+    await expect(update()).rejects.toThrow();
+    g.change = undefined;
+    g.failing = { on: "POST", status: 500 };
+    await expect(update()).rejects.toThrow();
+    expect(g.drafts.map((d) => d.id)).toEqual(["r1"]);
+  });
+  test("an old one that cannot be deleted is named", async () => {
+    g.failing = { on: "DELETE", status: 403 };
+    await expect(update()).rejects.toThrow("old draft r1 could not be deleted");
+  });
+});
+
+test("the Drafts folder is not read for ever when a page repeats", async () => {
+  const pages = async (path: string) => (path.startsWith("drafts?") ? { drafts: [], nextPageToken: "same" } : {});
+  await expect(listDraftMeta(pages)).rejects.toThrow("repeated a page");
+});
+
 describe("what follows from an unchecked thread", () => {
   test("draft-update keeps the old draft", async () => {
-    msgs = [{ ...a, refs: refs(1) }];
-    failing = { on: "links", status: 403 };
+    g.msgs = [{ ...a, refs: refs(1) }];
+    g.failing = { on: "links", status: 403 };
     await expect(updateDraft(client, "r1", { to: "ann@example.net", subject: "s", body: "b", replyToMessageId: "a" })).rejects.toMatchObject({ exitCode: 7 });
-    expect(requests.filter((r) => /^(DELETE|POST)/.test(r))).toEqual([]);
+    expect(g.requests.filter((r) => /^(DELETE|POST)/.test(r))).toEqual([]);
   });
 
   test("the draft comparisons stop instead of reporting a clean folder", async () => {
-    msgs = [{ ...a, refs: refs(1) }];
-    failing = { on: "links", status: 403 };
-    await expect(P.privateThreadsOrThrow(rest(), ["t"], P.loadPrivateAddresses())).rejects.toThrow("1 draft thread left out: could not be checked");
+    g.msgs = [{ ...a, refs: refs(1) }];
+    g.failing = { on: "links", status: 403 };
+    await expect(P.privateThreadsOrThrow(rest(), [{ id: "a", threadId: "t" }], P.loadPrivateAddresses())).rejects.toThrow("1 draft thread left out: could not be checked");
   });
 });

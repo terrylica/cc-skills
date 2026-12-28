@@ -33,8 +33,8 @@
  * 3 drafts linger (listed; re-run with --prune to delete them) · 6 private-address list unreadable.
  */
 import { accessToken, api } from "./gmail-draft.ts";
-import { auditDrafts, describe, listDraftMeta, withoutPrivateThreads, type DraftMeta } from "./lingering-drafts.ts";
-import { PRIVATE_LIST_EXIT, loadPrivateAddresses, privateThreadsOrThrow, restThreadSource, withheldLine, type PrivateAddresses } from "./gmail-cli/lib/private-addresses.ts";
+import { auditScreened, describe, listDraftMeta, type DraftMeta } from "./lingering-drafts.ts";
+import { PRIVATE_LIST_EXIT, loadPrivateAddresses, privateThreadsOrThrow, restThreadSource, screeningRun, withheldLine, type PrivateAddresses } from "./gmail-cli/lib/private-addresses.ts";
 
 export const USAGE = "usage: gmail-drafts-audit.ts --account <tokenbase> [--keep <id>[,<id>...]]... [--keep-file <file>]... [--prune]";
 
@@ -95,26 +95,16 @@ if (import.meta.main) {
     console.error(`could not read the Drafts folder: ${(e as Error).message}`);
     process.exit(2);
   }
-  const audited = auditDrafts(drafts, keep);
-  // Private addresses: a finding in a private thread (or superseded BY a draft in one) is neither
-  // listed nor pruned; only the count is reported.
-  const screen = (threadIds: string[]) => privateThreadsOrThrow(restThreadSource(call), threadIds, privateList);
-  let shownThreads: Set<string | undefined>;
+  // Private addresses: a private draft is neither compared, listed nor pruned; only the count is reported.
+  let found: Awaited<ReturnType<typeof auditScreened>>;
   try {
-    shownThreads = new Set(
-      (await withoutPrivateThreads([...audited.superseded.flatMap((x) => [x.draft, x.by]), ...audited.outOfPlay], screen)).map((d) => d.threadId),
-    );
+    const checks = screeningRun(); // one time budget for both screenings
+    found = await auditScreened(drafts, keep, (refs) => privateThreadsOrThrow(restThreadSource(call), refs, privateList, checks));
   } catch (e) {
     console.error(`could not check the Drafts folder, nothing was listed or deleted: ${(e as Error).message}`);
     process.exit(2);
   }
-  const found = {
-    ...audited,
-    superseded: audited.superseded.filter((x) => shownThreads.has(x.draft.threadId) && shownThreads.has(x.by.threadId)),
-    outOfPlay: audited.outOfPlay.filter((d) => shownThreads.has(d.threadId)),
-  };
-  const withheld =
-    drafts.filter((d) => d.private).length + audited.superseded.length - found.superseded.length + audited.outOfPlay.length - found.outOfPlay.length;
+  const { withheld } = found;
   if (withheld > 0) console.error(withheldLine(withheld, "draft"));
   const flagged = [...found.superseded.map((s) => s.draft), ...found.outOfPlay];
   const pruned: string[] = [];

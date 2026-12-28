@@ -144,7 +144,9 @@ import {
   loadPrivateAddresses,
   privateThreadsOrThrow,
   restThreadSource,
+  screeningRun,
   withheldLine,
+  type MessageRef,
   type PrivateAddresses,
 } from "./gmail-cli/lib/private-addresses.ts";
 import { GITHUB_LOGIN, GITHUB_REPO_SLUG, prepareGithubLinks } from "./github-links.ts";
@@ -352,10 +354,7 @@ export async function api(at: string, path: string, method = "GET", body?: unkno
   const init: RequestInit = { method, headers: { Authorization: `Bearer ${at}`, "content-type": "application/json" } };
   if (body !== undefined) init.body = JSON.stringify(body);
   const res = await fetch(`https://gmail.googleapis.com/gmail/v1/users/me/${path}`, init);
-  if (!res.ok) {
-    const text = await res.text();
-    throw gmailHttpError(`${method} ${path} → ${res.status}: ${text.slice(0, 300)}`, res, text);
-  }
+  if (!res.ok) throw await gmailHttpError(res, method);
   return method === "DELETE" ? {} : gmailJson(res);
 }
 
@@ -1502,7 +1501,9 @@ if (import.meta.main) {
     process.exit(PRIVATE_LIST_EXIT);
   }
   const at = await accessToken(args.account);
-  const screenThreads = (threadIds: string[]) => privateThreadsOrThrow(restThreadSource((path) => api(at, path)), threadIds, privateList);
+  const source = restThreadSource((path) => api(at, path));
+  const checks = screeningRun(); // one time budget for every check of this run
+  const screenThreads = (refs: MessageRef[]) => privateThreadsOrThrow(source, refs, privateList, checks);
 
   let threadId: string | undefined;
   let subject = args.subject;
@@ -1512,7 +1513,7 @@ if (import.meta.main) {
   if (args.replyTo) {
     // Refuse to reply into a private thread, decided from its metadata before the parent is read.
     try {
-      await assertMessageNotPrivate(restThreadSource((path) => api(at, path)), args.replyTo, privateList);
+      await assertMessageNotPrivate(source, args.replyTo, privateList, checks);
     } catch (e) {
       if (!(e instanceof PrivateMessageError || e instanceof UncheckedThreadError)) throw e;
       console.error(e.message);

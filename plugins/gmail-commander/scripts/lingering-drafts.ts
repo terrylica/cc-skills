@@ -30,13 +30,15 @@
  * new email to an assistant (review finding, 2026-11-21).
  */
 
-import { SCREEN_HEADERS, headersArePrivate, withInternalDate, type PrivateAddresses } from "./gmail-cli/lib/private-addresses.ts";
+import { SCREEN_HEADERS, headersArePrivate, withInternalDate, type MessageRef, type PrivateAddresses } from "./gmail-cli/lib/private-addresses.ts";
 
 /** What the checks need to know about one draft. `date` is Gmail's internalDate in ms. */
 export interface DraftMeta {
   /** Its own headers name a private address: never compared with, reported or flagged. */
   private?: boolean;
   id: string;
+  /** The id of the version these headers are from; an edited draft gets a new one. */
+  messageId?: string | undefined;
   threadId?: string | undefined;
   from: string;
   to: string;
@@ -131,15 +133,35 @@ export function auditDrafts(everyDraft: DraftMeta[], keep: Set<string> = new Set
 
 type Api = (path: string) => Promise<Record<string, unknown>>;
 
+/** Returns the private thread ids among those of the messages it is given (`privateThreadsOrThrow` over a ThreadSource). */
+export type Screen = (refs: MessageRef[]) => Promise<Set<string>>;
+
 /**
- * The drafts whose thread is not private, for a caller about to print or delete them. `screen`
- * returns the private thread ids among those it is given (`privateThreads` over a ThreadSource). A
- * draft with no thread id cannot be screened and is dropped.
+ * The drafts whose thread is not private, for a caller about to compare, print or delete them. A draft
+ * with no thread id cannot be screened and is dropped.
  */
-export async function withoutPrivateThreads(drafts: DraftMeta[], screen: (threadIds: string[]) => Promise<Set<string>>): Promise<DraftMeta[]> {
-  if (drafts.length === 0) return drafts;
-  const hidden = await screen(drafts.map((d) => d.threadId ?? ""));
-  return drafts.filter((d) => d.threadId && !hidden.has(d.threadId));
+export async function withoutPrivateThreads(drafts: DraftMeta[], screen: Screen): Promise<DraftMeta[]> {
+  const inThread = drafts.filter((d) => d.threadId);
+  if (inThread.length === 0) return [];
+  const hidden = await screen(inThread.map((d) => ({ id: d.messageId, threadId: d.threadId })));
+  return inThread.filter((d) => !hidden.has(d.threadId!));
+}
+
+/**
+ * `auditDrafts` with every draft that decides something screened: the kept ones before the comparison,
+ * because a private one must not lead to another draft, and the findings after it.
+ */
+export async function auditScreened(everyDraft: DraftMeta[], keep: Set<string>, screen: Screen): Promise<Audit & { withheld: number }> {
+  const kept = everyDraft.filter((d) => keep.has(d.id) && !d.private);
+  const open = new Set(await withoutPrivateThreads(kept, screen));
+  const drafts = everyDraft.map((d) => (keep.has(d.id) && !open.has(d) ? { ...d, private: true } : d));
+  const audit = auditDrafts(drafts, keep);
+  const rest = [...audit.superseded.flatMap((x) => [x.draft, x.by]), ...audit.outOfPlay].filter((d) => !keep.has(d.id));
+  const shown = new Set([...open, ...(await withoutPrivateThreads(rest, screen))].map((d) => d.id));
+  const superseded = audit.superseded.filter((x) => shown.has(x.draft.id) && shown.has(x.by.id));
+  const outOfPlay = audit.outOfPlay.filter((d) => shown.has(d.id));
+  const withheld = drafts.filter((d) => d.private).length + audit.superseded.length - superseded.length + audit.outOfPlay.length - outOfPlay.length;
+  return { ...audit, superseded, outOfPlay, withheld };
 }
 
 /** Hard ceiling on drafts read per run, so a huge Drafts folder cannot turn one draft into minutes. */
@@ -148,6 +170,7 @@ export const MAX_DRAFTS_SCANNED = 500;
 /** List every draft (paged) with the headers the checks need. Throws when Gmail cannot be read. */
 export async function listDraftMeta(api: Api, concurrency = 8, privateList: PrivateAddresses | null = null): Promise<DraftMeta[]> {
   const ids: string[] = [];
+  const seen = new Set<string>();
   let pageToken: string | undefined;
   do {
     const page = (await api(`drafts?maxResults=100${pageToken ? `&pageToken=${pageToken}` : ""}`)) as {
@@ -155,7 +178,9 @@ export async function listDraftMeta(api: Api, concurrency = 8, privateList: Priv
       nextPageToken?: string;
     };
     ids.push(...(page.drafts ?? []).map((d) => d.id));
+    if (page.nextPageToken && seen.has(page.nextPageToken)) throw new Error("Gmail repeated a page of the Drafts folder, so it could not be read to the end");
     pageToken = page.nextPageToken;
+    if (pageToken) seen.add(pageToken);
   } while (pageToken && ids.length < MAX_DRAFTS_SCANNED);
   // A partial read must never pass as clean: the earlier versions may be in the part not read.
   if (pageToken) throw new Error(`more than ${MAX_DRAFTS_SCANNED} drafts; only part of the Drafts folder could be checked`);
@@ -165,10 +190,10 @@ export async function listDraftMeta(api: Api, concurrency = 8, privateList: Priv
     const batch = ids.slice(i, i + concurrency);
     const got = await Promise.all(batch.map((id) => api(`drafts/${id}?format=metadata&${headers}`)));
     for (const d of got) {
-      const m = (d.message ?? {}) as { threadId?: string; internalDate?: string; payload?: { headers?: Array<{ name: string; value: string }> } };
+      const m = (d.message ?? {}) as { id?: string; threadId?: string; internalDate?: string; payload?: { headers?: Array<{ name: string; value: string }> } };
       const raw = m.payload?.headers ?? [];
       const h = Object.fromEntries(raw.map((x) => [x.name.toLowerCase(), x.value]));
-      const meta: DraftMeta = { id: d.id as string, threadId: m.threadId, from: h.from ?? "", to: h.to ?? "", cc: h.cc ?? "", subject: h.subject ?? "", date: Number(m.internalDate ?? 0) };
+      const meta: DraftMeta = { id: d.id as string, messageId: m.id, threadId: m.threadId, from: h.from ?? "", to: h.to ?? "", cc: h.cc ?? "", subject: h.subject ?? "", date: Number(m.internalDate ?? 0) };
       if (headersArePrivate(raw.length ? withInternalDate(raw, m.internalDate) : raw, privateList)) meta.private = true;
       out.push(meta);
     }

@@ -20,20 +20,20 @@ import { gmail } from "../vendor/googleapis-gmail.js";
 import type { gmail_v1 } from "@googleapis/gmail";
 import { getAuthClient } from "./auth.ts";
 import {
-  EmptyAnswerError,
-  UncheckedThreadError,
+  IncompleteAnswerError,
+  LINK_FIELDS,
   SCREEN_HEADERS,
+  UncheckedThreadError,
+  allLinkedMessages,
   assertMessageNotPrivate,
+  byMessage,
+  headersOf,
   loadPrivateAddresses,
-  messageTexts,
-  screenThreads,
   probeMessageId,
+  screenItems,
   screening,
-  linkedThreadIds,
-  withInternalDate,
   uncheckedLine,
   withheldLine,
-  type PrivateAddresses,
   type ThreadSource,
 } from "./private-addresses.ts";
 import type { Attachment, Email, InlineImage, ListOptions, SearchOptions, ExportOptions } from "./types.ts";
@@ -47,40 +47,28 @@ const ONE_TRY = { retry: false };
  * private message's snippet never reaches this process.
  */
 export function clientThreadSource(client: gmail_v1.Gmail): ThreadSource {
+  const thread = async (id: string, format: string, fields: string, more: { metadataHeaders?: string[] } = {}) =>
+    (await client.users.threads.get({ userId: "me", id, format, fields: `messages(${fields})`, ...more }, ONE_TRY)).data.messages;
   return {
-    async headers(threadId) {
-      const res = await client.users.threads.get({
-        userId: "me",
-        id: threadId,
-        format: "metadata",
-        metadataHeaders: SCREEN_HEADERS,
-        fields: "messages(id,internalDate,payload/headers)",
-      }, ONE_TRY);
-      return (res.data.messages ?? []).map((m) => (m.payload?.headers?.length ? withInternalDate(m.payload.headers, m.internalDate) : []));
+    headers: async (id) => byMessage(await thread(id, "metadata", "id,internalDate,payload/headers", { metadataHeaders: SCREEN_HEADERS }), headersOf),
+    snippets: async (id) => byMessage(await thread(id, "minimal", "id,snippet"), (m) => m.snippet ?? ""),
+    payloads: async (id) => byMessage(await thread(id, "full", "id,payload"), (m) => m.payload),
+    async attachment(messageId, id) {
+      return (await client.users.messages.attachments.get({ userId: "me", messageId, id, fields: "data" }, ONE_TRY)).data.data ?? "";
     },
-    async bodies(threadId) {
-      const res = await client.users.threads.get({ userId: "me", id: threadId, format: "full", fields: "messages(id,payload)" }, ONE_TRY);
-      return messageTexts(res.data.messages);
+    async threadOf(id) {
+      const { threadId } = (await client.users.messages.get({ userId: "me", id, format: "minimal", fields: "id,threadId" }, ONE_TRY)).data;
+      if (!threadId) throw new IncompleteAnswerError();
+      return threadId;
     },
-    async snippets(threadId) {
-      const res = await client.users.threads.get({ userId: "me", id: threadId, format: "minimal", fields: "messages(id,snippet)" }, ONE_TRY);
-      return (res.data.messages ?? []).map((m) => m.snippet ?? "");
-    },
-    async threadOf(messageId) {
-      const res = await client.users.messages.get({ userId: "me", id: messageId, format: "minimal", fields: "id,threadId" }, ONE_TRY);
-      if (!res.data.threadId) throw new Error(`message ${messageId} has no thread id; cannot screen it, so it is not shown`);
-      return res.data.threadId;
-    },
-    async threadsOfMessageId(rfcId) {
-      const res = await client.users.messages.list({
-        userId: "me",
-        q: `rfc822msgid:${rfcId}`,
-        includeSpamTrash: true,
-        maxResults: 10,
-        fields: "messages(id,threadId)",
-      }, ONE_TRY);
-      return linkedThreadIds(res.data);
-    },
+    linkedMessages: (rfcId) =>
+      allLinkedMessages(async (pageToken) => {
+        const res = await client.users.messages.list(
+          { userId: "me", q: `rfc822msgid:${rfcId}`, includeSpamTrash: true, maxResults: 100, fields: LINK_FIELDS, ...(pageToken ? { pageToken } : {}) },
+          ONE_TRY,
+        );
+        return res.status === 204 ? null : res.data;
+      }),
   };
 }
 
@@ -135,23 +123,8 @@ export function reportWithheld(count: number, unchecked = 0, noun = "message"): 
   if (unchecked > 0) console.error(uncheckedLine(unchecked, noun));
 }
 
-/**
- * Drop every listed message whose thread is private or could not be checked. Returns the ids to fetch
- * and how many were left out for each reason. With no list in force, returns every id untouched and makes no extra call.
- */
-async function screenListed(
-  client: gmail_v1.Gmail,
-  refs: gmail_v1.Schema$Message[],
-  list: PrivateAddresses | null,
-): Promise<{ ids: string[]; withheld: number; unchecked: number }> {
-  const all = refs.filter((m) => m.id);
-  if (!screening(list)) return { ids: all.map((m) => m.id!), withheld: 0, unchecked: 0 };
-  const screened = await screenThreads(clientThreadSource(client), all.map((m) => m.threadId ?? ""), list);
-  // A ref with no thread id cannot be screened, so it counts as unchecked.
-  const unchecked = all.filter((m) => !m.threadId || screened.unchecked.has(m.threadId)).length;
-  const kept = all.filter((m) => m.threadId && !screened.private.has(m.threadId) && !screened.unchecked.has(m.threadId));
-  return { ids: kept.map((m) => m.id!), withheld: all.length - kept.length - unchecked, unchecked };
-}
+/** The messages a list names. */
+const listed = (messages: gmail_v1.Schema$Message[] | undefined) => (messages ?? []).filter((m) => m.id);
 
 /**
  * Create authenticated Gmail API service
@@ -342,9 +315,9 @@ export async function listEmails(client: gmail_v1.Gmail, options: ListOptions): 
     ...(options.labelIds ? { labelIds: options.labelIds } : {}),
   });
 
-  const { ids, withheld, unchecked } = await screenListed(client, res.data.messages ?? [], list);
+  const { shown, withheld, unchecked } = await screenItems(clientThreadSource(client), listed(res.data.messages), (m) => m, list);
   (options.onWithheld ?? reportWithheld)(withheld, unchecked);
-  return fetchMessages(client, ids);
+  return fetchMessages(client, shown.map((m) => m.id!));
 }
 
 /**
@@ -358,9 +331,9 @@ export async function searchEmails(client: gmail_v1.Gmail, options: SearchOption
     maxResults: options.maxResults,
   });
 
-  const { ids, withheld, unchecked } = await screenListed(client, res.data.messages ?? [], list);
+  const { shown, withheld, unchecked } = await screenItems(clientThreadSource(client), listed(res.data.messages), (m) => m, list);
   (options.onWithheld ?? reportWithheld)(withheld, unchecked);
-  return fetchMessages(client, ids);
+  return fetchMessages(client, shown.map((m) => m.id!));
 }
 
 /**
@@ -382,7 +355,7 @@ export async function readEmail(client: gmail_v1.Gmail, messageId: string): Prom
     id: messageId,
     format: "full",
   });
-  if (screening(list) && !res.data.payload) throw new UncheckedThreadError(messageId, new EmptyAnswerError());
+  if (screening(list) && (!res.data.payload || res.data.id !== messageId)) throw new UncheckedThreadError(messageId, new IncompleteAnswerError());
   return formatMessage(res.data, true);
 }
 
@@ -410,8 +383,8 @@ export async function exportEmails(
     maxResults: options.maxResults,
   });
 
-  const screened = await screenListed(client, res.data.messages ?? [], list);
-  const messageIds = screened.ids;
+  const screened = await screenItems(clientThreadSource(client), listed(res.data.messages), (m) => m, list);
+  const messageIds = screened.shown.map((m) => m.id!);
   const emails: Email[] = [];
 
   for (let i = 0; i < messageIds.length; i++) {
