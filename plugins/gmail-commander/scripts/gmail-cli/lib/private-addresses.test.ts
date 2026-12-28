@@ -8,7 +8,7 @@
  * Run: `bun test` inside scripts/gmail-cli/
  */
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { gmail_v1 } from "@googleapis/gmail";
@@ -217,6 +217,104 @@ describe("the private-address file", () => {
   test("an empty list screens nothing", () => {
     const empty = parsePrivateAddresses("# nobody yet\n");
     expect(headersArePrivate([{ name: "From", value: OWNER_ONLY }], empty)).toBe(false);
+  });
+});
+
+// ── the required lines ───────────────────────────────────────────────────────────────────────────
+
+describe("the required-lines file beside the list", () => {
+  const DOMAIN_LINE = "no-ai-domain example.com";
+  const CUT_LINE = `${OWNER_ONLY} before 2026-12-28T00:00:00Z`;
+  let path: string;
+  const requires = (text: string) => writeFileSync(`${path}.required`, text);
+  const refusal = (): string => {
+    let err: unknown;
+    try {
+      loadPrivateAddresses(path);
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeInstanceOf(PrivateListError);
+    expect((err as PrivateListError).exitCode).toBe(PRIVATE_LIST_EXIT);
+    return (err as Error).message;
+  };
+  beforeEach(() => {
+    path = join(dir, "guarded.txt");
+  });
+
+  test("a list that holds every required line loads as usual, its other lines included", () => {
+    writeFileSync(path, `# mine\n${CUT_LINE}\nother@example.org\n${DOMAIN_LINE}\n`);
+    requires(`# must be there\n\n${DOMAIN_LINE}\n${CUT_LINE}\n`);
+    const loaded = loadPrivateAddresses(path);
+    expect(loaded?.entries).toHaveLength(2);
+    expect(loaded?.noAiDomains).toEqual(["example.com"]);
+  });
+
+  test("a missing list refuses instead of turning screening off", () => {
+    requires(`${DOMAIN_LINE}\n`);
+    expect(refusal()).toContain("does not exist");
+  });
+
+  test("an empty list, or one with comments only, refuses", () => {
+    requires(`${DOMAIN_LINE}\n`);
+    for (const text of ["", "\n \n", "# nothing here\n"]) {
+      writeFileSync(path, text);
+      expect(refusal()).toContain("line 1");
+    }
+  });
+
+  test("a list that lacks one line refuses, naming its line number in the required file and not the line", () => {
+    writeFileSync(path, `${DOMAIN_LINE}\n`);
+    requires(`# note\n${DOMAIN_LINE}\n${CUT_LINE}\n`);
+    const message = refusal();
+    expect(message).toContain("line 3");
+    expect(message).not.toContain("owner@");
+    expect(message).not.toContain("example.com");
+  });
+
+  test("a required line that is only a comment in the list, or only part of a line, does not count", () => {
+    requires(`${OWNER_ONLY}\n`);
+    for (const text of [`# ${OWNER_ONLY}\n`, `co-${OWNER_ONLY}\n`, `${CUT_LINE}\n`]) {
+      writeFileSync(path, text);
+      expect(refusal()).toContain("line 1");
+    }
+  });
+
+  test("another cut-off time than the required one refuses", () => {
+    writeFileSync(path, `${OWNER_ONLY} before 2026-12-01T00:00:00Z\n`);
+    requires(`${CUT_LINE}\n`);
+    refusal();
+  });
+
+  test("case, the amount of white space and the line ending do not matter", () => {
+    writeFileSync(path, "  NO-AI-Domain \t EXAMPLE.com \r\n");
+    requires(`${DOMAIN_LINE}\n`);
+    expect(loadPrivateAddresses(path)?.noAiDomains).toEqual(["example.com"]);
+  });
+
+  test("a required file that names no line refuses: it is damaged, not a wish for no check", () => {
+    writeFileSync(path, `${DOMAIN_LINE}\n`);
+    for (const text of ["", "# nothing here\n"]) {
+      requires(text);
+      expect(refusal()).toContain("names no line");
+    }
+  });
+
+  test("a required file that exists but cannot be read refuses", () => {
+    writeFileSync(path, `${DOMAIN_LINE}\n`);
+    symlinkSync(join(dir, "gone.txt"), `${path}.required`); // a dangling link: there, and unreadable
+    expect(refusal()).toContain("cannot be read");
+  });
+
+  test("without a required file nothing changes: no list is null, an empty list screens nothing", () => {
+    expect(loadPrivateAddresses(path)).toBeNull();
+    writeFileSync(path, "");
+    expect(loadPrivateAddresses(path)?.entries).toEqual([]);
+  });
+
+  test("the file guards only the list it stands beside", () => {
+    requires(`${DOMAIN_LINE}\n`);
+    expect(loadPrivateAddresses(join(dir, "nope.txt"))).toBeNull();
   });
 });
 

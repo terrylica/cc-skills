@@ -149,6 +149,27 @@ describe("an unreadable list refuses every tool with exit 6, before any token is
     expect(r.stderr).toContain("line 2 is not one domain");
   });
 
+  test("a missing or incomplete list with a required-lines file beside it refuses in every tool", () => {
+    const guarded = join(dir, "guarded.txt");
+    writeFileSync(`${guarded}.required`, "no-ai-domain example.com\n");
+    const tools = [
+      ["gmail-cli/cli.ts", "list"],
+      ["gmail-cli/cli.ts", "search", "x"],
+      ["gmail-cli/cli.ts", "read", "m1"],
+      ["gmail-cli/cli.ts", "export", "-o", join(dir, "x.json")],
+      ["gmail-cli/cli.ts", "drafts"],
+      ["gmail-draft.ts", "--account", "none", "--body", join(dir, "body.md"), "--from", "Me <me@example.org>", "--reply-to", "m1"],
+      ["gmail-drafts-audit.ts", "--account", "none"],
+      ["attribution-parse.ts", "--id", "m1", "--token-cmd", "echo tok"],
+    ];
+    const env = { GMAIL_PRIVATE_ADDRESSES_FILE: guarded, GMAIL_OP_UUID: "none" };
+    for (const args of tools) expect(run(args, env).code).toBe(PRIVATE_LIST_EXIT);
+    writeFileSync(guarded, `${OWNER_ONLY}\n`);
+    for (const args of tools) expect(run(args, env).code).toBe(PRIVATE_LIST_EXIT);
+    writeFileSync(guarded, "no-ai-domain example.com\n");
+    expect(run(["gmail-cli/cli.ts", "list"], env).code).toBe(1); // on to authentication, which fails offline
+  });
+
   test("exists refuses a missing or malformed --message-id with exit 2, before any token is read", () => {
     for (const args of [["exists"], ["exists", "--message-id", "no-at-sign"], ["exists", "--message-id", "a@b OR x"]]) {
       const r = run(["gmail-cli/cli.ts", ...args], { GMAIL_PRIVATE_ADDRESSES_FILE: goodList, GMAIL_OP_UUID: "none" });
@@ -163,6 +184,7 @@ describe("an unreadable list refuses every tool with exit 6, before any token is
     expect(r.stdout).toContain(`${PRIVATE_EXIT} refused: private message`);
     expect(r.stdout).toContain(`${PRIVATE_LIST_EXIT} private-address list unreadable`);
     expect(r.stdout).toContain("no-ai-domain example.com");
+    expect(r.stdout).toContain("gmail-private-addresses.txt.required");
     expect(r.stdout).toContain("exists --message-id");
   });
 });

@@ -283,6 +283,15 @@ owner@example.com
 | Does not exist                                         | Behaves as before: no screening, no extra API calls                     |
 | Exists and parses (even with no addresses)             | Screens as below                                                        |
 | Exists but cannot be read, or a line is not an address | Refuses with **exit 6**, before any token is used, naming only the line number |
+| A required-lines file stands beside it, and the list is missing, empty or lacks one of those lines | Refuses with **exit 6**, before any token is used, naming only the line number |
+
+**The required lines.** Without a list there is no screening, so a list that gets lost or emptied would turn the rule off without anyone noticing. On a machine that must have a list, put a second file beside it with the list's full name plus `.required`: `~/.claude/tools/gmail-private-addresses.txt.required`. It names the lines the list has to hold, one per line; blank lines and `#` comments are ignored. While that file exists, every read is refused with **exit 6** when the list is missing, empty or lacks one of those lines. Lines are compared whole, so an address without its cut-off time does not stand in for the same address with one; only case and the amount of white space do not matter. A required-lines file that cannot be read or names no line refuses too. Machines without the file behave as before. To change a required line, add the new line to the list first, then change the required-lines file, then remove the old line from the list. The file guards only the list it stands beside: a list chosen with `GMAIL_PRIVATE_ADDRESSES_FILE` needs its own. It cannot help when both files disappear together, and versions before this rule ignore it, so update the plugin on a machine first.
+
+```text
+# The list beside this file must hold these lines.
+no-ai-domain example.com
+owner@example.com before 2026-12-28T00:00:00Z
+```
 
 **The NO AI rule.** A line `no-ai-domain example.com` (case-insensitive, one domain per line) names a company domain. A message is then also private when an address at that domain, or a subdomain of it, appears in any screened address header (all of the headers below except `Subject`) **and** its subject says NO AI. The subject is decoded (RFC 2047), NFKC-normalised and stripped of zero-width characters. `NO` and `AI` may be joined by nothing, spaces (no-break and ideographic ones included), any dash, a minus sign or an underscore; full-width letters and Greek or Cyrillic look-alikes count; Chinese text, digits or punctuation may touch it, but a Latin, Greek or Cyrillic letter may not, so `noair`, `piano aid` and `Casino AI` stay ordinary. A subject that cannot be read counts as NO AI. A domain line alone turns screening on. **Versions before this rule reject the line and refuse every read with exit 6**, so update the plugin on a machine before adding the line there.
 
