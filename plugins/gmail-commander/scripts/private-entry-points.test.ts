@@ -114,8 +114,10 @@ describe("every program", () => {
   test("shows an ordinary conversation and goes on to make the reply", async () => {
     g.msgs = [a];
     g.drafts = [{ id: "r1", msg: { ...a, id: "d", subject: "Mine" } }];
-    const { "gmail draft-update --reply-to": _update, "gmail-draft.ts --reply-to": _draft, ...calm } = DIRECT;
+    const { "gmail draft-update --reply-to": _update, "gmail-draft.ts --reply-to": _draft, "gmail draft --reply-to": reply, ...calm } = DIRECT;
     expect(codes(await every(calm))).toEqual(all(calm, 0));
+    // Alone: its draft joins this conversation, and one that changes during another program's check is rightly exit 7.
+    expect((await run(reply!)).code).toBe(0);
     const read = await run(DIRECT["gmail read"]!);
     expect(read.stdout).toContain("ordinary answer");
     const lists = await every(LISTS);
