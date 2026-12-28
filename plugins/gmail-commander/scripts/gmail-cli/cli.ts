@@ -162,7 +162,10 @@ PRIVATE ADDRESSES:
   NO-AI, NO_AI, full-width, next to Chinese text) is private the same way, and so
   is a reply that links to it. A subject that cannot be read counts as NO AI.
   A list file that exists but cannot be read or parsed refuses with exit 6. No
-  file: no screening. A rule in this tool, not a lock on the mailbox.
+  file: no screening. If gmail-private-addresses.txt.required stands beside the
+  list, it names lines the list must hold: a list that is missing, empty or lacks
+  one of them refuses every read with exit 6. A rule in this tool, not a lock on
+  the mailbox.
 
 EXIT CODES:
   0 ok · 1 error · 2 usage (exists) · 5 refused: private message · 6 private-address list unreadable

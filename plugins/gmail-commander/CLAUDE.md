@@ -160,6 +160,7 @@ Mail to, from or forwarded from an address listed in `~/.claude/tools/gmail-priv
 - **Cut-off times:** an address line may end with ` before <ISO-8601 UTC time>`. The address is then private only for mail Gmail received before that time (`internalDate`, which the ThreadSource adapters carry as the pseudo header `X-Gmail-Internal-Date`). A missing date counts as earlier. Snippet and body scans ignore cut-off addresses.
 - **The reply line:** in a thread that involves a `no-ai-domain` address, a message whose text parts quote one of `REPLY_LINES` is private. The parts come from `ThreadSource.bodies()` (`format=full`), read in memory after every metadata check passed. A missing `bodies()` or a failed fetch makes the thread private.
 - **Old versions refuse both:** versions before 36.3.0 refuse a cut-off line (exit 6), so update the plugin before adding one.
+- **Required lines:** a file with the list's full name plus `.required` beside it names lines the list must hold. While it exists, a list that is missing, empty or lacks one refuses every read (exit 6). It is checked in `loadPrivateAddresses`, so every tool has it; without the file nothing changes, and older versions ignore it.
 - **External digests:** a digest that uses `privateThreads(restThreadSource(get), …)` gets both rules without a code change, but only from its next deploy.
 
 ## Nothing here sends mail: send guard and the token directory

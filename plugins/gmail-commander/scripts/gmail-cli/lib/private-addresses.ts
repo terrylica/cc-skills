@@ -26,6 +26,15 @@
  *   (exit 6): an old install fails closed instead of showing such mail. A domain line alone turns
  *   screening on.
  *
+ * THE REQUIRED LINES
+ *   A machine that must have a list can say so: a second file beside it, with the list's full name
+ *   plus `.required` (`gmail-private-addresses.txt.required`), names the lines the list has to hold,
+ *   one per line, `#` comments and blank lines ignored. While that file exists, a list that is missing,
+ *   empty or lacks one of those lines refuses every read (exit 6), so a lost or damaged list cannot
+ *   quietly turn screening off. Lines are compared whole; only case and the amount of white space do
+ *   not matter. A required file that cannot be read or names no line refuses too. Without the file
+ *   nothing changes. It guards only the list it stands beside, and versions before this rule ignore it.
+ *
  * MATCHING
  *   Case-insensitive. A listed address without `+` also matches its plus-addressed forms
  *   (`owner@example.com` matches `owner+news@example.com`); a listed address with `+` matches only
@@ -72,7 +81,7 @@
  * and still run with bare `bun`.
  */
 
-import { readFileSync, statSync } from "node:fs";
+import { lstatSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
@@ -83,6 +92,8 @@ export const PRIVATE_LIST_EXIT = 6;
 
 export const PRIVATE_ADDRESSES_ENV = "GMAIL_PRIVATE_ADDRESSES_FILE";
 export const DEFAULT_PRIVATE_ADDRESSES_FILE = join(homedir(), ".claude", "tools", "gmail-private-addresses.txt");
+/** Added to the list's full path: the file that names the lines the list must hold. */
+export const REQUIRED_SUFFIX = ".required";
 
 export function privateAddressesPath(): string {
   return process.env[PRIVATE_ADDRESSES_ENV] || DEFAULT_PRIVATE_ADDRESSES_FILE;
@@ -208,15 +219,50 @@ export function parsePrivateAddresses(text: string, path = "(text)"): PrivateAdd
   return { path, entries, noAiDomains };
 }
 
+const errorCode = (e: unknown): string => (e as NodeJS.ErrnoException).code ?? "error";
+
+/** The lines of a file that say something, with their line numbers, ready to compare. */
+function comparableLines(text: string): Array<{ line: string; at: number }> {
+  return text
+    .split(/\r\n|\r|\n/)
+    .map((raw, i) => ({ line: raw.trim().replace(/\s+/g, " ").toLowerCase(), at: i + 1 }))
+    .filter(({ line }) => line && !line.startsWith("#"));
+}
+
+/** The lines the list at `path` must hold, or `null` when no required-lines file stands beside it. */
+function loadRequiredLines(path: string): Array<{ line: string; at: number }> | null {
+  const file = `${path}${REQUIRED_SUFFIX}`;
+  let text: string;
+  try {
+    lstatSync(file); // not statSync: a dangling link is a file that is there and cannot be read
+  } catch (e) {
+    if (errorCode(e) === "ENOENT") return null;
+    throw new PrivateListError(`${file}: cannot be checked (${errorCode(e)}); every read refuses`);
+  }
+  try {
+    text = readFileSync(file, "utf-8");
+  } catch (e) {
+    throw new PrivateListError(`${file}: exists but cannot be read (${errorCode(e)}); every read refuses`);
+  }
+  const lines = comparableLines(text);
+  if (lines.length === 0) throw new PrivateListError(`${file}: names no line; every read refuses until it is fixed or removed`);
+  return lines;
+}
+
 /**
  * Load the list. `null` when the file does not exist (screening off). Throws PrivateListError when
- * it exists but cannot be read or parsed.
+ * it exists but cannot be read or parsed, and when a required-lines file stands beside it and the
+ * list is missing or lacks one of those lines (named by its line number, never by its text).
  */
 export function loadPrivateAddresses(path = privateAddressesPath()): PrivateAddresses | null {
+  const required = loadRequiredLines(path);
   try {
     statSync(path);
   } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") {
+      if (!required) return null;
+      throw new PrivateListError(`${path}: does not exist, but ${path}${REQUIRED_SUFFIX} says it must; every read refuses until it is back`);
+    }
     throw new PrivateListError(`${path}: cannot be checked (${(e as NodeJS.ErrnoException).code ?? "error"}); every read refuses`);
   }
   let text: string;
@@ -225,7 +271,15 @@ export function loadPrivateAddresses(path = privateAddressesPath()): PrivateAddr
   } catch (e) {
     throw new PrivateListError(`${path}: exists but cannot be read (${(e as NodeJS.ErrnoException).code ?? "error"}); every read refuses`);
   }
-  return parsePrivateAddresses(text, path);
+  const list = parsePrivateAddresses(text, path);
+  if (required) {
+    const held = new Set(comparableLines(text).map(({ line }) => line));
+    const missing = required.find(({ line }) => !held.has(line));
+    if (missing) {
+      throw new PrivateListError(`${path}: lacks the line that line ${missing.at} of ${path}${REQUIRED_SUFFIX} requires; every read refuses until it is back`);
+    }
+  }
+  return list;
 }
 
 /** Whether a list is in force and holds at least one address. */
