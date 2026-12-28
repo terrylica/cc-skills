@@ -129,7 +129,7 @@ function resolveOperand(operand, dir, home, vars = new Map()) {
  * and keeps the source in `raw`. `$(pwd)` has to stay recognisable, so a word holding a placeholder
  * is read from `raw` with its double quotes removed (inside double quotes a substitution still runs).
  */
-function operandText(word) {
+export function operandText(word) {
   if (!word.value.includes("$(…)") && !word.value.includes("`…`")) return word.value;
   return word.raw.replace(/"/g, "");
 }
@@ -174,7 +174,7 @@ function rmIsRecursive(args) {
 }
 
 /** Non-option operands (everything after `--` counts as an operand). */
-function operandsOf(args) {
+export function operandsOf(args) {
   const out = [];
   let endOfOptions = false;
   for (const a of args) {
