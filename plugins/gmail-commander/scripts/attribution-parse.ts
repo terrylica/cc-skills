@@ -39,11 +39,12 @@
 import {
   PrivateListError,
   PrivateMessageError,
+  UncheckedThreadError,
   assertMessageNotPrivate,
+  gmailHttpError,
+  gmailJson,
   loadPrivateAddresses,
-  payloadText,
   restThreadSource,
-  textIsPrivate,
 } from "./gmail-cli/lib/private-addresses.ts"
 
 type Seg = {
@@ -78,7 +79,7 @@ if (import.meta.main && (has("-h") || has("--help") || args.length === 0)) {
       "  --json                 machine-readable output",
       "",
       "--id refuses (exit 5) a message in a thread with a private address (gmail-cli/lib/private-addresses.ts),",
-      "and exit 6 when that list exists but cannot be read.",
+      "exit 7 one that could not be checked, and exit 6 when that list exists but cannot be read.",
       "",
       "Signals, in order of trust: quote depth (complete) > colour (html only) > typed marker.",
     ].join("\n"),
@@ -241,13 +242,12 @@ async function main() {
       const res = await fetch(`https://gmail.googleapis.com/gmail/v1/users/me/${path}`, {
         headers: { Authorization: `Bearer ${tok}` },
       })
-      if (!res.ok) throw new Error(`Gmail API ${res.status} — ${await res.text()}`)
-      return (await res.json()) as Record<string, unknown>
+      if (!res.ok) throw await gmailHttpError(res)
+      return gmailJson(res)
     }
-    // Decide from the thread's metadata before the body is fetched (exit 5 when private).
+    // The whole thread is checked before the message is fetched (exit 5 when private, 7 when unchecked).
     await assertMessageNotPrivate(restThreadSource(get), id, privateList)
     const msg = (await get(`messages/${id}?format=full`)) as any
-    if (textIsPrivate(payloadText(msg.payload), privateList)) throw new PrivateMessageError(id)
     for (const p of walkParts(msg.payload)) {
       const data = p?.body?.data
       if (!data) continue
@@ -361,6 +361,6 @@ async function main() {
 if (import.meta.main) {
   main().catch((e) => {
     console.error(`attribution-parse: ${e.message}`)
-    process.exit(e instanceof PrivateMessageError || e instanceof PrivateListError ? e.exitCode : 1)
+    process.exit(e instanceof PrivateMessageError || e instanceof UncheckedThreadError || e instanceof PrivateListError ? e.exitCode : 1)
   })
 }

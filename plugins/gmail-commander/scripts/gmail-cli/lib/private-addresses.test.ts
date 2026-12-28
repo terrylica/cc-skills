@@ -22,6 +22,7 @@ import {
   PRIVATE_LIST_EXIT,
   PrivateListError,
   PrivateMessageError,
+  UncheckedThreadError,
   MAX_REPLY_LINKS,
   headersArePrivate,
   probeMessageId,
@@ -30,14 +31,17 @@ import {
   parsePrivateAddresses,
   restThreadSource,
   textIsPrivate,
-  threadIsPrivate,
+  privateThreads,
   withheldLine,
+  type PrivateAddresses,
+  type ThreadSource,
 } from "./private-addresses.ts";
 import { clientThreadSource, exportEmails, listEmails, messageExists, readEmail, searchEmails } from "./gmail.ts";
 import { readEmailWithImages } from "./gmail-images.ts";
 import { createDraft, listDrafts } from "./gmail-drafts.ts";
 
 const OWNER_ONLY = "owner@example.com";
+const threadIsPrivate = async (src: ThreadSource, thread: string, l: PrivateAddresses) => (await privateThreads(src, [thread], l)).has(thread);
 const list = parsePrivateAddresses(`# private\n\n  ${OWNER_ONLY.toUpperCase()}  \n`);
 
 // ── the fake mailbox ─────────────────────────────────────────────────────────────────────────────
@@ -78,12 +82,12 @@ function fakeClient(msgs: FakeMsg[], opts: { failLinkLookup?: boolean } = {}) {
     if (format === "minimal" && m.labelIds) out.labelIds = m.labelIds;
     if (format === "full") {
       out.payload = m.html === undefined
-        ? { headers: headerList(m), mimeType: "text/plain", body: { data: Buffer.from(m.body ?? "").toString("base64url") } }
+        ? { headers: headerList(m), mimeType: "text/plain", body: { size: Buffer.byteLength(m.body ?? ""), data: Buffer.from(m.body ?? "").toString("base64url") } }
         : {
             headers: headerList(m),
             mimeType: "multipart/alternative",
             parts: [
-              { mimeType: "text/plain", body: { data: Buffer.from(m.body ?? "").toString("base64url") } },
+              { mimeType: "text/plain", body: { size: Buffer.byteLength(m.body ?? ""), data: Buffer.from(m.body ?? "").toString("base64url") } },
               { mimeType: "text/html", body: { data: Buffer.from(m.html).toString("base64url") } },
             ],
           };
@@ -394,7 +398,7 @@ describe("matching a message's headers", () => {
   });
 
   test("the count line names neither subject nor sender", () => {
-    expect(withheldLine(2)).toBe("2 messages left out: to, from or forwarded from a private address (only the owner reads them).");
+    expect(withheldLine(2)).toBe("2 messages left out: in a conversation that involves a private address (only the owner reads them).");
   });
 });
 
@@ -405,7 +409,7 @@ describe("thread screening", () => {
     const asked: string[] = [];
     const src = restThreadSource(async (path) => {
       asked.push(path);
-      return { messages: [{ payload: { headers: [{ name: "From", value: OWNER_ONLY }] } }] };
+      return { messages: [{ id: "x", payload: { headers: [{ name: "From", value: OWNER_ONLY }] } }] };
     });
     expect(await threadIsPrivate(src, "t1", list)).toBe(true);
     expect(asked).toHaveLength(1);
@@ -417,8 +421,8 @@ describe("thread screening", () => {
   test("a forwarded copy shown only in a snippet makes the thread private", async () => {
     const src = restThreadSource(async (path) =>
       path.includes("snippet")
-        ? { messages: [{ snippet: `---------- Forwarded message --------- From: O &lt;${OWNER_ONLY}&gt;` }] }
-        : { messages: [{ payload: { headers: [{ name: "From", value: "relay@example.org" }] } }] },
+        ? { messages: [{ id: "x", snippet: `---------- Forwarded message --------- From: O &lt;${OWNER_ONLY}&gt;` }] }
+        : { messages: [{ id: "x", payload: { headers: [{ name: "From", value: "relay@example.org" }] } }] },
     );
     expect(await threadIsPrivate(src, "t1", list)).toBe(true);
   });
@@ -711,9 +715,10 @@ describe("NO AI through the CLI library", () => {
     expect(readFileSync(out, "utf-8")).not.toContain("NO AI");
   });
 
-  test("a reply link that cannot be followed closes the thread", async () => {
-    const { client } = fakeClient(noAiMailbox(), { failLinkLookup: true });
-    await expect(readEmail(client, "r1")).rejects.toBeInstanceOf(PrivateMessageError);
+  test("a reply link that cannot be followed closes the thread, without calling it private", async () => {
+    const { client, calls } = fakeClient(noAiMailbox(), { failLinkLookup: true });
+    await expect(readEmail(client, "r1")).rejects.toBeInstanceOf(UncheckedThreadError);
+    expect(fetchedBodyOf(calls, "r1")).toBe(false);
   });
 
   test(`more than ${MAX_REPLY_LINKS} reply links close the thread without a lookup`, async () => {
@@ -746,17 +751,17 @@ describe("NO AI through the CLI library", () => {
     const src = restThreadSource(async (path) => {
       asked.push(decodeURIComponent(path));
       if (path.startsWith("messages?")) return { messages: [{ id: "n1", threadId: "t-noai" }] };
-      if (path.startsWith("threads/t-noai")) return { messages: [{ payload: { headers: msg("NO AI") } }] };
-      return { messages: [{ payload: { headers: [...msg("other"), { name: "In-Reply-To", value: "<req@example.net>" }] } }] };
+      if (path.startsWith("threads/t-noai")) return { messages: [{ id: "x", payload: { headers: msg("NO AI") } }] };
+      return { messages: [{ id: "x", payload: { headers: [...msg("other"), { name: "In-Reply-To", value: "<req@example.net>" }] } }] };
     });
     expect(await threadIsPrivate(src, "t-reply", noAi)).toBe(true);
-    expect(asked.some((p) => p.startsWith("messages?q=rfc822msgid:req@example.net&includeSpamTrash=true") && p.includes("fields=messages(id,threadId)"))).toBe(true);
+    expect(asked.some((p) => p.startsWith("messages?q=rfc822msgid:req@example.net&includeSpamTrash=true") && p.includes("fields=nextPageToken,messages(id,threadId)"))).toBe(true);
     expect(asked.some((p) => p.includes("snippet"))).toBe(false);
   });
 
   test("the client thread source asks Gmail for ids only", async () => {
     const { client, calls } = fakeClient(noAiMailbox());
-    expect(await clientThreadSource(client).threadsOfMessageId("req@example.net")).toEqual(["t-noai"]);
+    expect(await clientThreadSource(client).linkedPage("req@example.net")).toEqual({ messages: [{ id: "n1", threadId: "t-noai" }] });
     expect(calls.at(-1)).toMatchObject({ api: "messages.list", q: "rfc822msgid:req@example.net" });
   });
 });
@@ -815,8 +820,8 @@ describe("an address with a cut-off time", () => {
     const asked: string[] = [];
     const src = restThreadSource(async (path) => {
       asked.push(path);
-      if (path.includes("format=metadata")) return { messages: [{ internalDate: String(at + 1), payload: { headers: to } }] };
-      return { messages: [{ snippet: "fine" }] };
+      if (path.includes("format=metadata")) return { messages: [{ id: "x", internalDate: String(at + 1), payload: { headers: to } }] };
+      return { messages: [{ id: "x", snippet: "fine" }] };
     });
     expect(await threadIsPrivate(src, "t1", cut)).toBe(false);
     expect(decodeURIComponent(asked[0]!)).toContain("messages(id,internalDate,payload/headers)");
@@ -879,15 +884,15 @@ describe("the reply line", () => {
     expect(fetchedBodyOf(calls, "q1")).toBe(false);
   });
 
-  test("a failed body fetch for a no-ai-domain thread makes it private; a source without bodies() fails closed", async () => {
-    const meta = { messages: [{ payload: { headers: [{ name: "To", value: `hello@${COMPANY}` }, { name: "Subject", value: "hi" }] } }] };
+  test("for an outside digest, a failed body fetch for a no-ai-domain thread hides it; a source that cannot read the text fails closed", async () => {
+    const meta = { messages: [{ id: "x", payload: { headers: [{ name: "To", value: `hello@${COMPANY}` }, { name: "Subject", value: "hi" }] } }] };
     const failing = restThreadSource(async (path) => {
       if (path.includes("format=full")) throw new Error("503");
       if (path.includes("format=metadata")) return meta;
-      return { messages: [{ snippet: "fine" }] };
+      return { messages: [{ id: "x", snippet: "fine" }] };
     });
     expect(await threadIsPrivate(failing, "t1", noAi)).toBe(true);
-    const { bodies: _drop, ...noBodies } = restThreadSource(async (path) => (path.includes("format=metadata") ? meta : { messages: [{ snippet: "fine" }] }));
-    expect(await threadIsPrivate(noBodies, "t1", noAi)).toBe(true);
+    const { payloads: _drop, ...noText } = restThreadSource(async (path) => (path.includes("format=metadata") ? meta : { messages: [{ id: "x", snippet: "fine" }] }));
+    expect(await threadIsPrivate(noText as ThreadSource, "t1", noAi)).toBe(true);
   });
 });

@@ -8,7 +8,7 @@
 
 import { auditLog } from "./audit.js";
 import { join } from "path";
-import { PRIVATE_EXIT, PRIVATE_LIST_EXIT } from "../gmail-cli/lib/private-addresses.ts";
+import { PRIVATE_EXIT, PRIVATE_LIST_EXIT, UNCHECKED_EXIT } from "../gmail-cli/lib/private-addresses.ts";
 
 /**
  * Private addresses: the CLI leaves private mail out of every list (a count on stderr) and refuses a
@@ -16,6 +16,7 @@ import { PRIVATE_EXIT, PRIVATE_LIST_EXIT } from "../gmail-cli/lib/private-addres
  */
 export const PRIVATE_READ_MESSAGE = "This message is private: only the owner reads it.";
 export const PRIVATE_LIST_MESSAGE = "The private-address list cannot be read, so no mail is shown until it is fixed.";
+export const UNCHECKED_READ_MESSAGE = "This message could not be checked for private addresses, so it is not shown. Try again in a minute.";
 
 /**
  * Resolve the gmail CLI: scripts/gmail-cli/gmail, the tracked launcher that runs the compiled gmail-bin
@@ -111,6 +112,7 @@ export async function readEmail(messageId: string): Promise<string> {
     throw new Error(PRIVATE_READ_MESSAGE);
   }
   if (exitCode === PRIVATE_LIST_EXIT) throw new Error(PRIVATE_LIST_MESSAGE);
+  if (exitCode === UNCHECKED_EXIT) throw new Error(UNCHECKED_READ_MESSAGE);
   return stdout;
 }
 

@@ -17,14 +17,11 @@ import { basename } from "node:path";
 import { splitInlineQuotes } from "./inline-quotes.ts";
 import {
   assertMessageNotPrivate,
-  headersArePrivate,
-  withInternalDate,
   loadPrivateAddresses,
-  privateThreads,
+  screenItems,
   screening,
-  withheldLine,
 } from "./private-addresses.ts";
-import { clientThreadSource } from "./gmail.ts";
+import { clientThreadSource, reportWithheld } from "./gmail.ts";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // MIME builder (private helpers used by createDraft / updateDraft)
@@ -366,9 +363,7 @@ export interface DraftSummary {
 export async function listDrafts(
   client: gmail_v1.Gmail,
   maxResults: number = 20,
-  onWithheld: (count: number) => void = (n) => {
-    if (n > 0) console.error(withheldLine(n, "draft"));
-  },
+  onWithheld: (count: number, unchecked: number) => void = (n, unchecked) => reportWithheld(n, unchecked, "draft"),
 ): Promise<DraftSummary[]> {
   const list = loadPrivateAddresses();
   const res = await client.users.drafts.list({
@@ -378,22 +373,18 @@ export async function listDrafts(
 
   const listed = (res.data.drafts ?? []).filter((d) => d.id);
   // Private addresses: a draft in a private thread is left out before its metadata is fetched.
-  let drafts = listed;
-  if (screening(list)) {
-    const hidden = await privateThreads(clientThreadSource(client), listed.map((d) => d.message?.threadId ?? ""), list);
-    drafts = listed.filter((d) => d.message?.threadId && !hidden.has(d.message.threadId));
-  }
+  const screened = await screenItems(clientThreadSource(client), listed, (d) => d.message ?? {}, list);
 
-  const out = await Promise.all(
-    drafts.map(async (d) => {
+  const details = await Promise.all(
+    screened.shown.map(async (d) => {
       const detail = await client.users.drafts.get({
         userId: "me",
         id: d.id!,
         format: "metadata",
       });
+      // A draft keeps its id when it is edited, but its message gets a new one: only the version checked is shown.
+      if (screening(list) && detail.data.message?.id !== d.message?.id) return null;
       const headers = detail.data.message?.payload?.headers ?? [];
-      // A draft whose own headers name a private address (a thread the screen raced) is left out too.
-      if (headersArePrivate(headers.length ? withInternalDate(headers, detail.data.message?.internalDate) : headers, list)) return null;
       const getH = (name: string) =>
         headers.find((h) => h.name?.toLowerCase() === name.toLowerCase())?.value ?? "";
 
@@ -409,8 +400,8 @@ export async function listDrafts(
       };
     })
   );
-  const shown = out.filter((d): d is DraftSummary => d !== null);
-  onWithheld(listed.length - shown.length);
+  const shown = details.filter((d): d is DraftSummary => d !== null);
+  onWithheld(screened.withheld, screened.unchecked + details.length - shown.length);
   return shown;
 }
 
@@ -432,21 +423,22 @@ export async function deleteDraft(
 /**
  * Update (replace) an existing Gmail draft
  *
- * Deletes the old draft and creates a new one in the same thread.
- * Gmail API's drafts.update replaces the entire message, so this
- * delete-then-create approach is equivalent and simpler.
+ * Gmail API's drafts.update replaces the entire message and refuses threaded drafts, so the new draft
+ * is made first and the old one deleted after it: whatever fails, a draft is left.
  */
 export async function updateDraft(
   client: gmail_v1.Gmail,
   draftId: string,
   options: DraftOptions
 ): Promise<DraftResult> {
-  // Refuse a bad body (a stray or unmarked inline quotation) BEFORE the delete,
-  // or the old draft would be gone and no replacement made.
-  renderDraftBodies(options.body);
-  // Delete old draft then create replacement
-  await client.users.drafts.delete({ userId: "me", id: draftId });
-  return createDraft(client, options);
+  const created = await createDraft(client, options);
+  if (!created.draftId || created.draftId === draftId) throw new Error(`Gmail did not name a new draft; the old draft ${draftId} was kept`);
+  try {
+    await deleteDraft(client, draftId);
+  } catch {
+    throw new Error(`the new draft ${created.draftId} was made, but the old draft ${draftId} could not be deleted; delete it before anything is sent`);
+  }
+  return created;
 }
 
 /**

@@ -9,8 +9,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { auditDrafts, findLingering, listDraftMeta, withoutPrivateThreads, type DraftMeta } from "./lingering-drafts.ts";
-import { PRIVATE_EXIT, PRIVATE_LIST_EXIT, parsePrivateAddresses } from "./gmail-cli/lib/private-addresses.ts";
-import { PRIVATE_READ_MESSAGE, PRIVATE_LIST_MESSAGE, readEmail, listInboxEmails } from "./lib/gmail-client.ts";
+import { PRIVATE_EXIT, PRIVATE_LIST_EXIT, UNCHECKED_EXIT, parsePrivateAddresses } from "./gmail-cli/lib/private-addresses.ts";
+import { PRIVATE_READ_MESSAGE, PRIVATE_LIST_MESSAGE, UNCHECKED_READ_MESSAGE, readEmail, listInboxEmails } from "./lib/gmail-client.ts";
 
 const OWNER_ONLY = "owner@example.com";
 const list = parsePrivateAddresses(`${OWNER_ONLY}\n`);
@@ -216,6 +216,12 @@ describe("bot: lib/gmail-client.ts", () => {
   test("a refused read becomes a clear message, never an empty read view", async () => {
     await withCli(fakeCli(PRIVATE_EXIT), async () => {
       await expect(readEmail("m1")).rejects.toThrow(PRIVATE_READ_MESSAGE);
+    });
+  });
+
+  test("a message that could not be checked becomes its own message, never an empty read view", async () => {
+    await withCli(fakeCli(UNCHECKED_EXIT), async () => {
+      await expect(readEmail("m1")).rejects.toThrow(UNCHECKED_READ_MESSAGE);
     });
   });
 
