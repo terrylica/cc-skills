@@ -22,9 +22,9 @@ import { getAuthClient } from "./auth.ts";
 import {
   IncompleteAnswerError,
   LINK_FIELDS,
+  NO_SUCH_MESSAGE,
   SCREEN_HEADERS,
   UncheckedThreadError,
-  allLinkedMessages,
   assertMessageNotPrivate,
   byMessage,
   headersOf,
@@ -61,14 +61,13 @@ export function clientThreadSource(client: gmail_v1.Gmail): ThreadSource {
       if (!threadId) throw new IncompleteAnswerError();
       return threadId;
     },
-    linkedMessages: (rfcId) =>
-      allLinkedMessages(async (pageToken) => {
-        const res = await client.users.messages.list(
-          { userId: "me", q: `rfc822msgid:${rfcId}`, includeSpamTrash: true, maxResults: 100, fields: LINK_FIELDS, ...(pageToken ? { pageToken } : {}) },
-          ONE_TRY,
-        );
-        return res.status === 204 ? null : res.data;
-      }),
+    async linkedPage(rfcId, pageToken) {
+      const res = await client.users.messages.list(
+        { userId: "me", q: `rfc822msgid:${rfcId}`, includeSpamTrash: true, maxResults: 100, fields: LINK_FIELDS, ...(pageToken ? { pageToken } : {}) },
+        ONE_TRY,
+      );
+      return res.status === 204 ? NO_SUCH_MESSAGE : res.data;
+    },
   };
 }
 

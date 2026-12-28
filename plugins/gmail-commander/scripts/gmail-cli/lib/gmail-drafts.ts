@@ -432,7 +432,7 @@ export async function updateDraft(
   options: DraftOptions
 ): Promise<DraftResult> {
   const created = await createDraft(client, options);
-  if (!created.draftId) throw new Error(`Gmail did not confirm the new draft; the old draft ${draftId} was kept`);
+  if (!created.draftId || created.draftId === draftId) throw new Error(`Gmail did not name a new draft; the old draft ${draftId} was kept`);
   try {
     await deleteDraft(client, draftId);
   } catch {

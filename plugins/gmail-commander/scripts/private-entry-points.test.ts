@@ -141,6 +141,15 @@ describe("the programs that compare and delete drafts", () => {
     expect(r.stdout + r.stderr).not.toContain("r2");
   });
 
+  test("gmail-draft.ts --replace keeps the old draft when Gmail does not name a new one", async () => {
+    const make = ["gmail-draft.ts", "--account", "made-up", "--body", join(dir, "body.md"), ...NEW, "--subject", "The plan"];
+    expect((await run(make)).code).toBe(0);
+    const old = g.drafts[0]!.id;
+    g.change = (what, answer) => (what === "POST" ? { ...answer, id: old } : answer);
+    expect((await run([...make, "--replace", old])).code).toBe(1);
+    expect(writes()).toEqual(["POST drafts", "POST drafts"]);
+  });
+
   test("gmail-drafts-audit.ts: a kept draft that is private by its text leads to no other draft", async () => {
     g.msgs = [secretThread];
     g.drafts = [draft("r1", "secret"), draft("r2", "open", { subject: "Another matter" })];

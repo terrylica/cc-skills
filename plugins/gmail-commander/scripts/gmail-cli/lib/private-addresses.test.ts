@@ -761,7 +761,7 @@ describe("NO AI through the CLI library", () => {
 
   test("the client thread source asks Gmail for ids only", async () => {
     const { client, calls } = fakeClient(noAiMailbox());
-    expect(await clientThreadSource(client).linkedMessages("req@example.net")).toEqual([{ id: "n1", threadId: "t-noai" }]);
+    expect(await clientThreadSource(client).linkedPage("req@example.net")).toEqual({ messages: [{ id: "n1", threadId: "t-noai" }] });
     expect(calls.at(-1)).toMatchObject({ api: "messages.list", q: "rfc822msgid:req@example.net" });
   });
 });

@@ -63,7 +63,7 @@ export function startFakeGmail(defaults: { subject: string; date: number }) {
     /** Attachment contents by id. */
     files: {} as Record<string, string>,
     failing: undefined as Failing | undefined,
-    /** Change an answer before it is sent; `what` as in Failing, or the path. Nothing returned: as it is. */
+    /** Change an answer before it is sent; `what` as in Failing, or the path. Nothing returned: as it is; a string or a Response is sent as such. */
     change: undefined as ((what: string, answer: Json, url: URL) => unknown) | undefined,
     atOnce: Number.POSITIVE_INFINITY,
     failures: 0,
@@ -154,6 +154,7 @@ export function startFakeGmail(defaults: { subject: string; date: number }) {
         const plain = await answer(req, kind, id, rest, format, rfc);
         if (!plain) return Response.json({ error: { code: 404, message: "Not Found" } }, { status: 404 });
         const sent = g.change?.(what, plain, url) ?? plain;
+        if (sent instanceof Response) return sent;
         // As Gmail does: a lookup that finds nothing has no content at all, not an empty list.
         if (rfc && sent === plain && plain.messages.length === 0) return none();
         return typeof sent === "string" ? new Response(sent, { headers: { "content-type": "application/json" } }) : Response.json(sent);

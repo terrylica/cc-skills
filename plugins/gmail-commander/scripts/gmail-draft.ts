@@ -1587,6 +1587,10 @@ if (import.meta.main) {
 
   // ── LAYER 1: Verify the draft round-trips correctly ──
   const createdDraftId = draft.id as string;
+  if (!createdDraftId || createdDraftId === args.replace) {
+    console.error("Gmail did not name a new draft. Nothing was deleted; check the Drafts folder.");
+    process.exit(1);
+  }
   const createdThreadId = ((draft.message as Record<string, unknown>)?.threadId as string) ?? threadId;
   try {
     await assertCreatedDraftMatchesWhatWeSent(at, createdDraftId, subject, authoredHtml, attachments, blocks);

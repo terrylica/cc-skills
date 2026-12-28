@@ -285,8 +285,8 @@ describe("a thread that cannot be checked is refused everywhere, and never calle
   test("a private linked thread decides even when another lookup fails", async () => {
     g.msgs = [{ ...a, refs: `<p@mail.example.net> ${refs(1)}` }, { id: "p", thread: "old", from: BOSS }];
     const src = rest();
-    const lookup = src.linkedMessages;
-    src.linkedMessages = (id) => (id.startsWith("old0") ? Promise.reject(new Error("no")) : lookup(id));
+    const lookup = src.linkedPage;
+    src.linkedPage = (id) => (id.startsWith("old0") ? Promise.reject(new Error("no")) : lookup(id));
     expect(await direct(() => P.assertMessageNotPrivate(src, "a", P.loadPrivateAddresses()))()).toBe("private");
   });
 });
@@ -371,12 +371,18 @@ describe("every answer must be about the same messages", () => {
 describe("a text that did not arrive is fetched or refused, never taken as empty", () => {
   const text = (type: string, body: unknown): Record<string, unknown> => ({ mimeType: "multipart/mixed", parts: [{ mimeType: "text/plain", body: { size: 2, data: "aGk" } }, { mimeType: type, body }] });
   const cases: Array<[string, Record<string, unknown>, Answer]> = [
-    ["a large text part sent by id, with a mention", text("text/plain", { size: 40, attachmentId: "f-boss" }), "private"],
-    ["an attached calendar file without one", text("text/calendar", { size: 40, attachmentId: "f-plain" }), "shown"],
+    ["a large text part sent by id, with a mention", text("text/plain", { size: 20, attachmentId: "f-boss" }), "private"],
+    ["an attached calendar file without one", text("text/calendar", { size: 15, attachmentId: "f-plain" }), "shown"],
     ["a text part whose content is empty when fetched", text("text/csv", { size: 40, attachmentId: "f-gone" }), "unchecked"],
     ["a text part too large to fetch", text("text/csv", { size: 1e9, attachmentId: "f-plain" }), "unchecked"],
     ["a text part with a size and nothing else", text("text/html", { size: 40 }), "unchecked"],
     ["a text part of size 0", text("text/html", { size: 0 }), "shown"],
+    ["a text part that says size 0 and has content", text("text/html", { size: 0, data: Buffer.from(BOSS).toString("base64url") }), "private"],
+    ["a text part with less content than it says", text("text/html", { size: 40, data: "aGk" }), "unchecked"],
+    ["a fetched text with less content than it says", text("text/csv", { size: 4000, attachmentId: "f-plain" }), "unchecked"],
+    ["a text part whose content is not base64url", text("text/html", { size: 2, data: "a?G!k" }), "unchecked"],
+    ["a text part whose content is cut in the middle of a byte", text("text/html", { size: 3, data: "aGkhI" }), "unchecked"],
+    ["a text file in UTF-16", text("text/csv", { size: 34, data: Buffer.from(`\ufeff${BOSS}`, "utf16le").toString("base64url") }), "private"],
     ["an attached PDF", text("application/pdf", { size: 40, attachmentId: "f-boss" }), "shown"],
     ["a type in capitals", text("Text/Plain", { size: 16, data: Buffer.from(BOSS).toString("base64url") }), "private"],
     ["an empty payload", {}, "unchecked"],
@@ -418,6 +424,9 @@ describe("the ordinary spellings of an address", () => {
     "%3Cboss%40example.com%3E",
     "boss<b>@example.com</b>",
     "<b>boss</b>@example<wbr>.com",
+    "<p>Call</p><p>bo<b>ss</b>@example.com</p>",
+    "<td>Call</td><td><span style='x'>boss</span>@example.com</td><td>now</td>",
+    "Call<br>bo<!-- x -->ss@example.com<br>now",
     "boss\u200b@example.com",
     "*boss+news@example.com*",
   ])("%p is the address", (t) => expect(P.textIsPrivate(t, list)).toBe(true));
@@ -432,6 +441,10 @@ describe("the ordinary spellings of an address", () => {
     "boss@sub.example.com",
     "boss at example.com",
     "co<b>boss</b>&#64;example.net",
+    "<p>bo</p><p>ss@example.com</p>",
+    "<td>bo</td><td>ss@example.com</td>",
+    "bo<br>ss@example.com",
+    "<li>bo<li>ss@example.com",
     "boss%example.com",
   ])("%p is another address, or none", (t) => expect(P.textIsPrivate(t, list)).toBe(false));
 
@@ -455,6 +468,10 @@ describe("what a reply-link lookup may answer", () => {
     g.msgs = [{ ...a, refs: refs(1) }];
     onLinks(() => " ");
     await everyPath("unchecked");
+    for (const wrong of ["null", "[]", '"text"', '{"messages":null}']) {
+      onLinks(() => wrong);
+      for (const name of ["read", REST]) expect([wrong, await PATHS[name]!()]).toEqual([wrong, "unchecked"]);
+    }
     for (const empty of [{}, { messages: [] }]) {
       onLinks(() => empty);
       await everyPath("shown");
@@ -476,10 +493,29 @@ describe("what a reply-link lookup may answer", () => {
     await everyPath("unchecked");
   });
 
-  test("a linked message that is not in the thread it names", async () => {
+  test("a linked message that is not in the thread it names, another one or this one", async () => {
     g.msgs = [{ ...a, refs: refs(1) }, { id: "b", thread: "older" }];
-    onLinks(() => ({ messages: [{ id: "gone", threadId: "older" }] }));
-    for (const name of ["read", REST]) expect(await PATHS[name]!()).toBe("unchecked");
+    for (const threadId of ["older", "t"]) {
+      onLinks(() => ({ messages: [{ id: "gone", threadId }] }));
+      for (const name of ["read", REST]) expect([threadId, await PATHS[name]!()]).toEqual([threadId, "unchecked"]);
+    }
+  });
+
+  test("only the page that failed is asked for again", async () => {
+    g.msgs = [{ ...a, refs: refs(1) }];
+    let failures = 0;
+    onLinks((page) => {
+      if (page < 4) return { nextPageToken: `${page + 1}` };
+      return failures-- > 0 ? Response.json({}, { status: 429 }) : {};
+    });
+    for (const name of ["read", REST]) {
+      for (const [times, want, asked] of [[1, "shown", 6], [99, "unchecked", 8]] as const) {
+        failures = times;
+        g.forget();
+        expect(await PATHS[name]!()).toBe(want);
+        expect(g.requests.filter((r) => r === "links")).toHaveLength(asked);
+      }
+    }
   });
 });
 
@@ -540,15 +576,28 @@ describe("replacing a draft never loses it", () => {
     await expect(update()).rejects.toThrow();
     expect(g.drafts.map((d) => d.id)).toEqual(["r1"]);
   });
+  test("the old one stays when the answer does not name a new draft", async () => {
+    for (const id of ["r1", undefined]) {
+      g.change = (what, answer) => (what === "POST" ? { ...answer, id } : answer);
+      await expect(update()).rejects.toThrow("the old draft r1 was kept");
+    }
+    expect(g.drafts.map((d) => d.id)).toContain("r1");
+  });
   test("an old one that cannot be deleted is named", async () => {
     g.failing = { on: "DELETE", status: 403 };
     await expect(update()).rejects.toThrow("old draft r1 could not be deleted");
   });
 });
 
-test("the Drafts folder is not read for ever when a page repeats", async () => {
-  const pages = async (path: string) => (path.startsWith("drafts?") ? { drafts: [], nextPageToken: "same" } : {});
-  await expect(listDraftMeta(pages)).rejects.toThrow("repeated a page");
+test("the Drafts folder is not read for ever when a page repeats, or empty pages go on", async () => {
+  for (const next of [() => "same", (n: number) => `${n}`]) {
+    let asked = 0;
+    const pages = async () => {
+      if (++asked > 50) throw new Error("read for ever");
+      return { drafts: [], nextPageToken: next(asked) };
+    };
+    await expect(listDraftMeta(pages)).rejects.toThrow("only part of the Drafts folder");
+  }
 });
 
 describe("what follows from an unchecked thread", () => {

@@ -166,11 +166,13 @@ export async function auditScreened(everyDraft: DraftMeta[], keep: Set<string>, 
 
 /** Hard ceiling on drafts read per run, so a huge Drafts folder cannot turn one draft into minutes. */
 export const MAX_DRAFTS_SCANNED = 500;
+/** Pages of 100 read per run: twice what the drafts need, so empty or repeated pages end too. */
+const MAX_DRAFT_PAGES = 10;
 
 /** List every draft (paged) with the headers the checks need. Throws when Gmail cannot be read. */
 export async function listDraftMeta(api: Api, concurrency = 8, privateList: PrivateAddresses | null = null): Promise<DraftMeta[]> {
   const ids: string[] = [];
-  const seen = new Set<string>();
+  let pages = 0;
   let pageToken: string | undefined;
   do {
     const page = (await api(`drafts?maxResults=100${pageToken ? `&pageToken=${pageToken}` : ""}`)) as {
@@ -178,12 +180,10 @@ export async function listDraftMeta(api: Api, concurrency = 8, privateList: Priv
       nextPageToken?: string;
     };
     ids.push(...(page.drafts ?? []).map((d) => d.id));
-    if (page.nextPageToken && seen.has(page.nextPageToken)) throw new Error("Gmail repeated a page of the Drafts folder, so it could not be read to the end");
     pageToken = page.nextPageToken;
-    if (pageToken) seen.add(pageToken);
-  } while (pageToken && ids.length < MAX_DRAFTS_SCANNED);
+  } while (pageToken && ids.length < MAX_DRAFTS_SCANNED && ++pages < MAX_DRAFT_PAGES);
   // A partial read must never pass as clean: the earlier versions may be in the part not read.
-  if (pageToken) throw new Error(`more than ${MAX_DRAFTS_SCANNED} drafts; only part of the Drafts folder could be checked`);
+  if (pageToken) throw new Error(`more than ${MAX_DRAFTS_SCANNED} drafts or ${MAX_DRAFT_PAGES} pages; only part of the Drafts folder could be checked`);
   const out: DraftMeta[] = [];
   const headers = SCREEN_HEADERS.map((h) => `metadataHeaders=${encodeURIComponent(h)}`).join("&");
   for (let i = 0; i < Math.min(ids.length, MAX_DRAFTS_SCANNED); i += concurrency) {

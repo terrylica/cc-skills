@@ -338,7 +338,7 @@ So an answer that quotes the owner's reply stays with the owner even under a new
 
 The first private result ends the check, so the text of a thread that its headers already hide is never fetched. In steps 3 and 4 a listed address counts wherever it stands: in a sentence, a quoted line, a forwarded copy or a signature. **One mention in one message hides the whole conversation.** The text is fetched only when the list holds an address without a cut-off time, or when the reply-line rule needs it, and then once for both. It is read in memory and never printed.
 
-**Spellings.** An address is also found with marks around it (`*owner@example.com*`, `'owner@example.com'`), in a link parameter, written with `%40` or `&#64;`, and with an HTML tag inside it. A letter, a digit or `_` directly before it makes it another address, so `coowner@example.com` does not match. Text files that Gmail sends separately, such as a calendar invitation or a CSV, are fetched and checked too, up to 10 MB each.
+**Spellings.** An address is also found with marks around it (`*owner@example.com*`, `'owner@example.com'`), in a link parameter, written with `%40` or `&#64;`, and with an HTML tag such as `<b>` inside it. A paragraph, a line break or a table cell ends it. A letter, a digit or `_` directly before it makes it another address, so `coowner@example.com` does not match. Text files that Gmail sends separately, such as a calendar invitation or a CSV, are fetched and checked too, up to 10 MB each.
 
 **What the text check does not find:** an address inside a PDF, an image or another attachment that is not text, and an address written in words (`owner at example dot com`).
 
