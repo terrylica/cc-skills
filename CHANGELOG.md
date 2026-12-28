@@ -1,3 +1,20 @@
+# [36.4.0](https://github.com/terrylica/cc-skills/compare/v36.3.2...v36.4.0) (2026-12-28)
+
+
+### Features
+
+* **gmail-commander:** refuse reads when a required list is lost ([#81](https://github.com/terrylica/cc-skills/issues/81)) ([8e779f1](https://github.com/terrylica/cc-skills/commit/8e779f1cb481adb925de68a0fa9eaccae5321673))
+
+A missing private-address list means no screening, and an empty one screens nothing, so a list that is deleted, emptied or cut turned the rule off without anyone noticing. A machine can now say that it must have a list, and which lines it must hold.
+
+- A file with the list's full name plus `.required` beside it names those lines, one per line; `#` comments and blank lines are ignored.
+- While it exists, a list that is missing, empty or lacks one of the lines refuses every read with exit 6, before any token is used. The message gives the line number, never the line.
+- Lines are compared whole; only case and the amount of white space do not matter. A required-lines file that cannot be read or names no line refuses too.
+- The check sits in loadPrivateAddresses, so the CLI, gmail-draft.ts, the drafts audit, attribution-parse.ts and the bot all have it.
+- Machines without the file behave as before. Older versions ignore the file, so update the plugin first.
+
+Co-authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+
 ## [36.3.2](https://github.com/terrylica/cc-skills/compare/v36.3.1...v36.3.2) (2026-12-27)
 
 
