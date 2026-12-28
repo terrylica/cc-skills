@@ -1,3 +1,19 @@
+# [36.5.0](https://github.com/terrylica/cc-skills/compare/v36.4.0...v36.5.0) (2026-12-28)
+
+
+### Features
+
+* **itp-hooks:** refuse deleting a whole temporary folder ([#82](https://github.com/terrylica/cc-skills/issues/82)) ([32a9f97](https://github.com/terrylica/cc-skills/commit/32a9f97f2dd553b2cccf50a4e0e5e91225269219))
+
+A words-only permission rule used to cover this and refused harmless commands. The new guard looks at the folder a delete would really reach, and refuses it when that is a whole temporary folder, everything in it, or a folder above it.
+
+- Covers the shared temporary folders, $TMPDIR and the macOS per-user folder, under every name for the same real folder.
+- Named items, globs with a literal part, mktemp results, unknown targets, mentions in text and commands on another host pass.
+- Runs in-process in the Bash guard orchestrator; the file system is read only when a delete with a known target is present.
+- It guards against accidents and is not a security boundary. The known misses are listed in docs/cwd-deletion-guard.md.
+
+Co-authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+
 # [36.4.0](https://github.com/terrylica/cc-skills/compare/v36.3.2...v36.4.0) (2026-12-28)
 
 
