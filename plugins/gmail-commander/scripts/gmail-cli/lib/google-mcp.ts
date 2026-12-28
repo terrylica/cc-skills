@@ -31,6 +31,7 @@ import type { gmail_v1 } from "@googleapis/gmail";
 import { DayCount, McpClient, ToolRefusedError, type Tool } from "./google-mcp-client.ts";
 import { headerOf, readMime, type MimeFile } from "./mime.ts";
 import {
+  GmailHttpError,
   IncompleteAnswerError,
   NO_SUCH_MESSAGE,
   SCREEN_HEADERS,
@@ -73,6 +74,9 @@ const objects = (v: unknown): Json[] => {
   return v as Json[];
 };
 const plainAddresses = (v: string): string[] => (v.match(/[^\s<>,;:"'()[\]]+@[^\s<>,;:"'()[\]]+/g) ?? []).map((a) => a.toLowerCase());
+/** The addresses of a recipient header, without any that only a display name mentions. */
+const recipientsOf = (v: string): string[] =>
+  v.replace(/"(?:[^"\\]|\\.)*"/g, "").split(",").flatMap((one) => plainAddresses(/<([^<>]+)>/.exec(one)?.[1] ?? one));
 const flat = (s: string) => s.replace(/\s+/g, " ").trim();
 const DAY = 86_400_000;
 const MAX_PAGES = 4;
@@ -87,7 +91,7 @@ interface Message {
   internalDate: string | null;
   headers: Header[];
   texts: Array<{ type: string; text: string }>;
-  files: Array<{ id: string; filename: string; type: string; partId: string }>;
+  files: Array<{ id: string; filename: string; type: string; partId: string; text?: string }>;
   /** False when Google refused the raw message, so some headers are hidden. */
   whole: boolean;
 }
@@ -120,7 +124,7 @@ export class McpMailbox {
       headers: async (threadId) => new Map((await this.#thread(threadId)).map((m) => [m.id, this.#screened(m)])),
       unseen: (threadId) => this.#unseen(threadId),
       snippets: async (threadId) => new Map((await this.#thread(threadId)).map((m) => [m.id, snippetOf(m)])),
-      payloads: async (threadId) => new Map((await this.#thread(threadId)).map((m) => [m.id, payloadOf({ ...m, files: [] })])),
+      payloads: async (threadId) => new Map((await this.#thread(threadId)).map((m) => [m.id, payloadOf({ ...m, texts: [...m.texts, ...m.files.flatMap((f) => (f.text === undefined ? [] : [{ type: f.type, text: f.text }]))], files: [] })])),
       attachment: () => Promise.reject(new IncompleteAnswerError()), // no text is ever left to fetch by id
       threadOf: async (id) => (await this.#locate(id)).threadId,
       linkedPage: (rfcId, pageToken) => this.#linked(rfcId, pageToken),
@@ -228,7 +232,7 @@ export class McpMailbox {
     try {
       const r = same(await this.#ask(tool, { ...which, messageFormat: "RAW" }));
       const { headers, texts, files } = readMime(r.raw);
-      m = { ...this.#visible({ ...r, ...outline, messageId: outline.messageId ?? r.messageId }, threadId, draftId), headers, texts, files: files.map((f, i) => ({ id: "", filename: f.filename, type: f.type, partId: String(i) })), whole: true };
+      m = { ...this.#visible({ ...r, ...outline, messageId: outline.messageId ?? r.messageId }, threadId, draftId), headers, texts, files: files.map((f, i) => ({ id: "", filename: f.filename, type: f.type, partId: String(i), ...(f.text === undefined ? {} : { text: f.text }) })), whole: true };
     } catch (e) {
       if (!(e instanceof ToolRefusedError) || !["", "INVALID_ARGUMENT"].includes(e.reason)) throw e;
       const r = same(await this.#ask(tool, { ...which, messageFormat: "FULL_CONTENT" }));
@@ -279,7 +283,8 @@ export class McpMailbox {
       return { threadId };
     } catch (e) {
       // Google's get_message does not know drafts.
-      const d = e instanceof ToolRefusedError ? (await this.#drafts()).find((x) => x.messageId === id || `draft-${text(x.id)}` === id) : undefined;
+      const unknown = e instanceof ToolRefusedError || (e instanceof GmailHttpError && e.status === 404);
+      const d = unknown ? (await this.#drafts()).find((x) => x.messageId === id || `draft-${text(x.id)}` === id) : undefined;
       if (d) return { threadId: text(d.threadId) };
       throw e;
     }
@@ -445,8 +450,8 @@ export class McpMailbox {
     const htmlBody = mime.texts.find((t) => t.type === "text/html")?.text;
     const made = await this.#o.client.call(replaces ? "update_draft" : "create_draft", {
       ...(replaces ? { draftId: replaces } : answered ? { replyToMessageId: answered.id } : {}),
-      to: plainAddresses(header("To")),
-      ...(header("Cc") ? { cc: plainAddresses(header("Cc")) } : {}),
+      to: recipientsOf(headerOf(mime.headers, "To")),
+      ...(headerOf(mime.headers, "Cc") ? { cc: recipientsOf(headerOf(mime.headers, "Cc")) } : {}),
       subject: header("Subject"),
       ...(body ? { body } : {}),
       ...(htmlBody ? { htmlBody } : {}),
@@ -458,7 +463,7 @@ export class McpMailbox {
 
     this.notes.length = 0;
     const stored = await this.#readBack(draftId);
-    if (stored) this.#judgeDraft(stored, header("From"), answered, mime.files.length);
+    if (stored) this.#judgeDraft(stored, mime.headers, answered, mime.files.length);
     else this.notes.push("The draft was made, but it could not be read back. Check sender, recipients and text in Gmail before it is sent.");
     return { id: draftId, message: { id: stored?.id ?? "", threadId: stored?.threadId ?? text(made.threadId) } };
   }
@@ -479,10 +484,10 @@ export class McpMailbox {
     }
   }
 
-  #judgeDraft(stored: Message, wantedFrom: string, answered: Message | undefined, files: number): void {
+  #judgeDraft(stored: Message, sent: Header[], answered: Message | undefined, files: number): void {
     const say = (s: string) => void this.notes.push(s);
     const [from] = plainAddresses(headerOf(stored.headers, "From")).slice(-1);
-    const [wanted] = plainAddresses(wantedFrom).slice(-1);
+    const [wanted] = plainAddresses(headerOf(sent, "From")).slice(-1);
     const sentTo = answered ? ["To", "Cc", "Delivered-To"].flatMap((h) => plainAddresses(headerOf(answered.headers, h))) : [];
     const choose = "Google's connection cannot choose it: the owner must choose the sender in Gmail before sending.";
     if (!from) say(`The draft's sender could not be read back. ${choose}`);
@@ -490,6 +495,10 @@ export class McpMailbox {
     else if (!wanted && answered && !sentTo.includes(from) && !plainAddresses(headerOf(answered.headers, "From")).includes(from)) {
       say(`The draft's sender is ${from}, but the message it answers was sent to another address. ${choose}`);
     }
+    // update_draft keeps a recipient field that the new content leaves empty, and cannot clear one.
+    const all = (headers: Header[]) => ["To", "Cc", "Bcc"].flatMap((h) => recipientsOf(headerOf(headers, h)).map((a) => `${h}: ${a}`)).sort();
+    const [asked, kept] = [all(sent), all(stored.headers)];
+    if (asked.join() !== kept.join()) say(`The stored draft goes to other recipients than asked for (${kept.join(", ") || "nobody"}). The owner must correct them in Gmail before sending.`);
     if (answered) {
       const parentId = headerOf(answered.headers, "Message-ID");
       const links = `${headerOf(stored.headers, "In-Reply-To")} ${headerOf(stored.headers, "References")}`;

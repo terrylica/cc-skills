@@ -111,7 +111,8 @@ export async function answerMcp(g: FakeGmail, defaults: { subject: string; date:
     const headers: Json = {
       From: `Me <${mailbox}>`,
       To: args.to.join(", "),
-      ...(args.cc ? { Cc: args.cc.join(", ") } : {}),
+      // As Google documents: a field the update leaves out keeps its old value.
+      ...(args.cc ? { Cc: args.cc.join(", ") } : old && headersOf(old).Cc ? { Cc: headersOf(old).Cc } : {}),
       Subject: args.subject,
       ...(parent && g.mcp.replyLink ? { "In-Reply-To": headersOf(parent)["Message-ID"], References: headersOf(parent)["Message-ID"] } : {}),
     };

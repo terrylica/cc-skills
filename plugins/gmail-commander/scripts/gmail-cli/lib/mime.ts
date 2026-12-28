@@ -10,6 +10,8 @@ export interface MimeFile {
   type: string;
   /** Bytes as one character each. */
   bytes: string;
+  /** The decoded text of a text/* file, which the private-address check reads too. */
+  text?: string;
 }
 export interface MimeMessage {
   headers: Header[];
@@ -85,15 +87,16 @@ function walk(bytes: string, out: MimeMessage, depth: number): Header[] {
     return headers;
   }
   const filename = parameter(headerOf(headers, "Content-Disposition"), "filename") || parameter(contentType, "name");
-  if (filename || !type.startsWith("text/")) {
-    out.files.push({ filename: Buffer.from(filename, "latin1").toString("utf-8"), type, bytes: content });
-    return headers;
+  let text: string | undefined;
+  if (type.startsWith("text/")) {
+    try {
+      text = new TextDecoder((parameter(contentType, "charset") || "utf-8") as "utf-8").decode(Buffer.from(content, "latin1"));
+    } catch {
+      throw new IncompleteAnswerError(); // a charset nobody here can read
+    }
   }
-  try {
-    out.texts.push({ type, text: new TextDecoder((parameter(contentType, "charset") || "utf-8") as "utf-8").decode(Buffer.from(content, "latin1")) });
-  } catch {
-    throw new IncompleteAnswerError(); // a charset nobody here can read
-  }
+  if (text !== undefined && !filename) out.texts.push({ type, text });
+  else out.files.push({ filename: Buffer.from(filename, "latin1").toString("utf-8"), type, bytes: content, ...(text === undefined ? {} : { text }) });
   return headers;
 }
 

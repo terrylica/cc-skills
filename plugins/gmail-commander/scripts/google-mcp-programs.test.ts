@@ -177,6 +177,23 @@ describe("drafts", () => {
     expect(writes()).toHaveLength(1);
   });
 
+  test("an update that names no copy says that Google kept the old one", async () => {
+    g.drafts = [draftOf("r1", { cc: "carol@example.net" })];
+    const r = await gmail("draft-update", "r1", ...TO, "--subject", "New", "--body", "New text.");
+    expect(r.stdout).toContain("other recipients than asked for (Cc: carol@example.net, To: ann@example.net)");
+  });
+
+  test("an address in a display name is not a recipient", async () => {
+    const r = await gmail("draft", "--to", '"via carol@example.net" <ann@example.net>, bob@example.net', "--subject", "s", "--body", "b");
+    expect(r.stdout).not.toContain("other recipients");
+    expect((g.drafts[0]!.msg.payload!.headers as Array<{ name: string; value: string }>).find((h) => h.name === "To")!.value).toBe("ann@example.net, bob@example.net");
+  });
+
+  test("a draft can be read by its message id", async () => {
+    g.drafts = [draftOf("r1", { body: "My unsent words." })];
+    expect((await gmail("read", "m-r1")).stdout).toContain("My unsent words.");
+  });
+
   test("gmail-draft.ts makes a styled reply with a file, checks what was stored and says what it could not check", async () => {
     g.msgs = [a];
     const r = await make("--reply-to", "a", "--attach", join(dir, "plan.txt"));

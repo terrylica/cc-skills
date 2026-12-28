@@ -54,7 +54,7 @@ File content is never fetched, so an address that stands only inside a file is f
 | `gmail exists`, listing Spam, the mailbox's own address | a message |
 | Verify a draft's attachments | the output says that they were sent but not verified |
 
-`draft-update` and `gmail-draft.ts --replace` change the draft in place. Google puts the answered message below the new text by itself, writes the reply headers itself, and drops display names from recipients. The output says whether the reply link could be read back. A search finds conversations and lists up to five messages of each.
+`draft-update` and `gmail-draft.ts --replace` change the draft in place. Google puts the answered message below the new text by itself, writes the reply headers itself, and drops display names from recipients. An update keeps the old Cc when the new content names none, and the output then says so. The output says whether the reply link could be read back. A search finds conversations and lists up to five messages of each.
 
 ## Limits
 

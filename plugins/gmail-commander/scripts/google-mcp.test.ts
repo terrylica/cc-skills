@@ -104,6 +104,13 @@ describe("the shared rules over Google's connection", () => {
     expect(await verdict(lines)).toBe("private");
   });
 
+  test("a named text part in a raw message is checked like any text", async () => {
+    g.msgs = [{ id: "a" }];
+    const raw = `From: a@b.example\r\nContent-Type: text/plain; name="note.txt"\r\n\r\nask ${BOSS}`;
+    g.mcp.change = (_tool, a, r) => (a.messageFormat === "RAW" ? { ...r, raw: Buffer.from(raw).toString("base64url") } : r);
+    expect(await verdict()).toBe("private");
+  });
+
   test("a draft of the thread is checked too, and counted by Google", async () => {
     g.msgs = [{ id: "a" }];
     g.drafts = [{ id: "r1", msg: { id: "d", from: "me@example.net" } }];
