@@ -23,18 +23,18 @@
  * Only To addresses count: a draft whose To shares no address with a kept draft's To is never
  * flagged, even when the same person is copied on both, so unrelated drafts are left alone.
  *
- * PRIVATE ADDRESSES (gmail-cli/lib/private-addresses.ts): a draft to, from or forwarded from a listed
- * address, or in a thread holding one, is never listed, flagged or pruned; only their number is
+ * PRIVATE ADDRESSES (gmail-cli/lib/private-addresses.ts): a draft to or from a listed address,
+ * or in a thread that involves one, is never listed, flagged or pruned; only their number is
  * reported (`withheld`). A list file that exists but cannot be read refuses the run (exit 6).
  *
  * OUTPUT: one JSON object {account, scanned, kept, superseded, outOfPlay, missingKept, pruned, withheld}.
  * EXIT: 0 nothing lingers (or everything flagged was pruned and is gone) · 1 usage or failure, or
- * --prune refused because a kept id is missing · 2 could not read the whole Drafts folder ·
+ * --prune refused because a kept id is missing · 2 could not read or check the whole Drafts folder ·
  * 3 drafts linger (listed; re-run with --prune to delete them) · 6 private-address list unreadable.
  */
 import { accessToken, api } from "./gmail-draft.ts";
 import { auditDrafts, describe, listDraftMeta, withoutPrivateThreads, type DraftMeta } from "./lingering-drafts.ts";
-import { PRIVATE_LIST_EXIT, loadPrivateAddresses, privateThreads, restThreadSource, withheldLine, type PrivateAddresses } from "./gmail-cli/lib/private-addresses.ts";
+import { PRIVATE_LIST_EXIT, loadPrivateAddresses, privateThreadsOrThrow, restThreadSource, withheldLine, type PrivateAddresses } from "./gmail-cli/lib/private-addresses.ts";
 
 export const USAGE = "usage: gmail-drafts-audit.ts --account <tokenbase> [--keep <id>[,<id>...]]... [--keep-file <file>]... [--prune]";
 
@@ -98,10 +98,16 @@ if (import.meta.main) {
   const audited = auditDrafts(drafts, keep);
   // Private addresses: a finding in a private thread (or superseded BY a draft in one) is neither
   // listed nor pruned; only the count is reported.
-  const screen = (threadIds: string[]) => privateThreads(restThreadSource(call), threadIds, privateList);
-  const shownThreads = new Set(
-    (await withoutPrivateThreads([...audited.superseded.flatMap((x) => [x.draft, x.by]), ...audited.outOfPlay], screen)).map((d) => d.threadId),
-  );
+  const screen = (threadIds: string[]) => privateThreadsOrThrow(restThreadSource(call), threadIds, privateList);
+  let shownThreads: Set<string | undefined>;
+  try {
+    shownThreads = new Set(
+      (await withoutPrivateThreads([...audited.superseded.flatMap((x) => [x.draft, x.by]), ...audited.outOfPlay], screen)).map((d) => d.threadId),
+    );
+  } catch (e) {
+    console.error(`could not check the Drafts folder, nothing was listed or deleted: ${(e as Error).message}`);
+    process.exit(2);
+  }
   const found = {
     ...audited,
     superseded: audited.superseded.filter((x) => shownThreads.has(x.draft.threadId) && shownThreads.has(x.by.threadId)),

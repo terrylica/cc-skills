@@ -1,14 +1,17 @@
 /**
- * Private addresses: mail to, from or forwarded from a listed address is never shown to an agent.
+ * Private addresses: a conversation that involves a listed address is never shown to an agent.
  *
  * The owner keeps a private, local list of addresses whose mail only the owner reads. Every read
  * path in this plugin (the gmail CLI, gmail-draft.ts --reply-to, the lingering-drafts check and
  * audit, attribution-parse.ts --id, and the bot through the CLI) asks this module before it shows a
- * message, and decides from METADATA first: the headers below are fetched without a body or
- * snippet, and only a thread that passes has its snippets (and, for a direct read, its body)
- * fetched and scanned for a forwarded copy.
- *
- * A thread holding one such message is skipped whole.
+ * message. One function decides (`threadVerdict`), always about the WHOLE thread, in this order:
+ *   1. headers      every message's headers, fetched without a body or snippet
+ *   2. reply links  the threads this one answers
+ *   3. snippets
+ *   4. text         every message's text parts, searched for a listed address (a sentence, a quoted
+ *                   line, a forwarded copy, a signature) and for the reply line
+ * The first private result ends it, so no text of a thread is fetched that its headers already hide.
+ * One message that names a listed address anywhere hides the whole thread (owner, 2026-12-28).
  *
  * THIS IS A RULE IN THE TOOL, NOT A LOCK. The OAuth token can read every message; this module only
  * makes the plugin's own tools refuse. Anything that calls the Gmail API another way is not stopped
@@ -55,10 +58,11 @@
  *   2026-12-28T00:00:00Z`). That address then makes a message private only when Gmail received the
  *   message (internalDate) before that time; a message whose internalDate cannot be read counts as
  *   earlier (fail closed). Use it when mail to an address stops being owner-only from a known moment
- *   but what arrived before stays private. A cut-off address is judged by headers only: snippet and
- *   body scans for forwarded copies ignore it, since their dates are not the original's. A bad time
- *   refuses every read (exit 6), and versions before this rule refuse the line form too: update the
- *   plugin before adding such a line.
+ *   but what arrived before stays private. A cut-off address is judged by headers only:
+ *   the snippet and text checks ignore it, since a mention says nothing about the original's date, and
+ *   when every listed address has a cut-off, no text is fetched for them. A bad time refuses every read
+ *   (exit 6), and versions before this rule refuse the line form too: update the plugin before adding
+ *   such a line.
  *
  * THE REPLY LINE
  *   In a thread that involves a no-ai domain, a message is also private when any of its text parts
@@ -66,16 +70,30 @@
  *   reply in a NO AI conversation, even under a new subject. The parts are fetched (format=full) and
  *   decoded in memory only, after the header, reply-link and snippet checks passed, and never printed.
  *   The match ignores all whitespace, quote markers at line starts, HTML tags and case, so a mail
- *   client that breaks the line or puts "> " in front cannot defeat it. A thread that does not involve
- *   a no-ai domain never has its bodies fetched; a body fetch that fails makes the thread private.
+ *   client that breaks the line or puts "> " in front cannot defeat it. When the address
+ *   check needs the text too, it is fetched once for both. A fetch that fails leaves the thread unchecked.
  *
  * FAIL CLOSED AND REPLY LINKS
- *   With screening on, a message whose headers come back empty or malformed is private, and so is a
- *   thread with no messages. Gmail starts a new thread when a reply changes its subject, so a thread
- *   that passes is also checked through its In-Reply-To and References headers: each named
- *   Message-ID is looked up (`rfc822msgid:`), and a linked thread that is private by its headers
- *   makes this one private. One level deep (References carries the whole chain); more than
- *   MAX_REPLY_LINKS ids, or a lookup that fails, makes the thread private.
+ *   With screening on, a message whose headers come back empty or malformed is private. Gmail
+ *   starts a new thread when a reply changes its subject, so a thread that passes is also checked
+ *   through its In-Reply-To and References headers: each named Message-ID is looked up
+ *   (`rfc822msgid:`), and a linked thread that is private by its headers makes this one private. One
+ *   level deep (References carries the whole chain); more than MAX_REPLY_LINKS ids make the thread
+ *   private.
+ *
+ * A THREAD THAT COULD NOT BE CHECKED
+ *   A request that fails for a passing reason (408, 429, 5xx, a 403 that names a rate limit, a broken
+ *   connection) is sent again, at most MAX_ATTEMPTS times and only within RETRY_WINDOW_MS of the run's
+ *   first failure, never earlier than Retry-After asks. When it still fails, the thread is `unchecked`:
+ *   never shown, but not called private. A direct read refuses with exit 7; a list or search leaves the
+ *   thread out and counts it on its own line. The rule lives here, for both clients.
+ *
+ * AN EMPTY ANSWER
+ *   Gmail answers a reply-link lookup with 204 and no body when this mailbox does not hold the message.
+ *   That is an answer: no such message, nothing private. The Google client read it so, the REST scripts
+ *   failed on the empty body, and a failed lookup counted as private: `gmail-draft.ts --reply-to` refused
+ *   ordinary threads that `read` showed (2026-12-28). An empty or shorter answer about the message or a
+ *   thread itself is different: something is missing, so the thread is unchecked.
  *
  * This file imports only Node built-ins, so `gmail-draft.ts` and `lingering-drafts.ts` can import it
  * and still run with bare `bun`.
@@ -89,6 +107,8 @@ import { join } from "node:path";
 export const PRIVATE_EXIT = 5;
 /** Exit code when the private-address file exists but cannot be read or parsed. */
 export const PRIVATE_LIST_EXIT = 6;
+/** Exit code of a direct read (or reply) refused because its thread could not be checked. */
+export const UNCHECKED_EXIT = 7;
 
 export const PRIVATE_ADDRESSES_ENV = "GMAIL_PRIVATE_ADDRESSES_FILE";
 export const DEFAULT_PRIVATE_ADDRESSES_FILE = join(homedir(), ".claude", "tools", "gmail-private-addresses.txt");
@@ -140,11 +160,31 @@ export class PrivateListError extends Error {
   }
 }
 
+/** The check that decided about a thread, in the order they run. */
+export type ThreadRule = "headers" | "links" | "snippets" | "text" | "reply line";
+
 export class PrivateMessageError extends Error {
   readonly exitCode = PRIVATE_EXIT;
-  constructor(readonly messageId: string) {
+  constructor(
+    readonly messageId: string,
+    /** The kind of rule that decided, for tests and callers; never printed. */
+    readonly rule: ThreadRule,
+  ) {
     super(`Refused: message ${messageId} is in a thread with a private address; only the owner reads it.`);
     this.name = "PrivateMessageError";
+  }
+}
+
+/** The thread could not be checked, so it is not shown. Says only the HTTP status, never what was asked. */
+export class UncheckedThreadError extends Error {
+  readonly exitCode = UNCHECKED_EXIT;
+  constructor(readonly messageId: string, cause: unknown) {
+    const { status } = failureOf(cause);
+    super(
+      `Not shown: message ${messageId} could not be checked for private addresses (${status ? `Gmail answered HTTP ${status}` : "a request to Gmail failed"}). ` +
+        `This does not say that it is private. Try again in a minute.`,
+    );
+    this.name = "UncheckedThreadError";
   }
 }
 
@@ -424,7 +464,7 @@ export function headersArePrivate(headers: Header[] | null | undefined, list: Pr
   return headers.some((h) => h.name!.toLowerCase() === "subject" && subjectIsPrivate(decodeEncodedWords(h.value!)));
 }
 
-/** Every text/* part of a Gmail payload, decoded and joined, for the forwarded-copy scan. */
+/** Every text/* part of a Gmail payload, decoded and joined, for the text checks. */
 export function payloadText(payload: unknown): string {
   const out: string[] = [];
   const walk = (p: { mimeType?: string | null; body?: { data?: string | null } | null; parts?: unknown[] | null } | null | undefined): void => {
@@ -434,6 +474,12 @@ export function payloadText(payload: unknown): string {
   };
   walk(payload as Parameters<typeof walk>[0]);
   return out.join("\n");
+}
+
+/** The text of each message of a thread. A message without a payload was not delivered, so it cannot be checked. */
+export function messageTexts(messages: Array<{ payload?: unknown }> | null | undefined): string[] {
+  if (!messages?.length || messages.some((m) => !m.payload)) throw new EmptyAnswerError();
+  return messages.map((m) => payloadText(m.payload));
 }
 
 /**
@@ -450,80 +496,265 @@ export interface ThreadSource {
   /** The threads holding messages whose Message-ID header is `rfcId` (search `rfc822msgid:`, ids only, Spam and Trash included). */
   threadsOfMessageId(rfcId: string): Promise<string[]>;
   /**
-   * Each message's text parts (format=full), decoded and joined, for the reply-line rule; kept in memory, never printed.
-   * Called only for threads that passed every other check and involve a no-ai domain. Missing: such threads are private.
+   * Each message's text parts (format=full), decoded and joined; kept in memory, never printed. Called once,
+   * and only for threads that passed every other check and need it. Missing: such threads are unchecked.
    */
   bodies?(threadId: string): Promise<string[]>;
 }
 
-/** Whether a reply link from this thread leads to a thread that is private by its headers. */
-async function linksArePrivate(src: ThreadSource, threadId: string, all: Header[][], list: PrivateAddresses): Promise<boolean> {
-  const linked = [...new Set(all.flatMap((h) => referencedIds(h)))];
-  if (linked.length === 0) return false;
-  if (linked.length > MAX_REPLY_LINKS) return true;
-  try {
-    const others = new Set((await Promise.all(linked.map((id) => src.threadsOfMessageId(id)))).flat().filter((t) => t !== threadId));
-    for (const other of others) {
-      const h = await src.headers(other);
-      if (h.length === 0 || h.some((m) => headersArePrivate(m, list))) return true;
+// ── reaching Gmail for the check: one retry rule and one request limit for every path ──────────────
+
+/** At most this many screening requests run at the same time in one run. */
+export const MAX_SCREEN_REQUESTS = 8;
+/** A screening request is sent at most this many times. */
+export const MAX_ATTEMPTS = 4;
+/** No retry starts later than this after the first failure of a run, however many threads it checks. */
+export const RETRY_WINDOW_MS = 10_000;
+const FIRST_RETRY_MS = 250;
+
+/** A refused Gmail request from the raw REST scripts, with what the retry rule needs to know. */
+export class GmailHttpError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly retryAfter: string | null = null,
+    readonly rateLimited = false,
+  ) {
+    super(message);
+    this.name = "GmailHttpError";
+  }
+}
+
+/** A 2xx answer with nothing in it. Only a reply-link lookup may be empty; anywhere else something is missing. */
+export class EmptyAnswerError extends Error {
+  constructor() {
+    super("Gmail answered without content");
+    this.name = "EmptyAnswerError";
+  }
+}
+
+/** The JSON of a REST answer that is ok. Gmail sends 204 and no body when a `fields` mask leaves nothing to say. */
+export async function gmailJson(res: Response): Promise<Record<string, unknown>> {
+  const text = await res.text();
+  if (!text.trim()) throw new EmptyAnswerError();
+  return JSON.parse(text) as Record<string, unknown>;
+}
+
+const RATE_LIMIT_REASON = /rateLimitExceeded/i;
+
+/** The error for a REST response that is not ok. `text` is its body. */
+export function gmailHttpError(message: string, res: { status: number; headers: Headers }, text: string): GmailHttpError {
+  return new GmailHttpError(message, res.status, res.headers.get("retry-after"), RATE_LIMIT_REASON.test(text));
+}
+
+interface Failure {
+  status?: number;
+  /** Whether the same request may succeed a moment later. */
+  transient: boolean;
+  /** How long Gmail asked us to wait, in ms. */
+  waitMs?: number;
+}
+
+/** Read a failure from either client: a GmailHttpError, or the googleapis client's error. */
+function failureOf(e: unknown): Failure {
+  const x = (e ?? {}) as {
+    status?: unknown;
+    code?: unknown;
+    retryAfter?: string | null;
+    rateLimited?: boolean;
+    response?: { status?: number; data?: unknown; headers?: { get?: (name: string) => string | null } };
+  };
+  const status = [x.status, x.response?.status].map(Number).find((n) => Number.isInteger(n) && n >= 100);
+  // No answer at all (a broken connection) carries a code; a malformed answer carries neither and is not retried.
+  if (status === undefined) return { transient: typeof x.code === "string" && x.code !== "" };
+  const limited = x.rateLimited || RATE_LIMIT_REASON.test(JSON.stringify(x.response?.data ?? ""));
+  const transient = status === 408 || status === 429 || status >= 500 || (status === 403 && limited);
+  const raw = x.retryAfter ?? x.response?.headers?.get?.("retry-after");
+  const seconds = raw ? Number(raw) : Number.NaN;
+  const waitMs = raw ? (Number.isFinite(seconds) ? seconds * 1000 : Date.parse(raw) - Date.now()) : Number.NaN;
+  return { status, transient, ...(Number.isFinite(waitMs) ? { waitMs: Math.max(0, waitMs) } : {}) };
+}
+
+type Send = <T>(request: () => Promise<T>) => Promise<T>;
+
+/** One run's sender: `slots` requests at a time, each retried by the rule above. A waiting retry keeps its slot. */
+function sender(slots = MAX_SCREEN_REQUESTS): Send {
+  let free = slots;
+  const queue: Array<() => void> = [];
+  let retryUntil: number | undefined;
+  return async (request) => {
+    if (free > 0) free--;
+    else await new Promise<void>((resolve) => queue.push(resolve));
+    try {
+      for (let attempt = 1; ; attempt++) {
+        try {
+          return await request();
+        } catch (e) {
+          const { transient, waitMs } = failureOf(e);
+          retryUntil ??= Date.now() + RETRY_WINDOW_MS;
+          const wait = Math.max(waitMs ?? 0, FIRST_RETRY_MS * 2 ** (attempt - 1));
+          // Never earlier than Gmail asked: a wait that does not fit ends the attempts instead.
+          if (!transient || attempt >= MAX_ATTEMPTS || Date.now() + wait > retryUntil) throw e;
+          await new Promise((resolve) => setTimeout(resolve, wait));
+        }
+      }
+    } finally {
+      const next = queue.shift();
+      if (next) next();
+      else free++;
     }
-  } catch {
-    // A reply link that cannot be followed cannot be cleared.
-    return true;
-  }
-  return false;
+  };
 }
 
-/** Whether the thread holds any message to, from or forwarded from a listed address. */
-export async function threadIsPrivate(src: ThreadSource, threadId: string, list: PrivateAddresses | null | undefined): Promise<boolean> {
-  if (!screening(list)) return false;
-  const all = await src.headers(threadId);
-  if (all.length === 0 || all.some((h) => headersArePrivate(h, list))) return true;
-  // Reply links before snippets, so no snippet of a reply to private mail is fetched.
-  if (await linksArePrivate(src, threadId, all, list)) return true;
-  if ((await src.snippets(threadId)).some((s) => textIsPrivate(s, list))) return true;
-  const domains = list.noAiDomains ?? [];
-  if (!domains.length || !all.some((h) => involvesNoAiDomain(h, domains))) return false;
-  // The reply line, quoted part included: read into this process only, after every metadata check passed.
-  if (!src.bodies) return true;
+// ── the one decision for a thread ────────────────────────────────────────────────────────────────
+
+/**
+ * What the check says about a thread. Only `clear` may be shown. `unchecked` means a request failed, so
+ * nobody knows whether the thread is private: it is refused too, but never called private.
+ */
+export type ThreadVerdict = { state: "clear" } | { state: "private"; rule: ThreadRule } | { state: "unchecked"; rule: ThreadRule; cause: unknown };
+
+const CLEAR: ThreadVerdict = { state: "clear" };
+const hiddenBy = (rule: ThreadRule): ThreadVerdict => ({ state: "private", rule });
+
+/** Whether a reply link from this thread leads to a thread that is private by its headers. */
+async function linksVerdict(src: ThreadSource, threadId: string, all: Header[][], list: PrivateAddresses, send: Send): Promise<ThreadVerdict> {
+  const linked = [...new Set(all.flatMap((h) => referencedIds(h)))];
+  if (linked.length === 0) return CLEAR;
+  if (linked.length > MAX_REPLY_LINKS) return hiddenBy("links");
+  // A reply link that cannot be followed cannot be cleared; a private one found beside it still decides.
+  const failed: unknown[] = [];
+  const found = await Promise.all(linked.map((id) => send(() => src.threadsOfMessageId(id)).catch((e: unknown) => (failed.push(e), []))));
+  for (const other of new Set(found.flat().filter((t) => t !== threadId))) {
+    try {
+      const h = await send(() => src.headers(other));
+      if (h.length === 0) throw new EmptyAnswerError();
+      if (h.some((m) => headersArePrivate(m, list))) return hiddenBy("links");
+    } catch (e) {
+      failed.push(e);
+    }
+  }
+  return failed.length > 0 ? { state: "unchecked", rule: "links", cause: failed[0] } : CLEAR;
+}
+
+/**
+ * THE decision for one thread; every path in the plugin gets its answer here. The cheap checks come
+ * first, a later one is asked only when the earlier ones passed, and the first private result ends it.
+ * The answer names the kind of rule that decided, never an address, a subject or a text.
+ */
+async function threadVerdict(src: ThreadSource, threadId: string, list: PrivateAddresses, send: Send): Promise<ThreadVerdict> {
+  let rule: ThreadRule = "headers";
   try {
-    return (await src.bodies(threadId)).some(bodyIsPrivate);
-  } catch {
-    return true;
+    const all = await send(() => src.headers(threadId));
+    if (all.length === 0) throw new EmptyAnswerError();
+    if (all.some((h) => headersArePrivate(h, list))) return hiddenBy(rule);
+    // Every message must be in the later answers too, or part of the thread was not checked.
+    const whole = (texts: string[]): string[] => {
+      if (texts.length < all.length) throw new EmptyAnswerError();
+      return texts;
+    };
+    // Reply links before snippets, so no snippet of a reply to private mail is fetched.
+    const links = await linksVerdict(src, threadId, all, list, send);
+    if (links.state !== "clear") return links;
+    rule = "snippets";
+    if (whole(await send(() => src.snippets(threadId))).some((s) => textIsPrivate(s, list))) return hiddenBy(rule);
+    // The text of every message, fetched once for both rules that need it, and only when one of them does:
+    // an address without a cut-off, or the reply line in a thread that involves a no-ai domain.
+    const domains = list.noAiDomains ?? [];
+    const replyLine = domains.length > 0 && all.some((h) => involvesNoAiDomain(h, domains));
+    if (!replyLine && list.entries.every((e) => e.before !== undefined)) return CLEAR;
+    rule = "text";
+    if (!src.bodies) throw new Error("this source cannot read bodies");
+    const texts = whole(await send(() => src.bodies!(threadId)));
+    if (texts.some((t) => textIsPrivate(t, list))) return hiddenBy(rule);
+    return replyLine && texts.some(bodyIsPrivate) ? hiddenBy("reply line") : CLEAR;
+  } catch (cause) {
+    return { state: "unchecked", rule, cause };
   }
 }
 
-/** Screen many threads (each once, `concurrency` at a time). Returns the set of private thread ids. */
+export interface ScreenedThreads {
+  /** Private threads, each with the kind of rule that decided. */
+  private: Map<string, ThreadRule>;
+  /** Threads that could not be checked: never shown, and never reported as private. */
+  unchecked: Map<string, Extract<ThreadVerdict, { state: "unchecked" }>>;
+}
+
+/** Screen many threads, each once. A thread in neither result may be shown. */
+export async function screenThreads(
+  src: ThreadSource,
+  threadIds: Iterable<string>,
+  list: PrivateAddresses | null | undefined,
+  concurrency = MAX_SCREEN_REQUESTS,
+): Promise<ScreenedThreads> {
+  const out: ScreenedThreads = { private: new Map(), unchecked: new Map() };
+  if (!screening(list)) return out;
+  const send = sender(concurrency);
+  await Promise.all(
+    [...new Set([...threadIds].filter(Boolean))].map(async (t) => {
+      const v = await threadVerdict(src, t, list, send);
+      if (v.state === "private") out.private.set(t, v.rule);
+      else if (v.state === "unchecked") out.unchecked.set(t, v);
+    }),
+  );
+  return out;
+}
+
+/** The private ones among these threads, for a tool that compares or deletes: any thread that could not be checked stops it. */
+export async function privateThreadsOrThrow(src: ThreadSource, threadIds: Iterable<string>, list: PrivateAddresses | null | undefined): Promise<Set<string>> {
+  const s = await screenThreads(src, threadIds, list);
+  if (s.unchecked.size > 0) throw new Error(uncheckedLine(s.unchecked.size, "draft thread"));
+  return new Set(s.private.keys());
+}
+
+/**
+ * The threads to leave out, as one set. Kept for callers outside this plugin (a digest), which know no
+ * third answer: a failed link or body lookup and an empty answer count as private, any other failure throws.
+ */
 export async function privateThreads(
   src: ThreadSource,
   threadIds: Iterable<string>,
   list: PrivateAddresses | null | undefined,
-  concurrency = 8,
+  concurrency = MAX_SCREEN_REQUESTS,
 ): Promise<Set<string>> {
-  const out = new Set<string>();
-  if (!screening(list)) return out;
-  const ids = [...new Set([...threadIds].filter(Boolean))];
-  for (let i = 0; i < ids.length; i += concurrency) {
-    const batch = ids.slice(i, i + concurrency);
-    const flags = await Promise.all(batch.map((t) => threadIsPrivate(src, t, list)));
-    batch.forEach((t, j) => {
-      if (flags[j]) out.add(t);
-    });
+  const s = await screenThreads(src, threadIds, list, concurrency);
+  const hidden = new Set(s.private.keys());
+  for (const [t, v] of s.unchecked) {
+    if ((v.rule === "headers" || v.rule === "snippets") && !(v.cause instanceof EmptyAnswerError)) throw v.cause;
+    hidden.add(t);
   }
-  return out;
+  return hidden;
 }
 
-/** Refuse a direct read of `messageId` when its thread is private. Returns the thread id. */
+/**
+ * Refuse a direct read of `messageId` unless its thread is clear. Returns the thread id. Throws
+ * PrivateMessageError when the thread is private and UncheckedThreadError when that is not known.
+ */
 export async function assertMessageNotPrivate(src: ThreadSource, messageId: string, list: PrivateAddresses | null | undefined): Promise<string | undefined> {
   if (!screening(list)) return undefined;
-  const threadId = await src.threadOf(messageId);
-  if (await threadIsPrivate(src, threadId, list)) throw new PrivateMessageError(messageId);
+  const send = sender();
+  let threadId: string;
+  try {
+    threadId = await send(() => src.threadOf(messageId));
+  } catch (e) {
+    // A lasting refusal by Gmail (no such message, no access) says more as it is; nothing has been read either way.
+    const { status, transient } = failureOf(e);
+    throw status === undefined || transient ? new UncheckedThreadError(messageId, e) : e;
+  }
+  const v = await threadVerdict(src, threadId, list, send);
+  if (v.state === "private") throw new PrivateMessageError(messageId, v.rule);
+  if (v.state === "unchecked") throw new UncheckedThreadError(messageId, v.cause);
   return threadId;
+}
+
+/** The one line about threads that could not be checked: a count, and no claim that they are private. */
+export function uncheckedLine(count: number, noun = "message"): string {
+  return `${count} ${noun}${count === 1 ? "" : "s"} left out: could not be checked for private addresses, because Gmail did not answer every check. Try again in a minute.`;
 }
 
 /** The one line a list or search prints about what it left out: a count, never a subject or sender. */
 export function withheldLine(count: number, noun = "message"): string {
-  return `${count} ${noun}${count === 1 ? "" : "s"} left out: to, from or forwarded from a private address (only the owner reads them).`;
+  return `${count} ${noun}${count === 1 ? "" : "s"} left out: in a conversation that involves a private address (only the owner reads them).`;
 }
 
 type RestGet = (path: string) => Promise<Record<string, unknown>>;
@@ -543,8 +774,7 @@ export function restThreadSource(get: RestGet): ThreadSource {
     },
     async bodies(threadId) {
       const t = (await get(`threads/${threadId}?format=full&fields=${encodeURIComponent("messages(id,payload)")}`)) as { messages?: Array<{ payload?: unknown }> };
-      if (!Array.isArray(t.messages) || t.messages.length === 0) throw new Error("no messages");
-      return t.messages.map((m) => payloadText(m.payload));
+      return messageTexts(t.messages);
     },
     async threadOf(messageId) {
       const m = (await get(`messages/${messageId}?format=minimal&fields=${encodeURIComponent("id,threadId")}`)) as { threadId?: string };
@@ -553,12 +783,24 @@ export function restThreadSource(get: RestGet): ThreadSource {
     },
     async threadsOfMessageId(rfcId) {
       const q = encodeURIComponent(`rfc822msgid:${rfcId}`);
-      const r = (await get(`messages?q=${q}&includeSpamTrash=true&maxResults=10&fields=${encodeURIComponent("messages(id,threadId)")}`)) as {
-        messages?: Array<{ threadId?: string }>;
-      };
-      return threadIdsOf(r.messages);
+      try {
+        return linkedThreadIds(await get(`messages?q=${q}&includeSpamTrash=true&maxResults=10&fields=${encodeURIComponent("messages(id,threadId)")}`));
+      } catch (e) {
+        if (e instanceof EmptyAnswerError) return [];
+        throw e;
+      }
     },
   };
+}
+
+/**
+ * The threads a reply-link lookup found. No content (Gmail's 204) means that this mailbox does not hold
+ * the message, which is common and hides nothing; an answer that cannot be read fails the lookup.
+ */
+export function linkedThreadIds(answer: unknown): string[] {
+  if (answer === undefined || answer === null || answer === "") return [];
+  if (typeof answer !== "object") throw new Error("malformed message list; cannot follow the reply link");
+  return threadIdsOf((answer as { messages?: Array<{ threadId?: string | null }> }).messages);
 }
 
 /** Thread ids of a message list; a message without one cannot be screened, so the lookup fails. */

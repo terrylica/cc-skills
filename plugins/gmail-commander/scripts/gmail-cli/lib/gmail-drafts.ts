@@ -17,14 +17,11 @@ import { basename } from "node:path";
 import { splitInlineQuotes } from "./inline-quotes.ts";
 import {
   assertMessageNotPrivate,
-  headersArePrivate,
-  withInternalDate,
   loadPrivateAddresses,
-  privateThreads,
+  screenThreads,
   screening,
-  withheldLine,
 } from "./private-addresses.ts";
-import { clientThreadSource } from "./gmail.ts";
+import { clientThreadSource, reportWithheld } from "./gmail.ts";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // MIME builder (private helpers used by createDraft / updateDraft)
@@ -366,9 +363,7 @@ export interface DraftSummary {
 export async function listDrafts(
   client: gmail_v1.Gmail,
   maxResults: number = 20,
-  onWithheld: (count: number) => void = (n) => {
-    if (n > 0) console.error(withheldLine(n, "draft"));
-  },
+  onWithheld: (count: number, unchecked: number) => void = (n, unchecked) => reportWithheld(n, unchecked, "draft"),
 ): Promise<DraftSummary[]> {
   const list = loadPrivateAddresses();
   const res = await client.users.drafts.list({
@@ -379,12 +374,14 @@ export async function listDrafts(
   const listed = (res.data.drafts ?? []).filter((d) => d.id);
   // Private addresses: a draft in a private thread is left out before its metadata is fetched.
   let drafts = listed;
+  let unchecked = 0;
   if (screening(list)) {
-    const hidden = await privateThreads(clientThreadSource(client), listed.map((d) => d.message?.threadId ?? ""), list);
-    drafts = listed.filter((d) => d.message?.threadId && !hidden.has(d.message.threadId));
+    const screened = await screenThreads(clientThreadSource(client), listed.map((d) => d.message?.threadId ?? ""), list);
+    unchecked = listed.filter((d) => !d.message?.threadId || screened.unchecked.has(d.message.threadId)).length;
+    drafts = listed.filter((d) => d.message?.threadId && !screened.private.has(d.message.threadId) && !screened.unchecked.has(d.message.threadId));
   }
 
-  const out = await Promise.all(
+  const shown = await Promise.all(
     drafts.map(async (d) => {
       const detail = await client.users.drafts.get({
         userId: "me",
@@ -392,8 +389,6 @@ export async function listDrafts(
         format: "metadata",
       });
       const headers = detail.data.message?.payload?.headers ?? [];
-      // A draft whose own headers name a private address (a thread the screen raced) is left out too.
-      if (headersArePrivate(headers.length ? withInternalDate(headers, detail.data.message?.internalDate) : headers, list)) return null;
       const getH = (name: string) =>
         headers.find((h) => h.name?.toLowerCase() === name.toLowerCase())?.value ?? "";
 
@@ -409,8 +404,7 @@ export async function listDrafts(
       };
     })
   );
-  const shown = out.filter((d): d is DraftSummary => d !== null);
-  onWithheld(listed.length - shown.length);
+  onWithheld(listed.length - shown.length - unchecked, unchecked);
   return shown;
 }
 
@@ -444,6 +438,8 @@ export async function updateDraft(
   // Refuse a bad body (a stray or unmarked inline quotation) BEFORE the delete,
   // or the old draft would be gone and no replacement made.
   renderDraftBodies(options.body);
+  // The same for a reply that will be refused: the old draft must not be gone when the thread cannot be checked.
+  if (options.replyToMessageId) await assertMessageNotPrivate(clientThreadSource(client), options.replyToMessageId, loadPrivateAddresses());
   // Delete old draft then create replacement
   await client.users.drafts.delete({ userId: "me", id: draftId });
   return createDraft(client, options);

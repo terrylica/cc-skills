@@ -22,6 +22,7 @@ import {
   PRIVATE_LIST_EXIT,
   PrivateListError,
   PrivateMessageError,
+  UncheckedThreadError,
   MAX_REPLY_LINKS,
   headersArePrivate,
   probeMessageId,
@@ -30,14 +31,17 @@ import {
   parsePrivateAddresses,
   restThreadSource,
   textIsPrivate,
-  threadIsPrivate,
+  privateThreads,
   withheldLine,
+  type PrivateAddresses,
+  type ThreadSource,
 } from "./private-addresses.ts";
 import { clientThreadSource, exportEmails, listEmails, messageExists, readEmail, searchEmails } from "./gmail.ts";
 import { readEmailWithImages } from "./gmail-images.ts";
 import { createDraft, listDrafts } from "./gmail-drafts.ts";
 
 const OWNER_ONLY = "owner@example.com";
+const threadIsPrivate = async (src: ThreadSource, thread: string, l: PrivateAddresses) => (await privateThreads(src, [thread], l)).has(thread);
 const list = parsePrivateAddresses(`# private\n\n  ${OWNER_ONLY.toUpperCase()}  \n`);
 
 // ── the fake mailbox ─────────────────────────────────────────────────────────────────────────────
@@ -394,7 +398,7 @@ describe("matching a message's headers", () => {
   });
 
   test("the count line names neither subject nor sender", () => {
-    expect(withheldLine(2)).toBe("2 messages left out: to, from or forwarded from a private address (only the owner reads them).");
+    expect(withheldLine(2)).toBe("2 messages left out: in a conversation that involves a private address (only the owner reads them).");
   });
 });
 
@@ -711,9 +715,10 @@ describe("NO AI through the CLI library", () => {
     expect(readFileSync(out, "utf-8")).not.toContain("NO AI");
   });
 
-  test("a reply link that cannot be followed closes the thread", async () => {
-    const { client } = fakeClient(noAiMailbox(), { failLinkLookup: true });
-    await expect(readEmail(client, "r1")).rejects.toBeInstanceOf(PrivateMessageError);
+  test("a reply link that cannot be followed closes the thread, without calling it private", async () => {
+    const { client, calls } = fakeClient(noAiMailbox(), { failLinkLookup: true });
+    await expect(readEmail(client, "r1")).rejects.toBeInstanceOf(UncheckedThreadError);
+    expect(fetchedBodyOf(calls, "r1")).toBe(false);
   });
 
   test(`more than ${MAX_REPLY_LINKS} reply links close the thread without a lookup`, async () => {
@@ -879,7 +884,7 @@ describe("the reply line", () => {
     expect(fetchedBodyOf(calls, "q1")).toBe(false);
   });
 
-  test("a failed body fetch for a no-ai-domain thread makes it private; a source without bodies() fails closed", async () => {
+  test("for an outside digest, a failed body fetch for a no-ai-domain thread hides it; a source without bodies() fails closed", async () => {
     const meta = { messages: [{ payload: { headers: [{ name: "To", value: `hello@${COMPANY}` }, { name: "Subject", value: "hi" }] } }] };
     const failing = restThreadSource(async (path) => {
       if (path.includes("format=full")) throw new Error("503");

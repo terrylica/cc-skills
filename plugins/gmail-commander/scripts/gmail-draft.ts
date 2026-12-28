@@ -129,17 +129,20 @@
  * machine-readable per CLI-first doctrine.
  * EXIT: 0 done and clean · 1 failed (nothing to rely on) · 3 draft made and verified, but earlier
  * versions still linger (listed in `superseded`) · 4 draft made and verified, but the lingering
- * check could not read the Drafts folder.
+ * check could not read or check the Drafts folder · 5 --reply-to a private thread, no draft made ·
+ * 6 private-address list unreadable · 7 --reply-to a thread that could not be checked, no draft made.
  */
 
 import { describe as describeDraft, findLingering, listDraftMeta, withoutPrivateThreads } from "./lingering-drafts.ts";
 import {
-  PRIVATE_EXIT,
   PRIVATE_LIST_EXIT,
   PrivateMessageError,
+  UncheckedThreadError,
   assertMessageNotPrivate,
+  gmailHttpError,
+  gmailJson,
   loadPrivateAddresses,
-  privateThreads,
+  privateThreadsOrThrow,
   restThreadSource,
   withheldLine,
   type PrivateAddresses,
@@ -349,8 +352,11 @@ export async function api(at: string, path: string, method = "GET", body?: unkno
   const init: RequestInit = { method, headers: { Authorization: `Bearer ${at}`, "content-type": "application/json" } };
   if (body !== undefined) init.body = JSON.stringify(body);
   const res = await fetch(`https://gmail.googleapis.com/gmail/v1/users/me/${path}`, init);
-  if (!res.ok) throw new Error(`${method} ${path} → ${res.status}: ${(await res.text()).slice(0, 300)}`);
-  return method === "DELETE" ? {} : ((await res.json()) as Record<string, unknown>);
+  if (!res.ok) {
+    const text = await res.text();
+    throw gmailHttpError(`${method} ${path} → ${res.status}: ${text.slice(0, 300)}`, res, text);
+  }
+  return method === "DELETE" ? {} : gmailJson(res);
 }
 
 // ── body conversion ──
@@ -1496,7 +1502,7 @@ if (import.meta.main) {
     process.exit(PRIVATE_LIST_EXIT);
   }
   const at = await accessToken(args.account);
-  const screenThreads = (threadIds: string[]) => privateThreads(restThreadSource((path) => api(at, path)), threadIds, privateList);
+  const screenThreads = (threadIds: string[]) => privateThreadsOrThrow(restThreadSource((path) => api(at, path)), threadIds, privateList);
 
   let threadId: string | undefined;
   let subject = args.subject;
@@ -1508,9 +1514,9 @@ if (import.meta.main) {
     try {
       await assertMessageNotPrivate(restThreadSource((path) => api(at, path)), args.replyTo, privateList);
     } catch (e) {
-      if (!(e instanceof PrivateMessageError)) throw e;
+      if (!(e instanceof PrivateMessageError || e instanceof UncheckedThreadError)) throw e;
       console.error(e.message);
-      process.exit(PRIVATE_EXIT);
+      process.exit(e.exitCode);
     }
     const m = await api(
       at,

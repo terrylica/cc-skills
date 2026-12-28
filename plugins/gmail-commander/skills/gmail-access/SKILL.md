@@ -267,22 +267,22 @@ $GMAIL_CLI draft-update <draft_id> --to "user@example.com" --from "me@example.co
 
 ### Private addresses: mail only the owner reads
 
-The owner can list addresses whose mail an agent must never see. Mail to, from or forwarded from a listed address is skipped by every read path in this plugin: the `gmail` CLI (`list`, `search`, `read`, `export`, `drafts`, `--save-images`, `--save-attachments`, `draft --reply-to`), `gmail-draft.ts --reply-to`, the lingering-drafts check in `gmail-draft.ts`, `gmail-drafts-audit.ts`, `attribution-parse.ts --id`, and the Telegram bot (which reads through the CLI).
+The owner can list addresses whose mail an agent must never see. A conversation that involves a listed address is skipped by every read path in this plugin: the `gmail` CLI (`list`, `search`, `read`, `export`, `drafts`, `--save-images`, `--save-attachments`, `draft --reply-to`), `gmail-draft.ts --reply-to`, the lingering-drafts check in `gmail-draft.ts`, `gmail-drafts-audit.ts`, `attribution-parse.ts --id`, and the Telegram bot (which reads through the CLI).
 
 **This is a rule in the tool, not a lock.** The OAuth token can still read every message. Only this plugin's own tools refuse, so never reach the mail another way (a raw API call, another client, the web UI through a browser) to get round it. When a tool refuses or leaves something out, tell the operator the count and stop; do not try to learn what it was.
 
 **The file**: `~/.claude/tools/gmail-private-addresses.txt`, kept private on the machine and never committed anywhere. Each line holds one bare address (`owner@example.com`, not `Name <owner@example.com>`). Blank lines and lines starting with `#` are ignored, and case does not matter. `GMAIL_PRIVATE_ADDRESSES_FILE` points the tools at another file, for tests only.
 
 ```text
-# Mail to, from or forwarded from these addresses is for the owner only.
+# Conversations that involve these addresses are for the owner only.
 owner@example.com
 ```
 
-| State of the file                                      | What every tool does                                                    |
-| ------------------------------------------------------ | ----------------------------------------------------------------------- |
-| Does not exist                                         | Behaves as before: no screening, no extra API calls                     |
-| Exists and parses (even with no addresses)             | Screens as below                                                        |
-| Exists but cannot be read, or a line is not an address | Refuses with **exit 6**, before any token is used, naming only the line number |
+| State of the file                                                                                  | What every tool does                                                           |
+| -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| Does not exist                                                                                     | Behaves as before: no screening, no extra API calls                            |
+| Exists and parses (even with no addresses)                                                         | Screens as below                                                               |
+| Exists but cannot be read, or a line is not an address                                             | Refuses with **exit 6**, before any token is used, naming only the line number |
 | A required-lines file stands beside it, and the list is missing, empty or lacks one of those lines | Refuses with **exit 6**, before any token is used, naming only the line number |
 
 **The required lines.** Without a list there is no screening, so a list that gets lost or emptied would turn the rule off without anyone noticing. On a machine that must have a list, put a second file beside it with the list's full name plus `.required`: `~/.claude/tools/gmail-private-addresses.txt.required`. It names the lines the list has to hold, one per line; blank lines and `#` comments are ignored. While that file exists, every read is refused with **exit 6** when the list is missing, empty or lacks one of those lines. Lines are compared whole, so an address without its cut-off time does not stand in for the same address with one; only case and the amount of white space do not matter. A required-lines file that cannot be read or names no line refuses too. Machines without the file behave as before. To change a required line, add the new line to the list first, then change the required-lines file, then remove the old line from the list. The file guards only the list it stands beside: a list chosen with `GMAIL_PRIVATE_ADDRESSES_FILE` needs its own. It cannot help when both files disappear together, and versions before this rule ignore it, so update the plugin on a machine first.
@@ -300,15 +300,14 @@ owner@example.com before 2026-12-28T00:00:00Z
 no-ai-domain example.com
 ```
 
-
-**Cut-off times.** An address line may end with ` before <ISO-8601 UTC time>`:
+**Cut-off times.** An address line may end with `before <ISO-8601 UTC time>`:
 
 ```text
 # Mail to this address is for the owner only when Gmail received it before this moment.
 owner@example.com before 2026-12-28T00:00:00Z
 ```
 
-Use it when an address stops being owner-only from a known moment, but what arrived before must stay private. A message then counts as private for that address only when Gmail received it (its `internalDate`) before the time. A message whose `internalDate` cannot be read counts as earlier (fail closed). A cut-off address is judged by headers only, so the snippet and body scans for forwarded copies ignore it. A bad time refuses every read with **exit 6**. Older versions of this plugin refuse the line form with exit 6 too, so update the plugin on a machine before adding such a line there.
+Use it when an address stops being owner-only from a known moment, but what arrived before must stay private. A message then counts as private for that address only when Gmail received it (its `internalDate`) before the time. A message whose `internalDate` cannot be read counts as earlier (fail closed). A cut-off address is judged by headers only, so the snippet and text checks ignore it, and a list with only cut-off addresses causes no text to be fetched. A bad time refuses every read with **exit 6**. Older versions of this plugin refuse the line form with exit 6 too, so update the plugin on a machine before adding such a line there.
 
 **The reply line.** In a thread that involves a `no-ai-domain` address, a message is also private when any of its text parts quotes one of `REPLY_LINES`. These are the lines the owner puts at the top of a reply in a NO AI conversation:
 
@@ -318,28 +317,39 @@ Use it when an address stops being owner-only from a known moment, but what arri
 
 So an answer that quotes the owner's reply stays with the owner even under a new subject.
 
-- **How it matches:** the match ignores all whitespace, quote markers at line starts, HTML tags and entities, and case. A mail client that breaks the line or puts `> ` in front cannot defeat it.
-- **When bodies are read:** the parts are fetched (`format=full`) and decoded in this process only, after the header, reply-link and snippet checks passed, and are never printed. A thread that does not involve a no-ai domain never has its bodies fetched.
-- **Fail closed:** a body fetch that fails makes the thread private.
+- **How it matches:** the match ignores all whitespace, quote markers at line starts, HTML tags and entities, and case. A mail client that breaks the line or puts `>` in front cannot defeat it.
+- **When bodies are read:** the parts are fetched (`format=full`) and decoded in this process only, after the header, reply-link and snippet checks passed, and are never printed. This rule asks for no text in a thread that does not involve a no-ai domain.
+- **Fail closed:** a body fetch that fails leaves the thread unchecked, and an unchecked thread is not shown.
 
-**Fail closed and reply links.** With screening on, a message whose headers come back empty or malformed is private, and so is a thread with no messages. Gmail starts a new thread when a reply changes its subject, so a thread that passes is also checked through its `In-Reply-To` and `References` headers: each Message-ID named there is looked up (`rfc822msgid:`, ids only), and a linked thread that is private by its headers makes this one private. This goes one level deep (References normally carries the whole chain); more than 50 ids, or a lookup that fails, makes the thread private. The links are checked before any snippet is fetched.
+**Fail closed and reply links.** With screening on, a message whose headers come back empty or malformed is private. Gmail starts a new thread when a reply changes its subject, so a thread that passes is also checked through its `In-Reply-To` and `References` headers: each Message-ID named there is looked up (`rfc822msgid:`, ids only), and a linked thread that is private by its headers makes this one private. This goes one level deep (References normally carries the whole chain); more than 50 ids make the thread private, and a lookup that fails leaves it unchecked. A lookup that finds nothing hides nothing: the mailbox does not hold that message, which is common. The links are checked before any snippet is fetched.
+
+**A thread that could not be checked** is never shown and never called private. Every path uses the same check with the same retries: at most 8 requests at a time, and a short retry when Gmail is busy (it honours `Retry-After`). When a request still fails, or Gmail sends back less than the whole thread, a direct read or reply is refused with **exit 7** and the text `Not shown: message … could not be checked for private addresses`; lists leave the thread out and print a separate count. Try again in a minute. If it keeps failing, tell the operator; do not read the message another way.
 
 **Delivery probe for tests.** `gmail exists --message-id <id> [--label <name>]...` prints `{"messageId", "found", "labels"}` for one RFC 822 Message-ID: how many messages carry it, and which of `INBOX`, `SPAM`, `TRASH`, `SENT` and the named user labels they have. It reads only ids and label ids, never a subject, sender, snippet or body, and it skips the screen on purpose, because the caller names one Message-ID and real ones are not guessable. A malformed id exits 2 before the token is used.
 
-**What counts as private.** A message counts as private when a listed address appears in any of `From`, `To`, `Cc`, `Bcc`, `Reply-To`, `Sender`, `Return-Path`, `Delivered-To`, `X-Original-To`, `X-Gm-Original-To`, `X-Forwarded-To`, `X-Forwarded-For`, `X-Original-From`, `X-Original-Sender`, the `Resent-*` headers or `Subject`. Display names count too, including RFC 2047-encoded ones, so `"owner@example.com via Team" <team@example.org>` matches. Matching ignores case. A listed address also matches its plus-addressed forms (`owner+news@example.com`), and at gmail.com dots in the local part are ignored. **A thread that holds one private message is skipped whole.**
+**What counts as private.** A message counts as private when a listed address appears in any of `From`, `To`, `Cc`, `Bcc`, `Reply-To`, `Sender`, `Return-Path`, `Delivered-To`, `X-Original-To`, `X-Gm-Original-To`, `X-Forwarded-To`, `X-Forwarded-For`, `X-Original-From`, `X-Original-Sender`, the `Resent-*` headers or `Subject`. Display names count too, including RFC 2047-encoded ones, so `"owner@example.com via Team" <team@example.org>` matches. Matching ignores case. A listed address also matches its plus-addressed forms (`owner+news@example.com`), and at gmail.com dots in the local part are ignored. A listed address in a snippet or in the text counts as well (next paragraph). **A thread that holds one private message is skipped whole.**
 
-**Metadata first.** A thread's headers are fetched without bodies or snippets, and the decision is made from them. Only a thread that passes has its snippets fetched, which are then scanned for a forwarded copy (`---------- Forwarded message --------- From: … <owner@example.com>`). A direct read also scans the fetched body before printing anything, and `export` drops the whole thread of any message whose body holds a forwarded copy. One limit remains: `read` scans only the body of the message it reads. A copy forwarded deep inside a sibling's body, past that sibling's snippet, therefore does not hide the message being read.
+**Order of the checks.** The decision is always about the whole thread and is the same on every path:
 
-| Path                                                  | Private mail                                                                                      |
-| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| `read`, `read --save-images/--save-attachments`       | Refused with **exit 5**; nothing is printed or downloaded, and the body is never fetched           |
-| `draft --reply-to`, `gmail-draft.ts --reply-to`       | Refused with **exit 5** before the parent's headers are read; no draft is made                    |
-| `attribution-parse.ts --id`                           | Refused with **exit 5** before the body is fetched                                                |
-| `list`, `search`, `drafts`                            | Left out; one stderr line gives the count (`2 messages left out: …`), never a subject or sender. `--json` stays a plain array |
-| `export`                                              | Left out of the file; the count goes to stderr                                                    |
-| `gmail-draft.ts` lingering check, `gmail-drafts-audit.ts` | Never compared with, listed, flagged or pruned; the count goes to stderr (the audit's JSON also has `withheld`) |
-| Bot `/inbox`, `/search`, `/digest`, `/drafts`         | Left out by the CLI                                                                               |
-| Bot `/read`, read button, free-text `read_email`      | Answered with "This message is private: only the owner reads it."                                 |
+1. the headers of every message, fetched without text or snippets
+2. the reply links
+3. the snippets
+4. the text of every message, plain or HTML
+
+The first private result ends the check, so the text of a thread that its headers already hide is never fetched. In steps 3 and 4 a listed address counts wherever it stands: in a sentence, a quoted line, a forwarded copy or a signature. **One mention in one message hides the whole conversation.** The text is fetched only when the list holds an address without a cut-off time, or when the reply-line rule needs it, and then once for both. It is read in memory and never printed.
+
+**What the text check does not find:** an address inside single quotes or asterisks, in a link parameter, written with `%40` or `&#64;`, or split by an HTML tag; and anything in a PDF or another attachment that is not text.
+
+| Path (an unchecked thread: exit 7, or a separate count)   | Private mail                                                                                                                                                                        |
+| --------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `read`, `read --save-images/--save-attachments`           | Refused with **exit 5**; nothing is printed or downloaded, and the message is never fetched for display                                              |
+| `draft --reply-to`, `gmail-draft.ts --reply-to`           | Refused with **exit 5** before the parent's headers are read; no draft is made                                                                                                      |
+| `attribution-parse.ts --id`                               | Refused with **exit 5** before the message is fetched for display                                                                                                                                  |
+| `list`, `search`, `drafts`                                | Left out; one stderr line gives the count (`2 messages left out: …`), never a subject or sender. `--json` stays a plain array                                                       |
+| `export`                                                  | Left out of the file; the count goes to stderr                                                                                                                                      |
+| `gmail-draft.ts` lingering check, `gmail-drafts-audit.ts` | Never compared with, listed, flagged or pruned; the count goes to stderr (the audit's JSON also has `withheld`). An unchecked thread stops the check (exit 4) or the audit (exit 2) |
+| Bot `/inbox`, `/search`, `/digest`, `/drafts`             | Left out by the CLI                                                                                                                                                                 |
+| Bot `/read`, read button, free-text `read_email`          | Answered with "This message is private: only the owner reads it.", or that it could not be checked                                                                                  |
 
 The bot runs on its own host, so the list protects it only when the same file is on that host. The scheduled digest has its own implementation in the private deployment and does not use this code, so neither rule reaches it from here.
 
@@ -389,15 +399,15 @@ The HTML part reads `The handbook says "<i>Every release needs two reviewers</i>
 
 An ordinary paragraph is never a list, whatever word opens it: "Dr. Example,", "OK. We agree." and a lone "1. only one point" arrive as paragraphs, and so does a wrapped line that happens to begin that way. The builder asks for evidence:
 
-| In the body file | In the email |
-| --- | --- |
-| lines starting `- `, `* `, `+ ` or `• `, even one alone | a bulleted list; "Q1" or "(a)" after the bullet stays as written |
-| two or more numbers in sequence, `1. 2.` or `1) 2)`, starting at 1, opening the paragraph, or after a line ending in ":" | a numbered list |
-| numbers with gaps, `1. 3.`, or bracketed letters, `a) c)`, in one paragraph that they open, or after a line ending in ":" | a list that keeps the numbers or letters written |
-| two or more letters or Roman numerals in sequence, `a. b.` or `i. ii.`, placed the same way | a list that shows the letters and no bullet |
-| anything else | a paragraph |
+| In the body file                                                                                                          | In the email                                                     |
+| ------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| lines starting `-`, `*`, `+` or `•`, even one alone                                                                   | a bulleted list; "Q1" or "(a)" after the bullet stays as written |
+| two or more numbers in sequence, `1. 2.` or `1) 2)`, starting at 1, opening the paragraph, or after a line ending in ":"  | a numbered list                                                  |
+| numbers with gaps, `1. 3.`, or bracketed letters, `a) c)`, in one paragraph that they open, or after a line ending in ":" | a list that keeps the numbers or letters written                 |
+| two or more letters or Roman numerals in sequence, `a. b.` or `i. ii.`, placed the same way                               | a list that shows the letters and no bullet                      |
+| anything else                                                                                                             | a paragraph                                                      |
 
-Three things to know when writing. A sentence wrapped so that one line begins "1." and a later one "2." cannot be told from a list, so write each paragraph as one line. Numbers with a blank line between them and a gap, `1.` then `3.`, stay paragraphs that show their numbers. A capital letter and a full stop can be an initial: a paragraph whose first line is "A. Example," is a salutation, "J. Example" above "K. Sample" is not a list, and an "A." "B." list after a lead-in line needs that line to end in ":". Two such lines whose initials happen to run A., B. do read as a lettered list, so write those names in full. For a list of one, write `- `; a `- ` opening a line always makes a bullet, a dash before a signature included. Put a blank line between a list and the paragraph after it, or that paragraph joins the last item. Before upload the builder compares the finished HTML with the body and refuses (exit 1, nothing uploaded, the message says what to change) when the list items differ in number, words or order, or a paragraph opening with a greeting or title did not arrive as a paragraph. In an authored `--html` part only a greeting of the body shown as a list item is refused. The rule: `scripts/body-lists.ts`. The CLI's own `gmail draft` makes no lists at all; it keeps your line breaks.
+Three things to know when writing. A sentence wrapped so that one line begins "1." and a later one "2." cannot be told from a list, so write each paragraph as one line. Numbers with a blank line between them and a gap, `1.` then `3.`, stay paragraphs that show their numbers. A capital letter and a full stop can be an initial: a paragraph whose first line is "A. Example," is a salutation, "J. Example" above "K. Sample" is not a list, and an "A." "B." list after a lead-in line needs that line to end in ":". Two such lines whose initials happen to run A., B. do read as a lettered list, so write those names in full. For a list of one, write `-`; a `-` opening a line always makes a bullet, a dash before a signature included. Put a blank line between a list and the paragraph after it, or that paragraph joins the last item. Before upload the builder compares the finished HTML with the body and refuses (exit 1, nothing uploaded, the message says what to change) when the list items differ in number, words or order, or a paragraph opening with a greeting or title did not arrive as a paragraph. In an authored `--html` part only a greeting of the body shown as a list item is refused. The rule: `scripts/body-lists.ts`. The CLI's own `gmail draft` makes no lists at all; it keeps your line breaks.
 
 ### The command
 

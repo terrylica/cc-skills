@@ -27,7 +27,7 @@ import {
   ProbeUsageError,
 } from "./lib/index.ts";
 import type { SavedImage, SavedAttachment } from "./lib/types.ts";
-import { PrivateListError, PrivateMessageError, loadPrivateAddresses, probeMessageId } from "./lib/private-addresses.ts";
+import { PrivateListError, PrivateMessageError, UncheckedThreadError, loadPrivateAddresses, probeMessageId } from "./lib/private-addresses.ts";
 
 /**
  * Resolve the email body from --body OR --body-file (mutually exclusive).
@@ -153,10 +153,12 @@ OPTIONS:
   --message-id      RFC 822 Message-ID (for exists); local@domain, <> optional
 
 PRIVATE ADDRESSES:
-  Mail to, from or forwarded from an address listed in
+  A conversation that involves an address listed in
   ~/.claude/tools/gmail-private-addresses.txt (one address per line, # comments)
-  is never shown: list, search, export and drafts leave its whole thread out and
-  print only a count on stderr; read (and draft --reply-to) refuses with exit 5.
+  is never shown, not even when one message only mentions the address in its text:
+  list, search, export and drafts leave the whole thread out and print only a
+  count on stderr; read (and draft --reply-to) refuses with exit 5. An address
+  with a cut-off time ("... before <UTC time>") is judged by headers only.
   A line "no-ai-domain example.com" adds the NO AI rule: a message to, from or
   copied to that domain (or a subdomain) whose subject says NO AI (also noai,
   NO-AI, NO_AI, full-width, next to Chinese text) is private the same way, and so
@@ -164,11 +166,14 @@ PRIVATE ADDRESSES:
   A list file that exists but cannot be read or parsed refuses with exit 6. No
   file: no screening. If gmail-private-addresses.txt.required stands beside the
   list, it names lines the list must hold: a list that is missing, empty or lacks
-  one of them refuses every read with exit 6. A rule in this tool, not a lock on
-  the mailbox.
+  one of them refuses every read with exit 6. A thread that cannot be checked
+  because Gmail does not answer is never shown either: read and draft --reply-to
+  exit 7, and the others leave it out and count it on a line of its own. A rule in
+  this tool, not a lock on the mailbox.
 
 EXIT CODES:
   0 ok · 1 error · 2 usage (exists) · 5 refused: private message · 6 private-address list unreadable
+  7 not shown: the thread could not be checked (try again)
 
 ENVIRONMENT:
   GMAIL_OP_UUID     1Password item UUID for OAuth credentials (required)
@@ -484,7 +489,7 @@ async function main() {
         process.exit(1);
     }
   } catch (error) {
-    if (error instanceof PrivateMessageError || error instanceof PrivateListError || error instanceof ProbeUsageError) {
+    if (error instanceof PrivateMessageError || error instanceof UncheckedThreadError || error instanceof PrivateListError || error instanceof ProbeUsageError) {
       console.error(error.message);
       process.exit(error.exitCode);
     }
