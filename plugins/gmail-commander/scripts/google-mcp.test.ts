@@ -214,12 +214,23 @@ describe("messages with attachments: new ones are shown, older ones stay hidden"
     }
   });
 
-  test("a draft has no received time, so one beside an attachment hides the thread", async () => {
+  test("a draft without a file is read whole, so it does not hide a new attachment beside it", async () => {
     g.msgs = [pdf()];
-    g.drafts = [{ id: "r1", msg: { id: "d", from: "me@example.net", date: CUT + 10 * day } }];
+    const draft = (over: Partial<Msg> = {}) => (g.drafts = [{ id: "r1", msg: { id: "d", from: "me@example.net", ...over } }]);
+    for (const [over, want] of [
+      [{}, "clear"],
+      [{ refs: "<f@mail.example.net>" }, "clear"], // it names the message with the attachment
+      [{ cc: BOSS }, "private"], // a draft has no received time, so the address counts as before its cut-off
+      [{ more: { "Reply-To": BOSS } }, "private"],
+      [{ to: "x@corp.example", subject: "NO AI" }, "private"],
+      [{ files: [file] }, "unchecked"],
+    ] as Array<[Partial<Msg>, string]>) {
+      draft(over);
+      expect([over, await verdict(OWNER)]).toEqual([over, want]);
+    }
+    draft();
+    g.msgs = [pdf({ date: CUT - day })]; // the received mail is judged by its time as before
     expect(await verdict(OWNER)).toBe("unchecked");
-    g.msgs = [{ id: "a", date: CUT + day }]; // no attachment: as ever
-    expect(await verdict(OWNER)).toBe("clear");
   });
 
   test("an address without a cut-off hides every one", async () => {
@@ -282,15 +293,51 @@ describe("messages with attachments: new ones are shown, older ones stay hidden"
 });
 
 describe("speed and limits", () => {
-  test("a ten-message thread needs one search for each Message-ID, and a second look asks only whether it changed", async () => {
-    g.msgs = Array.from({ length: 10 }, (_, i) => ({ id: `m${i}`, refs: Array.from({ length: i }, (_x, j) => `<m${j}@mail.example.net>`).join(" ") }));
+  /** `size` messages, each naming all before it; `gone`: they also name one that the mailbox does not hold. */
+  const talk = (thread: string, size: number, gone = false): Msg[] =>
+    Array.from({ length: size }, (_, i) => ({ id: `${thread}-${i}`, thread, refs: [...(gone ? ["gone"] : []), ...Array.from({ length: i }, (_x, j) => `${thread}-${j}`)].map((id) => `<${id}@mail.example.net>`).join(" ") }));
+
+  test("a ten-message conversation needs no search, and a second look asks only whether it changed", async () => {
+    g.msgs = talk("t", 10);
     const mailbox = open();
     expect(await verdict(BOSS, "t", mailbox)).toBe("clear");
-    expect([asked("search_threads"), asked("get_message"), asked("list_drafts"), units]).toEqual([9, 10, 2, 122]);
-    await mailbox.getMessage("m3");
-    expect(units).toBe(122);
+    expect([asked("search_threads"), asked("get_message"), asked("list_drafts"), units]).toEqual([0, 10, 2, 32]);
+    await mailbox.getMessage("t-3");
+    expect(units).toBe(32);
     expect(await verdict(BOSS, "t", mailbox)).toBe("clear");
-    expect(units).toBe(133);
+    expect(units).toBe(43);
+  });
+
+  test("when its first message is not in the mailbox, two searches answer for all ten", async () => {
+    g.msgs = talk("t", 10, true);
+    expect(await verdict()).toBe("clear");
+    expect([asked("search_threads"), units]).toEqual([2, 52]);
+  });
+
+  test("a message read in another conversation is searched for all the same: a second copy can be private", async () => {
+    g.msgs = [{ id: "a", refs: "<p@mail.example.net>" }, { id: "p", thread: "o" }, { id: "p2", thread: "o2", more: { "Message-ID": "<p@mail.example.net>" }, cc: BOSS }];
+    const mailbox = open();
+    expect(await verdict(BOSS, "o", mailbox)).toBe("clear");
+    expect(await verdict(BOSS, "t", mailbox)).toBe("private");
+  });
+
+  test("the youngest answer is the one that the search has to know", async () => {
+    g.msgs = talk("t", 3, true).map((m, i) => ({ ...m, date: AT + i * 60_000 }));
+    g.mcp.indexed = (m) => m.id !== "t-2";
+    expect(await verdict()).toBe("unchecked");
+    g.mcp.indexed = (m) => m.id === "t-2";
+    expect(await verdict()).toBe("clear");
+  });
+
+  test("a list of ten conversations of ten messages needs one search in all", async () => {
+    g.msgs = Array.from({ length: 10 }, (_, i) => talk(`t${i}`, 10)).flat();
+    const mailbox = open();
+    const refs = await mailbox.listMessages({ q: "x", maxResults: 10 });
+    const s = await screenThreads(mailbox.source, g.msgs.map((m) => ({ id: m.id, threadId: m.thread })), parsePrivateAddresses(BOSS));
+    expect([refs.length, s.private.size, s.unchecked.size, asked("search_threads"), asked("get_message")]).toEqual([10, 0, 0, 1, 100]);
+    // Two looks at each thread, and the drafts once at first and once for the threads that end together.
+    expect(units).toBe(10 + 100 + 20 + 10 * asked("list_drafts"));
+    expect(asked("list_drafts")).toBeLessThanOrEqual(11);
   });
 
   test("the day's count is shared by all programs, starts anew each Pacific day and stops before Google does", () => {

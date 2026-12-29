@@ -110,7 +110,17 @@ describe("every program, for an account on Google's MCP server", () => {
       expect(read.stdout).toContain("ordinary answer");
       expect(read.stdout).toContain("plan.pdf  application/pdf  size not given");
       for (const r of await every(LISTS)) expect([r.name, r.code, r.stderr.includes("left out")]).toEqual([r.name, 0, false]);
-      expect((await gmail("draft", ...TO, "--subject", "Re: x", "--body", "Yes.", "--reply-to", "a")).code).toBe(0);
+      for (const replyLink of [false, true]) {
+        g.mcp.replyLink = replyLink;
+        g.drafts = [];
+        expect((await gmail("draft", ...TO, "--subject", "Re: x", "--body", "Yes.", "--reply-to", "a")).code).toBe(0);
+        const again = await gmail("read", "a"); // the conversation stays readable with the draft in it
+        expect([replyLink, again.code, again.stdout.includes("ordinary answer")]).toEqual([replyLink, 0, true]);
+      }
+      (g.drafts[0]!.msg.payload!.headers as Array<{ name: string; value: string }>).push({ name: "Cc", value: BOSS });
+      const hidden = await gmail("read", "a");
+      expect([hidden.code, hidden.all.includes("ordinary answer")]).toEqual([5, false]);
+      g.drafts = [];
       expect((await gmail("read", "a", "--save-attachments")).stderr).toContain("cannot download attachments");
       g.msgs[0]!.date = Date.parse("2026-11-30T00:00:00Z");
       expect((await gmail("read", "a")).code).toBe(7);

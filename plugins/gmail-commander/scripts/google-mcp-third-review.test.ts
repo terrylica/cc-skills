@@ -127,31 +127,29 @@ test("3: an old answer does not vouch for a draft that answers the same missing 
   expect(await verdicts(BOSS, ["t1"])).toEqual(["clear"]);
 });
 
-test("3: another copy of the answered message is looked for, although one copy is at hand", async () => {
-  const mail = (id: string): Msg[] => [{ id: "p1", thread: "t1", more: { "Message-ID": id } }, { id: "a", thread: "t1", refs: id }, { id: "p2", thread: "o", more: { "Message-ID": id } }];
-  g.msgs = mail("<same@mail.example.net>");
-  expect(await verdicts(BOSS, ["t1"])).toEqual(["clear"]);
-  g.msgs[2]!.cc = BOSS;
-  expect(await verdicts(BOSS, ["t1"])).toEqual(["private"]);
-  // Braces group words in a search, so a search for such an id proves nothing.
-  g.msgs = mail("<{same}@mail.example.net>");
-  expect(await verdicts(BOSS, ["t1"])).toEqual(["unchecked"]);
-});
-
-test("3: each Message-ID is searched for by itself, once in a run, on every page", async () => {
-  const mail = (id: string, thread: string, refs: string): Msg => ({ id, thread, refs });
-  g.msgs = [{ id: "p", thread: "t1" }, mail("a", "t1", "<p@mail.example.net>"), mail("b", "t1", "<p@mail.example.net> <a@mail.example.net>")];
+test("3: only a Message-ID that no message of the thread carries is searched for, once in a run, on every page", async () => {
+  const mail = (id: string, thread: string, ...refs: string[]): Msg => ({ id, thread, refs: refs.map((r) => `<${r}@mail.example.net>`).join(" ") });
+  g.msgs = [mail("a", "t1", "p"), mail("b", "t1", "p", "a"), { id: "p", thread: "o" }];
   const queries: string[] = [];
   g.mcp.change = (tool, a) => void (tool === "search_threads" && queries.push(a.query));
   expect(await verdicts(BOSS, ["t1"])).toEqual(["clear"]);
-  expect(queries.sort()).toEqual(["rfc822msgid:a@mail.example.net", "rfc822msgid:p@mail.example.net"]);
+  expect(queries).toEqual(["rfc822msgid:p@mail.example.net"]);
   // A private copy on the second page counts.
-  g.msgs.push({ id: "p2", thread: "o", from: BOSS });
+  g.msgs.push({ id: "p2", thread: "o2", from: BOSS });
   g.mcp.change = (tool, a, r) => {
     if (tool !== "search_threads" || !a.query.includes("p@")) return;
-    return a.pageToken ? { threads: [{ id: "o", messages: [{ id: "p2" }] }] } : { ...r, nextPageToken: "2" };
+    return a.pageToken ? { threads: [{ id: "o2", messages: [{ id: "p2" }] }] } : { ...r, nextPageToken: "2" };
   };
   expect(await verdicts(BOSS, ["t1"])).toEqual(["private"]);
+  delete g.mcp.change;
+  // The Message-ID of a message with an attachment is hidden, so it is searched for, and found in the thread itself.
+  g.msgs = [{ ...mail("a", "t1"), files: [{ filename: "f", type: "x/y", content: "" }] }, mail("b", "t1", "a")];
+  g.forget();
+  expect(await verdicts("no-ai-domain corp.example", ["t1"])).toEqual(["clear"]);
+  expect(g.requests.filter((r) => r === "mcp search_threads")).toHaveLength(1);
+  // Braces group words in a search, so a search for such an id proves nothing.
+  g.msgs = [mail("a", "t1", "{p}")];
+  expect(await verdicts(BOSS, ["t1"])).toEqual(["unchecked"]);
 });
 
 test("5: only an account on Google's route needs a plain name; any other is as before", () => {

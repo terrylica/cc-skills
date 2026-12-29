@@ -27,8 +27,9 @@
  * MESSAGES WHOSE HEADERS GOOGLE HIDES (owner, 2026-12-28: new ones after every possible check, older ones hidden)
  *   A listed address could stand in a header that Google does not show, and no search finds it there (measured,
  *   docs/google-mcp-route.md). So the time decides: a thread with such a message is shown only when every
- *   address on the list has a cut-off and every message and draft of the thread came after the latest one. Then
- *   no listed address can apply. What is visible still goes through the shared rules, and NO AI or the reply
+ *   address on the list has a cut-off and every received or sent message of the thread came after the latest one.
+ *   Then no listed address can apply to them. A draft without a file is read whole and judged like any mail; one
+ *   with a file is never cleared. What is visible still goes through the shared rules, and NO AI or the reply
  *   line hides the thread, because the hidden headers could name the company. What such a message answers stays
  *   unknown; the owner accepted that gap.
  */
@@ -121,7 +122,6 @@ export class McpMailbox {
   readonly #held = new Map<string, string>();
   /** The conversations a reply link was found to lead to. */
   readonly #leadsTo = new Map<string, Set<string>>();
-  readonly #byRfcId = new Map<string, Message>();
   /** The thread of each message a list named. */
   readonly #listed = new Map<string, string>();
 
@@ -268,8 +268,6 @@ export class McpMailbox {
         if (m.texts.length === 0 && text(r.snippet).trim()) throw new IncompleteAnswerError();
         if (!draft && !headerOf(m.headers, "From")) throw new IncompleteAnswerError();
       }
-      const rfcId = headerOf(m.headers, "Message-ID").replace(/^<|>$/g, "");
-      if (rfcId && !draft) this.#byRfcId.set(rfcId, m);
       return frozen(m);
     });
   }
@@ -342,17 +340,18 @@ export class McpMailbox {
   }
 
   /**
-   * The messages a reply link leads to: every one that the search finds under its Message-ID, and the one that is
-   * at hand. A second copy can have gone to a private address, so the search is asked in any case, once in a run.
+   * The messages a reply link leads to. One that the judged thread carries itself is judged there, in the open, so
+   * nothing is searched for; a second copy elsewhere is a named limit (docs/google-mcp-route.md). Any other is
+   * searched for, once in a run.
    */
   async #linked(rfcId: string, threadId = ""): Promise<unknown> {
     if (/[{}()"]/.test(rfcId)) throw new IncompleteAnswerError(); // signs that mean something in a search: what it finds is no answer
-    const found = (await this.#search(`rfc822msgid:${rfcId}`, "THREAD_VIEW_METADATA_ONLY")).flatMap((t) => {
+    const here = this.#threads.get(threadId)?.find((m) => !m.draftId && rfcIdOf(m) === rfcId);
+    if (here) return { messages: [{ id: here.id, threadId }] };
+    const messages = (await this.#search(`rfc822msgid:${rfcId}`, "THREAD_VIEW_METADATA_ONLY")).flatMap((t) => {
       if (t.messages.length === 0) throw new IncompleteAnswerError();
       return t.messages.map((m) => ({ id: text(m.id), threadId: t.id }));
     });
-    const known = this.#byRfcId.get(rfcId);
-    const messages = [...(known ? [{ id: known.id, threadId: known.threadId }] : []), ...found];
     if (messages.length === 0) {
       if (!(await this.#searchKnowsAnswers(rfcId, threadId))) throw new IncompleteAnswerError();
       return NO_SUCH_MESSAGE;
@@ -363,19 +362,17 @@ export class McpMailbox {
 
   /**
    * Whether the search would know the message `rfcId` by now, if the mailbox held it. A search names messages of
-   * the whole conversation, so a hit does not say which of them is indexed (measured 2026-12-28). The age
-   * says it: EVERY message of this thread that answers `rfcId` has to be older than the safe delay by itself,
-   * and the search has to find the thread by it. Nothing vouches for another message, least of all for a draft.
+   * the whole conversation, so a hit does not say which of them is indexed (measured 2026-12-28). The age says
+   * it: EVERY message of this thread that answers `rfcId` has to be older than the safe delay by itself, and the
+   * search has to find the thread by the youngest of them. Nothing vouches for a draft.
    */
   async #searchKnowsAnswers(rfcId: string, threadId: string): Promise<boolean> {
     const answers = (this.#threads.get(threadId) ?? []).filter((m) => referencedIds(m.headers).includes(rfcId));
-    const age = (m: Message) => (m.internalDate ? Date.now() - Number(m.internalDate) : Number.NaN);
-    if (answers.length === 0 || !answers.every((m) => !m.draftId && age(m) >= SEARCH_SAFE_DELAY_MS)) return false;
-    const found = answers.map(async (m) => {
-      const own = headerOf(m.headers, "Message-ID").replace(/^<|>$/g, "");
-      return own !== "" && (await this.#search(`rfc822msgid:${own}`, "THREAD_VIEW_IDS_ONLY")).some((t) => t.id === threadId);
-    });
-    return (await Promise.all(found)).every(Boolean);
+    const received = (m: Message) => (m.internalDate ? Number(m.internalDate) : Number.NaN);
+    if (!answers.every((m) => !m.draftId && Date.now() - received(m) >= SEARCH_SAFE_DELAY_MS)) return false;
+    const [youngest] = answers.toSorted((a, b) => received(b) - received(a));
+    const own = youngest && rfcIdOf(youngest);
+    return !!own && (await this.#search(`rfc822msgid:${own}`)).some((t) => t.id === threadId);
   }
 
   // ── what a refused raw message hides ────────────────────────────────────────────────────────────
@@ -389,7 +386,8 @@ export class McpMailbox {
     const { entries = [], noAiDomains = [] } = this.#o.list ?? {};
     // In whole seconds, as Gmail shows them: the second of the cut-off itself does not count as later.
     const later = (m: Message) => entries.every((e) => e.before !== undefined && /^\d+$/.test(m.internalDate ?? "") && Math.floor(Number(m.internalDate) / 1000) > Math.floor(e.before / 1000));
-    if (!messages.every(later)) throw new IncompleteAnswerError();
+    // A draft without a file was read whole: the shared rules judge it, and count its missing time as earlier.
+    if (!messages.every((m) => m.draftId || later(m))) throw new IncompleteAnswerError();
     if (noAiDomains.length === 0) return;
     const noAi = hidden.some((m) => subjectIsPrivate(decodeEncodedWords(headerOf(m.headers, "Subject"))));
     if (noAi || messages.some((m) => m.texts.some((t) => bodyIsPrivate(t.text)))) throw new IncompleteAnswerError();
@@ -601,6 +599,9 @@ function heldBy(threadId: string, t: Json, drafts: Json[]): string {
   if (t.id !== threadId || ids.length === 0 || Number(t.messageCount) !== ids.length || ids.some(([id]) => !id)) throw new IncompleteAnswerError();
   return ids.map((i) => i.join(" ")).sort().join("\n");
 }
+
+/** A message's own Message-ID without its brackets; empty when Google hides it. */
+const rfcIdOf = (m: Message) => headerOf(m.headers, "Message-ID").replace(/^<|>$/g, "");
 
 function frozen<T>(v: T): T {
   if (typeof v === "object" && v !== null) for (const x of Object.values(Object.freeze(v))) frozen(x);
