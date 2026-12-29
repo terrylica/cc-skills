@@ -8,6 +8,7 @@
  * An account with `sign_in_from` in gmail-routes.json has none of these files: vault-sign-in.ts and `authorizeVault`.
  */
 
+import { chmodSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { auth } from "../vendor/googleapis-gmail.js";
@@ -38,7 +39,9 @@ import {
   EPHEMERAL_PORT_RANGE,
 } from "./config.ts";
 import { readsOf, vaultOf } from "./route.ts";
-import { addressIn, askGoogle, assertVaultOnly, readVault, sameAddress, scopeExists, SignInError, signInWith, vaultSignIn, writeVault } from "./vault-sign-in.ts";
+import { SignInError } from "./sign-in-error.ts";
+import { assertNothingPrints, NETWORK, startProgram } from "./start-program.ts";
+import { addressIn, askGoogle, assertVaultOnly, readVault, sameAddress, scopeExists, signInAs, vaultSignIn, writeVault } from "./vault-sign-in.ts";
 
 // Use OAuth2 client from @googleapis/gmail for type compatibility
 type OAuth2Client = InstanceType<typeof auth.OAuth2>;
@@ -121,7 +124,7 @@ async function saveAppCredentials(client: OAuthClient): Promise<void> {
   await mkdir(tokensDir, { recursive: true, mode: 0o700 });
   const path = getAppCredentialsPath();
   await Bun.write(path, JSON.stringify(pair));
-  Bun.spawn(["chmod", "600", path]);
+  chmodSync(path, 0o600);
 }
 
 function installedCredentials(client: OAuthClient): OAuthCredentials {
@@ -167,22 +170,20 @@ export async function getCredentialsFrom1Password(): Promise<OAuthCredentials> {
   const uuid = getSignIn();
   const vault = getOpVault();
 
-  let proc: ReturnType<typeof Bun.spawn>;
+  const askOp = () => startProgram(["op", "item", "get", uuid, "--vault", vault, "--format", "json"], { needs: ["OP_*", ...NETWORK], stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+  let proc: ReturnType<typeof askOp>;
   try {
-    proc = Bun.spawn(["op", "item", "get", uuid, "--vault", vault, "--format", "json"], {
-      stdout: "pipe",
-      stderr: "pipe",
-    });
+    proc = askOp();
   } catch {
-    // Bun.spawn throws when `op` is not on PATH.
+    // It throws when `op` is not on PATH.
     throw new Error(`the 1Password CLI (op) is not installed. ${noOnePasswordHint()}`);
   }
 
-  const output = await new Response(proc.stdout as ReadableStream).text();
+  const output = await new Response(proc.stdout).text();
   const exitCode = await proc.exited;
 
   if (exitCode !== 0) {
-    const stderr = await new Response(proc.stderr as ReadableStream).text();
+    const stderr = await new Response(proc.stderr).text();
     throw new Error(`1Password error: ${stderr.trim()}\n  ${noOnePasswordHint()}`);
   }
 
@@ -238,7 +239,7 @@ export async function saveToken(token: SavedToken): Promise<void> {
   await mkdir(tokensDir, { recursive: true, mode: 0o700 });
 
   await Bun.write(tokenPath, JSON.stringify(token, null, 2));
-  Bun.spawn(["chmod", "600", tokenPath]);
+  chmodSync(tokenPath, 0o600);
 }
 
 /**
@@ -286,13 +287,15 @@ async function waitForAuthCode(port: number, state?: string): Promise<string> {
   });
 }
 
+/** What finds the browser and the screen on Linux; macOS needs none of it. */
+const OPENER_NEEDS = ["DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "BROWSER", "DESKTOP_SESSION", "KDE_FULL_SESSION", "KDE_SESSION_VERSION", "XDG_*"];
 /** Shows Google's consent page and waits for its answer. */
 async function consentAt(authUrl: string, port: number, state?: string): Promise<string> {
   const opener = browserOpenCommand(authUrl, process.platform, process.env, (c) => Bun.which(c));
   let opened = false;
   if (opener) {
     try {
-      Bun.spawn(opener, { stdout: "ignore", stderr: "ignore" });
+      startProgram(opener, { needs: OPENER_NEEDS, stdin: "ignore", stdout: "ignore", stderr: "ignore" });
       opened = true;
     } catch {
       // No opener after all; the URL below is the way in.
@@ -329,7 +332,7 @@ export async function authorizeVault(account: string): Promise<string> {
   if (!client) {
     const stored = await readVault(account, setting);
     try {
-      return (await signInWith(stored, setting)).address;
+      return (await signInAs(setting, stored)).address;
     } catch (e) {
       if (!(e instanceof SignInError && e.needsConsent)) throw e;
     }
@@ -345,14 +348,12 @@ export async function authorizeVault(account: string): Promise<string> {
   const code = await consentAt(`https://accounts.google.com/o/oauth2/v2/auth?${ask}`, port, state);
 
   const tokens = await askGoogle({ client_id: client.client_id, client_secret: client.client_secret, code, redirect_uri: redirect, grant_type: "authorization_code" });
-  const got = addressIn(tokens);
-  if (!got) throw new SignInError("Google's answer does not say which address it belongs to, so nothing was stored and the account stays closed.");
+  const got = addressIn(tokens, client.client_id);
+  if (!got) throw new SignInError("Google's answer does not say in a valid way which address it belongs to, so nothing was stored and the account stays closed.");
   if (!sameAddress(got, address)) throw new SignInError(`This is the sign-in of ${got}, but gmail-routes.json names ${address} for ${account}. Nothing was stored, and the account stays closed.`);
   if (typeof tokens.refresh_token !== "string" || !tokens.refresh_token) throw new SignInError("Google's answer holds no lasting sign-in, so nothing was stored. Run `gmail auth` again.");
-  if (!(await writeVault(setting, { id: client.client_id, secret: client.client_secret, refresh: tokens.refresh_token }))) {
-    throw new SignInError(`The vault did not take the sign-in, so nothing was stored in the scope ${scope}. The consent has to be repeated: run \`gmail auth\` again once the vault works.`);
-  }
-  return (await signInWith(await readVault(account, setting), setting)).address;
+  await writeVault(account, setting, { id: client.client_id, secret: client.client_secret, refresh: tokens.refresh_token });
+  return (await signInAs(setting, await readVault(account, setting))).address;
 }
 
 export interface AuthClientOptions {
@@ -373,6 +374,7 @@ export interface AuthClientOptions {
  * An account whose sign-in is in the vault takes it from there or throws: it never reads a file, and never asks for consent.
  */
 export async function getAuthClient(options: AuthClientOptions = {}): Promise<OAuth2Client> {
+  assertNothingPrints();
   const fromVault = await vaultSignIn(options.account ?? getOpUuid());
   if (fromVault) {
     const client = new auth.OAuth2(fromVault.id, fromVault.secret);

@@ -33,7 +33,7 @@ const at = (n) => ${JSON.stringify(side)} + "/" + n;
 const [command, ...args] = process.argv.slice(2);
 const state = JSON.parse(readFileSync(at("vault.json"), "utf-8"));
 appendFileSync(at("calls"), JSON.stringify({ command, args, env: process.env }) + "\\n");
-console.error("• the vault says something");
+console.error("the vault says something");
 const fail = state.fails?.[command];
 if (fail) process.exit(fail);
 if (command === "list") {
@@ -41,12 +41,14 @@ if (command === "list") {
 } else if (command === "run") {
   const scope = state.scopes[args[0]];
   if (!scope || args[1] !== "--") process.exit(1);
+  console.error(Object.values(scope).join(" ")); // the worst that a vault or a helper could write there
   const p = Bun.spawn(args.slice(2), { stdin: "inherit", stdout: "inherit", stderr: "inherit", env: { ...process.env, ...scope } });
   process.exit(await p.exited);
 } else if (command === "set") {
   if (args.join(" ") !== "--stdin --json " + args[2] || !state.scopes[args[2]]) process.exit(1);
   Object.assign(state.scopes[args[2]], JSON.parse(await Bun.stdin.text()));
   writeFileSync(at("vault.json"), JSON.stringify(state));
+  if (state.fails?.after) process.exit(state.fails.after);
 }
 `;
 /** Google's token answer, and a note of what this process holds and was asked for. */
@@ -66,9 +68,11 @@ const both = async (input, init) => {
 };
 globalThis.fetch = both;
 globalThis.window = { fetch: both };
-process.on("exit", () => appendFileSync(at("programs"), JSON.stringify({ argv: process.argv, env: process.env }) + "\\n"));
+process.on("exit", () => appendFileSync(at("programs"), JSON.stringify({ argv: process.argv, env: { ...process.env, ...(process.env.GIVEN ? { GMAIL_OAUTH_CLIENT_SECRET: "given by the person" } : {}) } }) + "\\n"));
 `;
-const token = (email: string | undefined, more: object = {}) => ({ body: { access_token: ACCESS, expires_in: 3600, ...(email ? { id_token: `x.${Buffer.from(JSON.stringify({ email, email_verified: true, aud: ID })).toString("base64url")}.y` } : {}), ...more } });
+const claims = (email: string, more: object = {}) => ({ iss: "https://accounts.google.com", aud: ID, exp: Math.floor(Date.now() / 1000) + 3600, email, email_verified: true, ...more });
+const idToken = (o: unknown) => `x.${Buffer.from(JSON.stringify(o)).toString("base64url")}.y`;
+const token = (email: string | undefined, more: object = {}) => ({ body: { access_token: ACCESS, expires_in: 3600, ...(email ? { id_token: idToken(claims(email)) } : {}), ...more } });
 const google = (o: Record<string, unknown>) => writeFileSync(at("google.json"), JSON.stringify(o));
 const scopes = (o: Record<string, Record<string, string>>, fails: Record<string, number> = {}) => writeFileSync(at("vault.json"), JSON.stringify({ scopes: o, fails }));
 const stored = () => JSON.parse(readFileSync(at("vault.json"), "utf-8")).scopes["mail-one"];
@@ -85,7 +89,7 @@ beforeEach(() => {
   writeFileSync(vault, FAKE_VAULT);
   chmodSync(vault, 0o755);
   for (const opener of ["open", "xdg-open"]) {
-    writeFileSync(join(root, "bin", opener), `#!/bin/sh\nprintf '%s' "$1" > "${at("opened.part")}" && mv "${at("opened.part")}" "${at("opened")}"\n`);
+    writeFileSync(join(root, "bin", opener), `#!/bin/sh\nenv > "${at("opener-env")}"\nprintf '%s' "$1" > "${at("opened.part")}" && mv "${at("opened.part")}" "${at("opened")}"\n`);
     chmodSync(join(root, "bin", opener), 0o755);
   }
   writeFileSync(at("preload.ts"), PRELOAD);
@@ -135,16 +139,19 @@ describe("every program takes the sign-in from the vault, once in a run, and wri
     g.msgs = [{ id: "a", to: "desk@example.com" }];
     expect([(await run([CLI, "read", "a"], { GMAIL_OP_UUID: "bot" })).code, calls()]).toEqual([0, "run"]);
   });
-  test("who asks again in the same run gets the same answer, a refusal too, without another call", async () => {
+  test("who asks again in the same run gets the same answer, a reader of the account and a refusal too, without another call", async () => {
+    writeFileSync(join(tools, "gmail-private-addresses.txt"), "visible-address desk@example.com\n");
+    routes({ home: ENTRY, bot: { sign_in: "home", reads_visible: ["desk@example.com"], folders: [root] }, stranger: { ...ENTRY, address: "other@example.org" }, second: { ...ENTRY, sign_in_from: "mail-two" } });
     writeFileSync(at("twice.ts"), `import { vaultSignIn } from ${JSON.stringify(join(import.meta.dir, "gmail-cli/lib/vault-sign-in.ts"))};
-const ask = () => vaultSignIn("home")!.then((s) => s.address, (e) => e.name);
-console.log(await ask(), await ask(), ...(await Promise.all([ask(), ask()])));
+const ask = (name) => vaultSignIn(name).then((s) => s.address, (e) => String(e.exitCode));
+console.log(await ask("home"), await ask("bot"), await ask("stranger"), ...(await Promise.all([ask("home"), ask("bot")])), await ask("second"));
 `);
-    for (const [answer, fails] of [[ME, {}], ["SignInError", { run: 75 }]] as const) {
+    const NO = "1";
+    for (const [says, fails, asked] of [[[ME, ME, NO, ME, ME, NO], {}, "run run"], [["75", "75", "75", "75", "75", "75"], { run: 75 }, "run"], [[NO, NO, NO, NO, NO, NO], { run: 3 }, "run run"]] as const) {
       rmSync(at("calls"), { force: true });
-      scopes({ "mail-one": VALUES }, fails);
+      scopes({ "mail-one": VALUES, "mail-two": {} }, fails);
       const p = Bun.spawn(["bun", "--preload", at("preload.ts"), at("twice.ts")], { cwd: root, env: env(), stdin: "ignore", stdout: "pipe", stderr: "ignore" });
-      expect([(await new Response(p.stdout).text()).trim(), calls()]).toEqual([[answer, answer, answer, answer].join(" "), "run"]);
+      expect([(await new Response(p.stdout).text()).trim(), calls()]).toEqual([says.join(" "), asked]);
     }
   });
   test("only the three names are read, and what the program was started with does not stand in for one", async () => {
@@ -160,12 +167,57 @@ console.log(await ask(), await ask(), ...(await Promise.all([ask(), ask()])));
   });
 });
 
+describe("no value reaches the output or another program", () => {
+  const SIGN_INS: Record<string, string[]> = { ...PROGRAMS, "gmail auth": [CLI, "auth"], "gmail-accounts": ["gmail-accounts.ts", "--account", "home"], "attribution-parse with a command": ["attribution-parse.ts", "--id", "a", "--token-cmd", `echo made-up-own-47 | tee ${at("token-cmd")}`] };
+  test.each(Object.entries(SIGN_INS))("%s does not run while a variable makes it print its requests or its memory", async (_name, args) => {
+    for (const [name, value] of [["BUN_CONFIG_VERBOSE_FETCH", "curl"], ["BUN_CONFIG_VERBOSE_FETCH", "true"], ["GOOGLE_SDK_NODE_LOGGING", "*"], ["BUN_OPTIONS", "--heap-prof"]] as const) {
+      for (const entry of [ENTRY, { route: "google-mcp", mailbox: "personal" }, "direct"]) {
+        routes(args.includes("--token-cmd") ? {} : { home: entry });
+        const r = await run(args, { [name]: value });
+        expect([name, entry, r.code, r.stdout, r.stderr.split("\n").filter(Boolean).length, r.stderr.includes(name), calls(), notes("google"), g.requests]).toEqual([name, entry, 1, "", 1, true, "", [], []]);
+        expect(existsSync(at("token-cmd"))).toBe(false);
+      }
+    }
+  });
+  test("a .env file in the folder counts as well, and never reaches the vault", async () => {
+    writeFileSync(join(root, ".env"), "BUN_CONFIG_VERBOSE_FETCH=curl\n");
+    expect([(await run([CLI, "list"])).code, calls()]).toEqual([1, ""]);
+    writeFileSync(join(root, ".env"), "VAULT_DATA_DIR=/nowhere\nVAULT_BROKER_SSH=/nowhere\n");
+    expect([(await run([CLI, "read", "a"])).code, calls()]).toEqual([0, "run"]);
+    expect(Object.keys(notes("calls")[0].env).filter((k) => /^VAULT_(?:DATA|BROKER)/.test(k))).toEqual([]);
+  });
+  test("the usual words for more output show no value", async () => {
+    for (const entry of [ENTRY, "direct"]) {
+      routes({ home: entry });
+      expect((await run([CLI, "read", "a"], { DEBUG: "*", NODE_DEBUG: "*", DEBUG_AUTH: "1", BUN_CONFIG_VERBOSE_FETCH: "" })).code).toBe(0);
+    }
+  });
+  test("the vault gets a short list of variables, and its helper is no shell", async () => {
+    const strange = { SHELLOPTS: "xtrace", BASHOPTS: "x", BASH_ENV: "/nowhere", ENV: "/nowhere", PS4: "+", NODE_OPTIONS: "--trace-warnings", LD_PRELOAD: "/nowhere", GMAIL_OAUTH_CLIENT_SECRET: "x", GMAIL_OAUTH_CLIENT_ID: "y", SOMETHING: "else", VAULT_TOUCHID_MAX: "20", VAULT_BROKER_SSH: "/nowhere", SOPS_AGE_KEY_CMD: "/nowhere" };
+    expect((await run([CLI, "read", "a"], { ...strange, CLAUDECODE: "1", ORCA_AGENT_SESSION_ID: "s", LANG: "C", USER: "me" })).code).toBe(0);
+    const [call] = notes("calls");
+    for (const name of Object.keys(strange)) expect([name, call.env[name]]).toEqual([name, undefined]);
+    // Who asks has to stay visible: without these an agent would count as a person.
+    expect(call.env).toMatchObject({ HOME: home, CLAUDECODE: "1", ORCA_AGENT_SESSION_ID: "s", LANG: "C", USER: "me" });
+    expect(call.args.slice(0, 3)).toEqual(["mail-one", "--", "/usr/bin/awk"]);
+  });
+  test("one function starts every other program", () => {
+    // The gmail program itself needs the sign-in that the bot was started with; nothing else may be on this list.
+    const own = ["gmail-cli/lib/start-program.ts", "lib/gmail-client.ts"];
+    const files = [...new Bun.Glob("**/*.ts").scanSync(import.meta.dir)].filter((f) => !/node_modules|vendor\/|\.test\.ts$|^testing\//.test(f));
+    expect(files.length).toBeGreaterThan(30);
+    const starts = /\bspawn(?:Sync)?\b|\bexec(?:Sync|File|FileSync)\b|child_process|\bBun\s*\.\s*\$|\bBun\s*\[|import[^;]*\bfrom\s*["']bun["']|\bfork\(/;
+    const code = (f: string) => readFileSync(join(import.meta.dir, f), "utf-8").replace(/\/\*[\s\S]*?\*\/|^\s*\/\/.*$|\s\/\/ .*$/gm, "");
+    expect(files.filter((f) => starts.test(code(f))).sort()).toEqual(own);
+  });
+});
+
 describe("it stops with one sentence, asks the vault at most once, and never uses anything else", () => {
   const stops = async (says: string, code = 1, asked = "run") => {
     for (const args of [PROGRAMS["gmail list"]!, PROGRAMS["the draft builder"]!, PROGRAMS["the audit"]!, PROGRAMS["attribution-parse"]!]) {
       rmSync(at("calls"), { force: true });
       const r = await run(args);
-      const own = r.stderr.split("\n").filter((l) => l && !l.startsWith("•"));
+      const own = r.stderr.split("\n").filter(Boolean);
       expect([args[0], r.code, r.stdout, own.length, own[0]?.includes(says), calls(), g.requests]).toEqual([args[0], code, "", 1, true, asked, []]);
     }
   };
@@ -197,6 +249,22 @@ describe("it stops with one sentence, asks the vault at most once, and never use
     expect((await run([CLI, "list"])).stderr).not.toContain("somebody@");
     google({ [REFRESH]: token(undefined) });
     await stops("does not say");
+    for (const wrong of [claims(ME, { iss: "https://accounts.example.com" }), claims(ME, { iss: undefined }), claims(ME, { aud: "another-client" }), claims(ME, { aud: undefined }), claims(ME, { aud: [ID, "another-client"] }), claims(ME, { exp: Math.floor(Date.now() / 1000) - 5 }), claims(ME, { exp: undefined }), claims(ME, { exp: "never" }), claims(ME, { email_verified: false }), claims(ME, { email_verified: "true" }), claims(ME, { email_verified: undefined }), null]) {
+      google({ [REFRESH]: token(undefined, { id_token: idToken(wrong) }) });
+      const r = await run([CLI, "list"]);
+      expect([wrong, r.code, r.stderr.includes("does not say"), g.requests]).toEqual([wrong, 1, true, []]);
+    }
+    const parts = idToken(claims(ME)).split(".");
+    for (const wrong of [parts.slice(0, 2).join("."), [...parts, "z"].join("."), parts[1], ""]) {
+      google({ [REFRESH]: token(undefined, { id_token: wrong }) });
+      expect([wrong, (await run([CLI, "list"])).code]).toEqual([wrong, 1]);
+    }
+    for (const other of ["m.e@example.net", "me@googlemail.com"]) {
+      google({ [REFRESH]: token(other) });
+      expect([other, (await run([CLI, "list"])).stderr.includes("another address")]).toEqual([other, true]);
+    }
+    google({ [REFRESH]: token(undefined, { id_token: idToken(claims(ME, { iss: "accounts.google.com" })) }) });
+    expect((await run([CLI, "read", "a"])).code).toBe(0);
     google({ [REFRESH]: token("ME@Example.net") });
     expect((await run([CLI, "read", "a"])).code).toBe(0);
   });
@@ -321,11 +389,28 @@ describe("gmail auth, with a person at a terminal", () => {
     const r = await auth();
     expect([r.code, r.screen.includes("somebody@example.org"), calls(), stored().GMAIL_OAUTH_REFRESH_TOKEN]).toEqual([1, true, "list run", REFRESH]);
   });
-  test("a storing that fails is said, with what to do", async () => {
-    scopes({ "mail-one": {} }, { set: 1 });
+  test("a storing that fails is not called undone, and nothing is asked again", async () => {
+    for (const fails of [{ set: 1 }, { after: 1 }]) {
+      rmSync(at("opened"), { force: true });
+      rmSync(at("calls"), { force: true });
+      scopes({ "mail-one": {} }, fails);
+      google({ "the-code": token(ME, { refresh_token: NEW }), [NEW]: token(ME) });
+      const r = await auth(withClient());
+      expect([r.code, r.screen.includes("not certain whether"), r.screen.includes("nothing was stored"), r.screen.includes("GMAIL_OP_UUID=home gmail list -n 1"), calls()]).toEqual([1, true, false, true, "list set"]);
+    }
+  });
+  test("the storm breaker while storing: its code stays, and the consent is not to be repeated", async () => {
+    scopes({ "mail-one": {} }, { set: 75 });
     google({ "the-code": token(ME, { refresh_token: NEW }) });
     const r = await auth(withClient());
-    expect([r.code, r.screen.includes("nothing was stored"), r.screen.includes("consent has to be repeated"), calls()]).toEqual([1, true, true, "list set"]);
+    expect([r.code, r.screen.includes("Stop here"), r.screen.includes("do not repeat"), r.screen.includes("has to be repeated"), calls()]).toEqual([75, true, true, false, "list set"]);
+  });
+  test("the program that opens the browser gets no sign-in", async () => {
+    scopes({ "mail-one": {} });
+    google({ "the-code": token(ME, { refresh_token: NEW }), [NEW]: token(ME) });
+    expect((await auth({ ...CLIENT, GIVEN: "1", SOMETHING: "else" })).code).toBe(0);
+    const got = readFileSync(at("opener-env"), "utf-8");
+    expect([got.includes("PATH="), got.includes("GMAIL_"), got.includes(SECRET), got.includes("SOMETHING")]).toEqual([true, false, false, false]);
   });
   test("what is stored is what is proven, not what was sent", async () => {
     scopes({ "mail-one": {} });

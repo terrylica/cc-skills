@@ -175,7 +175,9 @@ import { AddressError, addressesAsked, entriesOf } from "./gmail-cli/lib/address
 import { ArgumentError, atMost, readArguments, type Arguments, type Flag } from "./gmail-cli/lib/arguments.ts";
 import { DropRules, withDropHeaders } from "./gmail-cli/lib/drop-rules.ts";
 import { RouteConfigError, closedLabelsOf, dropsOf, readsOf, routeOf, signInOf } from "./gmail-cli/lib/route.ts";
-import { SignInError, vaultSignIn } from "./gmail-cli/lib/vault-sign-in.ts";
+import { SignInError } from "./gmail-cli/lib/sign-in-error.ts";
+import { assertNothingPrints } from "./gmail-cli/lib/start-program.ts";
+import { vaultSignIn } from "./gmail-cli/lib/vault-sign-in.ts";
 import { GITHUB_LOGIN, GITHUB_REPO_SLUG, prepareGithubLinks } from "./github-links.ts";
 import { bodyBlockLines, findBulletedGreetings, findListProblems, isQuoteBlock, listItemFlags, QUOTE_LINE_PATTERN } from "./body-lists.ts";
 import { addGoogleAuthuser, GOOGLE_AUTHUSER_EMAIL } from "./google-authuser.ts";
@@ -392,6 +394,7 @@ export async function loadDraftParts(
 const TOKENS_DIR = `${process.env.HOME}/.claude/tools/gmail-tokens`;
 
 export async function accessToken(account: string, waitMs = 15_000): Promise<string> {
+  assertNothingPrints();
   const tok = await Bun.file(getTokenPath(account)).json();
   const app = await Bun.file(`${TOKENS_DIR}/${account}.app-credentials.json`).json().catch(() => ({}));
   const clientId = tok.client_id ?? app.client_id;

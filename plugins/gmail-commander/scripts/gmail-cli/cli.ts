@@ -32,7 +32,7 @@ import {
   getOpUuid,
 } from "./lib/index.ts";
 import { vaultOf } from "./lib/route.ts";
-import { SignInError } from "./lib/vault-sign-in.ts";
+import { SignInError } from "./lib/sign-in-error.ts";
 import { ArgumentError, atMost, readArguments, type Flag } from "./lib/arguments.ts";
 import { approve } from "./lib/approval.ts";
 import type { SavedImage, SavedAttachment } from "./lib/types.ts";
