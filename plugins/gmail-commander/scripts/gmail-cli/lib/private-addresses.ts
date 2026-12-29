@@ -605,9 +605,9 @@ export interface ThreadSource {
   threadOf(messageId: string): Promise<string>;
   /**
    * One page of the messages whose Message-ID header is `rfcId` (search `rfc822msgid:`, ids only, Spam and
-   * Trash included): Gmail's answer as it is, or NO_SUCH_MESSAGE for its 204.
+   * Trash included): Gmail's answer as it is, or NO_SUCH_MESSAGE for its 204. `threadId`: the thread that is judged.
    */
-  linkedPage(rfcId: string, pageToken?: string): Promise<unknown>;
+  linkedPage(rfcId: string, pageToken?: string, threadId?: string): Promise<unknown>;
   /** Each message's payload (format=full), kept in memory, never printed. Called once, and only for threads that passed every other check and need it. */
   payloads(threadId: string): Promise<Map<string, unknown>>;
   /** The content (base64url) of a text part that Gmail sent by id only. */
@@ -791,7 +791,7 @@ async function linksVerdict(src: ThreadSource, threadId: string, messages: Map<s
   if (linked.length > MAX_REPLY_LINKS) return hiddenBy("links");
   // A reply link that cannot be followed cannot be cleared; a private one found beside it still decides.
   const failed: unknown[] = [];
-  const found = await Promise.all(linked.map((id) => linkedMessages(src, id, send).catch((e: unknown) => (failed.push(e), []))));
+  const found = await Promise.all(linked.map((id) => linkedMessages(src, id, threadId, send).catch((e: unknown) => (failed.push(e), []))));
   for (const [other, ids] of byThread(found.flat())) {
     try {
       const h = other === threadId ? withAll(messages, ids) : await headersWith(src, other, ids, send);
@@ -971,12 +971,12 @@ export const NO_SUCH_MESSAGE = Symbol("no such message");
  * the mailbox does not hold the message is common and hides nothing. Anything else that is not a
  * complete list of messages with their ids, within MAX_LINK_PAGES, fails the lookup.
  */
-async function linkedMessages(src: ThreadSource, rfcId: string, send: Send): Promise<MessageRef[]> {
+async function linkedMessages(src: ThreadSource, rfcId: string, threadId: string, send: Send): Promise<MessageRef[]> {
   const found: MessageRef[] = [];
   let token: string | undefined;
   for (const _page of Array(MAX_LINK_PAGES)) {
     const pageToken = token;
-    const answer = await send(() => src.linkedPage(rfcId, pageToken));
+    const answer = await send(() => src.linkedPage(rfcId, pageToken, threadId));
     if (answer === NO_SUCH_MESSAGE && !pageToken) return [];
     if (!answer || typeof answer !== "object" || Array.isArray(answer)) throw new IncompleteAnswerError();
     const { messages = [], nextPageToken } = answer as { messages?: MessageRef[]; nextPageToken?: string };

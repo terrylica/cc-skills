@@ -1,4 +1,5 @@
-// The findings of the second review of Google's MCP route, each with made-up mail that the route once got wrong.
+// The findings of the second review of Google's MCP route, each with made-up mail that the route once got wrong. Findings 7, 8,
+// 10 and 11 are in google-mcp-third-review.test.ts, which replaced what this one asked for.
 //
 // Run: bun test plugins/gmail-commander/scripts/google-mcp-review.test.ts
 import { afterAll, beforeEach, expect, test } from "bun:test";
@@ -9,7 +10,6 @@ import { join } from "node:path";
 import { DAY_STOP, DayCount, GOOGLE_MCP_URL, McpClient } from "./gmail-cli/lib/google-mcp-client.ts";
 import { McpMailbox } from "./gmail-cli/lib/google-mcp.ts";
 import { parsePrivateAddresses, screenThreads } from "./gmail-cli/lib/private-addresses.ts";
-import { ROUTES_ENV, routeOf } from "./gmail-cli/lib/route.ts";
 import { limitWithoutWaiting } from "./testing/fake-google-mcp.ts";
 import { startFakeGmail, type Msg } from "./testing/fake-gmail.ts";
 import { liveCheck } from "./testing/google-mcp-live-check.ts";
@@ -32,8 +32,6 @@ const verdict = async (mailbox = open()) => {
 };
 const file = { filename: "plan.pdf", type: "application/pdf", content: "%PDF" };
 const withFile = (more: Record<string, string>): Msg => ({ id: "f", files: [file], more });
-const raw = (subject = "New") => Buffer.from(`From: me@example.net\r\nTo: ann@example.net\r\nSubject: ${subject}\r\nContent-Type: text/plain\r\n\r\nNew text.`).toString("base64url");
-const updates = () => g.requests.filter((r) => r === "mcp update_draft").length;
 
 test("1: a listed address only in Reply-To of a message with a file", async () => {
   g.msgs = [withFile({ "Delivered-To": "me@example.net", "Reply-To": BOSS })];
@@ -89,46 +87,6 @@ test("6: a private message arrives in the conversation that a reply link leads t
   expect(await verdict()).toBe("unchecked");
 });
 
-test("7: draft-update says nothing about a draft that is private, and leaves it alone", async () => {
-  g.drafts = [{ id: "r1", msg: { id: "d", from: "me@example.net", to: "ann@example.net", cc: BOSS } }];
-  const mailbox = open();
-  const said = await mailbox.writeDraft({ raw: raw() }, "r1").then(() => "", (e: Error) => e.message);
-  expect(said + mailbox.notes.join()).not.toContain(BOSS);
-  expect([updates(), g.drafts[0]!.msg.cc]).toEqual([0, BOSS]);
-});
-
-test("8: a draft that moved to another conversation after it was listed is not overwritten", async () => {
-  g.drafts = [{ id: "r1", msg: { id: "d", from: "me@example.net", to: "ann@example.net" } }];
-  const mailbox = open();
-  await mailbox.listDrafts();
-  g.drafts[0]!.msg = { ...g.drafts[0]!.msg, id: "d2", thread: "elsewhere" };
-  await expect(mailbox.writeDraft({ raw: raw() }, "r1")).rejects.toThrow("nothing was changed");
-  expect(updates()).toBe(0);
-});
-
-const mine = () => ({ id: "r1", msg: { id: "d", from: "me@example.net", to: "ann@example.net" } as Msg });
-test("8: nor one that moved after the check, right before the update", async () => {
-  g.drafts = [mine()];
-  let lists = 0;
-  g.mcp.change = (tool) => {
-    if (tool === "list_drafts" && ++lists === 2) g.drafts[0]!.msg = { ...g.drafts[0]!.msg, id: "d2", thread: "elsewhere" };
-  };
-  await expect(open().writeDraft({ raw: raw() }, "r1")).rejects.toThrow("nothing was changed");
-  expect([lists, updates()]).toEqual([2, 0]);
-});
-
-test("8: one that moved during the update is reported, and a private address added then is not shown", async () => {
-  g.drafts = [mine()];
-  const during = (over: Partial<Msg>) => (g.mcp.change = (tool) => void (tool === "update_draft" && Object.assign(g.drafts[0]!.msg, over)));
-  during({ thread: "elsewhere" });
-  await expect(open().writeDraft({ raw: raw() }, "r1")).rejects.toThrow("changed by someone else");
-  g.drafts = [mine()];
-  during({ payload: { headers: [{ name: "From", value: "me@example.net" }, { name: "Cc", value: BOSS }] } });
-  const mailbox = open();
-  await mailbox.writeDraft({ raw: raw() }, "r1");
-  expect(mailbox.notes).toEqual([expect.stringContaining("nothing of it is shown")]);
-});
-
 test("9: a list of empty pages ends", async () => {
   let page = 0;
   g.mcp.change = (tool) => (tool === "search_threads" ? (page++ < 100 ? { nextPageToken: `p${page}` } : new Response("", { status: 400 })) : undefined);
@@ -143,33 +101,11 @@ const live = async () => {
   return { code, out: said.join("\n") };
 };
 
-test("10: the live check leaves a draft alone that a person changed", async () => {
-  let edited: Msg | undefined;
-  g.mcp.change = (tool) => {
-    if (tool !== "get_thread" || !g.drafts[0] || edited) return;
-    edited = g.drafts[0].msg = { ...g.drafts[0].msg, id: "edited", body: "My own words." };
-  };
-  const { code, out } = await live();
-  expect(edited!.labels ?? []).not.toContain("TRASH");
-  expect([code, out.includes("changed")]).toEqual([2, true]);
-});
-
-test("10: a draft that the run never saw again after making it is left alone too", async () => {
-  g.mcp.change = (tool) => void (tool === "create_draft" && process.emit("SIGINT"));
-  const { code, out } = await live();
-  expect(g.drafts[0]!.msg.labels ?? []).not.toContain("TRASH");
-  expect([code, out.includes("left alone"), out.includes("may be left")]).toEqual([2, true, true]);
-});
-
-test("11: another way to write an account's file does not choose the direct route", () => {
-  process.env[ROUTES_ENV] = join(dir, "routes.json");
-  writeFileSync(process.env[ROUTES_ENV], '{"home":"google-mcp"}');
-  try {
-    for (const name of ["./home", "../up/home", "x/../home", "HOME", "home\0", ""]) expect(() => routeOf(name)).toThrow();
-    expect(["home", "office", "a.b+c@example.com", "abc-1_2"].map(routeOf)).toEqual(["google-mcp", "direct", "direct", "direct"]);
-  } finally {
-    delete process.env[ROUTES_ENV];
-  }
+test("7: what is stored of a new draft is not shown when it involves a private address", async () => {
+  g.mcp.change = (tool) => void (tool === "create_draft" && Object.assign(g.drafts[0]!.msg, { payload: { headers: [{ name: "From", value: "me@example.net" }, { name: "Cc", value: BOSS }] } }));
+  const mailbox = open();
+  await mailbox.writeDraft({ raw: Buffer.from("From: me@example.net\r\nTo: ann@example.net\r\nSubject: New\r\nContent-Type: text/plain\r\n\r\nNew text.").toString("base64url") });
+  expect(mailbox.notes).toEqual([expect.stringContaining("nothing of it is shown")]);
 });
 
 test("12: a stored subject that differs is not printed", async () => {

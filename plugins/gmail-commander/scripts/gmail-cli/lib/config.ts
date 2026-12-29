@@ -7,7 +7,6 @@
 
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { plainAccount } from "./route.ts";
 
 // Environment variable names
 const ENV_GMAIL_OP_UUID = "GMAIL_OP_UUID";
@@ -40,7 +39,7 @@ export function getOpVault(): string {
  * Tokens stored centrally at ~/.claude/tools/gmail-tokens/<uuid>.json
  */
 export function getTokenPath(uuid?: string): string {
-  const actualUuid = plainAccount(uuid ?? getOpUuid());
+  const actualUuid = uuid ?? getOpUuid();
   const tokensDir = join(homedir(), ".claude", "tools", "gmail-tokens");
   return join(tokensDir, `${actualUuid}.json`);
 }

@@ -7,13 +7,15 @@
  * The mailbox may hold other mail: the address is compared first, the mailbox is never listed, every request
  * passes own-mail-gate.ts, and at the end this run's own mail goes to Trash by id. Stops after an error too.
  *
+ * It makes, lists and reads no draft: Google does not name the message behind a new draft, so a draft that a
+ * person changed could not be told from the run's own. Whether a reply draft names what it answers stays open.
+ *
  * It prints these answers, each with what it decides in gmail-cli/lib/google-mcp.ts:
  *   - for every header place on its own, whether the phrase search finds an address in a stored message with an
  *     attachment, as written, as owner+tag@, with dots at gmail.com, and by its domain (SEARCH_FINDS)
  *   - whether a search names only the messages it found
  *   - how long a new message stays unknown to the search (SEARCH_SAFE_DELAY_MS)
- *   - whether messageCount counts drafts, whether internalDate is there, what a refused RAW says
- *   - which headers a stored reply draft has, so whether its reply link can be confirmed
+ *   - whether internalDate is there, what a refused RAW says
  *   - the verdicts of the real route on five conversations, with exactly what was proved
  * Exit: 0 everything is proved and all verdicts are right · 1 something is not proved, or a verdict differs ·
  * 2 refused, stopped or not cleaned up.
@@ -22,7 +24,6 @@ import { randomBytes } from "node:crypto";
 import { parseArgs } from "node:util";
 import { McpClient, MinuteLimit, ToolRefusedError, type Tool } from "../gmail-cli/lib/google-mcp-client.ts";
 import { McpMailbox, PLACES, SEARCH_SAFE_DELAY_MS, termsFor, type SearchFinds } from "../gmail-cli/lib/google-mcp.ts";
-import { headerOf, readMime } from "../gmail-cli/lib/mime.ts";
 import { parsePrivateAddresses, screenThreads } from "../gmail-cli/lib/private-addresses.ts";
 import { Gate, REST_ROOT, RunEnded, within, type Created, type RunIds } from "./own-mail-gate.ts";
 
@@ -40,7 +41,7 @@ interface Mail {
 /** Runs the check. `send` is the network, so that the offline test can put its fake there. */
 export async function liveCheck(mailbox: string, token: string, send: typeof fetch, say: (line: string) => void, pollMs = 3000, minute = new MinuteLimit()): Promise<number> {
   const code = `gmlc${randomBytes(8).toString("hex")}`;
-  const run: RunIds = { code, rfcIds: [], messages: [], threads: [], drafts: [] };
+  const run: RunIds = { code, rfcIds: [], messages: [], threads: [] };
   let unanswered = 0;
   const gate = new Gate(run, {}, false, (c: Created) => void (unanswered += c.step === "asked" ? 1 : -1));
   const gated = gate.wrap(send);
@@ -214,19 +215,6 @@ export async function liveCheck(mailbox: string, token: string, send: typeof fet
     gate.assertOpen();
     say(`RAW of a message with an attachment: ${refusal}.`);
 
-    // ── the reply draft ───────────────────────────────────────────────────────────────────────────
-    await route.getMessage(first.id);
-    route.answering(first.id);
-    const draft = await route.writeDraft({ threadId: first.threadId, raw: Buffer.from(`From: ${mailbox}\r\nTo: sender@example.org\r\nSubject: Re: Live check ${code} plain\r\nContent-Type: text/plain\r\n\r\nThank you.`).toString("base64url") });
-    gate.assertOpen();
-    for (const note of route.notes) say(`Draft: ${note.replaceAll(mailbox, "the mailbox")}`);
-    const raw = readMime((await call("get_draft", { draftId: draft.id, messageFormat: "RAW" })).raw);
-    say(`Headers of the stored draft: ${raw.headers.map((h) => h.name).join(", ")}.`);
-    const names = ["In-Reply-To", "References"].filter((n) => headerOf(raw.headers, n).includes(first.rfcId));
-    say(`Of these, ${names.join(" and ") || "none"} name${names.length === 1 ? "s" : ""} the message it answers.`);
-    const { messageCount, messages } = await call("get_thread", { threadId: first.threadId, messageFormat: "METADATA_ONLY" });
-    say(`messageCount with 2 messages and 1 draft: ${messageCount}; ${messages.length} returned. ${messageCount === 3 ? "Drafts are counted, as the route assumes." : "Drafts are NOT counted: every conversation with a draft would stay hidden."}`);
-    if (messageCount !== 3) unproved.push("messageCount counts drafts");
     say(`Requests counted: ${units}.`);
     say(unproved.length > 0 ? `NOT PROVED, so do not change SEARCH_FINDS beyond the line above: ${unproved.join("; ")}.` : "Everything the route rests on is proved.");
     result = wrong || unproved.length > 0 ? 1 : 0;
@@ -242,15 +230,11 @@ export async function liveCheck(mailbox: string, token: string, send: typeof fet
   } finally {
     const ask = (path: string, method: string) => gated(`${REST_ROOT}gmail/v1/users/me/${path}`, { method, headers: { authorization: `Bearer ${token}` } }).catch(() => undefined);
     let moved = 0;
-    let changed = 0;
-    // The gate refuses the answer when another message is behind the draft than the one this run made.
-    for (const id of gate.snapshot().drafts) if (!(await ask(`drafts/${id}?format=minimal&fields=id,message(id,threadId)`, "GET"))?.ok) changed++;
-    // Only ids of messages that this run stored: a changed draft has another one, which the gate does not know.
+    // The gate knows only the ids that Gmail gave to messages this run stored.
     const { messages } = gate.snapshot();
     for (const id of messages) if ((await ask(`messages/${id}/trash?fields=id`, "POST"))?.ok) moved++;
-    say(`Moved to Trash: ${moved} of this run's ${messages.length} own messages and drafts.`);
-    if (changed > 0) say("The made-up draft was changed, is gone or could not be read, so it was left alone.");
-    if (moved < messages.length || unanswered > 0 || changed > 0) {
+    say(`Moved to Trash: ${moved} of this run's ${messages.length} own messages.`);
+    if (moved < messages.length || unanswered > 0) {
       say(`Something of this run may be left: search Gmail for ${code}.`);
       result = 2;
     }

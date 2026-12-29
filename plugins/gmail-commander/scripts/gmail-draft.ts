@@ -130,8 +130,9 @@
  * GOOGLE'S MCP ROUTE (2026-12-28; `gmail-cli/lib/route.ts`): for an account set to `google-mcp` the same
  * command makes the draft through Google's Gmail MCP server. Google writes the sender and the reply headers,
  * so `notes` (stderr and JSON) say what was read back: whether the reply link is confirmed, whether the owner
- * must choose the sender in Gmail, and that attachments were not verified. --replace changes the old draft in
- * place; --prune-superseded can only name the drafts, because Google offers no way to delete one.
+ * must choose the sender in Gmail, and that attachments were not verified. --replace makes a
+ * new draft and leaves the old one (exit 3 while it is there), and --prune-superseded can only name the drafts,
+ * because Google offers no way to delete one.
  *
  * EXIT: 0 done and clean · 1 failed (nothing to rely on) · 3 draft made and verified, but earlier
  * versions still linger (listed in `superseded`) · 4 draft made and verified, but the lingering
@@ -157,8 +158,8 @@ import {
   type PrivateAddresses,
   type ThreadSource,
 } from "./gmail-cli/lib/private-addresses.ts";
-import { RouteCannotError, openMcpMailbox, type McpMailbox } from "./gmail-cli/lib/google-mcp.ts";
-import { RouteConfigError, plainAccount, routeOf } from "./gmail-cli/lib/route.ts";
+import { RouteCannotError, oldDraftStays, openMcpMailbox, type McpMailbox } from "./gmail-cli/lib/google-mcp.ts";
+import { RouteConfigError, routeOf } from "./gmail-cli/lib/route.ts";
 import { GITHUB_LOGIN, GITHUB_REPO_SLUG, prepareGithubLinks } from "./github-links.ts";
 import { bodyBlockLines, findBulletedGreetings, findListProblems, isQuoteBlock, listItemFlags, QUOTE_LINE_PATTERN } from "./body-lists.ts";
 import { addGoogleAuthuser, GOOGLE_AUTHUSER_EMAIL } from "./google-authuser.ts";
@@ -346,7 +347,6 @@ export async function loadDraftParts(
 const TOKENS_DIR = `${process.env.HOME}/.claude/tools/gmail-tokens`;
 
 export async function accessToken(account: string): Promise<string> {
-  plainAccount(account);
   const tok = await Bun.file(`${TOKENS_DIR}/${account}.json`).json();
   const app = await Bun.file(`${TOKENS_DIR}/${account}.app-credentials.json`).json().catch(() => ({}));
   const clientId = tok.client_id ?? app.client_id;
@@ -1642,15 +1642,15 @@ if (import.meta.main) {
   // Create-then-delete therefore stays. What changes is that the outcome is VERIFIED rather than
   // assumed: the delete failure is fatal, and afterwards the thread is listed and must contain
   // exactly one draft. The guarantee comes from the check, not from which endpoint was called.
-  // Google's MCP server cannot delete a draft, but it can replace one in place, so there the old draft
-  // keeps its id and is the new one (measured limits and the shape: gmail-cli/lib/google-mcp.ts).
-  const inPlace = mailbox !== undefined && args.replace !== undefined;
-  const draft = inPlace ? await call(`drafts/${args.replace}`, "PUT", { message }) : await call("drafts", "POST", { message });
+  // Google's MCP server cannot delete a draft and offers no conditional update, so there the old one stays.
+  const leaves = mailbox ? args.replace : undefined;
+  const draft = await call("drafts", "POST", { message });
+  if (leaves) mailbox?.notes.push(oldDraftStays(leaves));
   for (const note of mailbox?.notes ?? []) console.error(`NOTE: ${note}`);
 
   // ── LAYER 1: Verify the draft round-trips correctly ──
   const createdDraftId = draft.id as string;
-  if (!createdDraftId || (!inPlace && createdDraftId === args.replace)) {
+  if (!createdDraftId || createdDraftId === args.replace) {
     console.error("Gmail did not name a new draft. Nothing was deleted; check the Drafts folder.");
     process.exit(1);
   }
@@ -1665,7 +1665,7 @@ if (import.meta.main) {
     process.exit(1);
   }
 
-  if (args.replace && !inPlace) {
+  if (args.replace && !mailbox) {
     // NOT swallowed. If the stale draft survives, the operator has two drafts of the same message
     // and no way to know which one they are about to send.
     try {
@@ -1688,7 +1688,7 @@ if (import.meta.main) {
     const listed = (await call("drafts?maxResults=100")) as {
       drafts?: Array<{ id: string; message?: { threadId?: string } }>;
     };
-    const inThread = (listed.drafts ?? []).filter((d) => d.message?.threadId === createdThreadId);
+    const inThread = (listed.drafts ?? []).filter((d) => d.message?.threadId === createdThreadId && d.id !== leaves);
     if (inThread.length > 1) {
       console.error(
         `ONE-DRAFT INVARIANT VIOLATED: thread ${createdThreadId} now holds ${inThread.length} drafts ` +
@@ -1712,6 +1712,7 @@ if (import.meta.main) {
     // and the earlier versions were stored the same way.
     const stored = all.find((d) => d.id === createdDraftId);
     if (!stored) throw new Error(`the new draft ${createdDraftId} is not in the Drafts listing, so nothing could be compared with it`);
+    if (leaves && all.some((d) => d.id === leaves)) exitCode = 3; // named in the notes; nothing else about it is said
     const raw = findLingering(stored, all.filter((d) => d.id !== args.replace));
     // Only drafts outside private threads are ever printed or deleted; the rest are counted.
     const found = { superseded: await withoutPrivateThreads(raw.superseded, screenThreads), related: await withoutPrivateThreads(raw.related, screenThreads) };
@@ -1740,7 +1741,7 @@ if (import.meta.main) {
     console.error(
       `LINGERING: ${superseded.length} earlier version(s) of this draft are still in the Drafts folder ` +
         `(same sender, a shared recipient, the same subject):\n  ${superseded.map(describeDraft).join("\n  ")}\n` +
-        `Delete them before anything is sent: ${mailbox ? "the owner does that in Gmail; pass" : "re-run with --prune-superseded, or pass"} --replace <id> next time.`,
+        `Delete them before anything is sent: ${mailbox ? "the owner does that in Gmail." : "re-run with --prune-superseded, or pass --replace <id> next time."}`,
     );
   }
   if (related.length > 0) {
@@ -1758,7 +1759,7 @@ if (import.meta.main) {
     draftId: createdDraftId,
     threadId: createdThreadId ?? null,
     account: args.account,
-    replaced: args.replace ?? null,
+    replaced: mailbox ? null : (args.replace ?? null),
     attachments: attachments.map((a) => ({ filename: a.filename, bytes: a.bytes.length, sha256: sha256Hex(a.bytes) })),
     pruned,
     superseded: superseded.map(brief),

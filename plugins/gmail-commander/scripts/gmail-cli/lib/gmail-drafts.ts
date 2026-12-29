@@ -21,7 +21,7 @@ import {
   screenItems,
   screening,
 } from "./private-addresses.ts";
-import { mailboxOf } from "./google-mcp.ts";
+import { mailboxOf, oldDraftStays } from "./google-mcp.ts";
 import { threadSourceOf, reportWithheld } from "./gmail.ts";
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -434,9 +434,8 @@ export async function updateDraft(
   draftId: string,
   options: DraftOptions
 ): Promise<DraftResult> {
-  // Google's MCP server cannot delete a draft, but it replaces one in place: one draft at any moment.
-  if (mailboxOf(client)) return createDraft(client, options, draftId);
   const created = await createDraft(client, options);
+  if (mailboxOf(client)) return { ...created, notes: [...(created.notes ?? []), oldDraftStays(draftId)] };
   if (!created.draftId || created.draftId === draftId) throw new Error(`Gmail did not name a new draft; the old draft ${draftId} was kept`);
   try {
     await deleteDraft(client, draftId);
@@ -456,9 +455,7 @@ export async function updateDraft(
  */
 export async function createDraft(
   client: gmail_v1.Gmail,
-  options: DraftOptions,
-  /** Replace the content of this draft instead of making one; only the google-mcp route can. */
-  replaces?: string
+  options: DraftOptions
 ): Promise<DraftResult> {
   let threadId: string | undefined;
   let inReplyTo: string | undefined;
@@ -552,9 +549,10 @@ export async function createDraft(
     message: messagePayload,
   };
 
-  const res = replaces
-    ? await client.users.drafts.update({ userId: "me", id: replaces, requestBody: requestPayload })
-    : await client.users.drafts.create({ userId: "me", requestBody: requestPayload });
+  const res = await client.users.drafts.create({
+    userId: "me",
+    requestBody: requestPayload,
+  });
 
   const resultThreadId = res.data?.message?.threadId;
   const result: DraftResult = {

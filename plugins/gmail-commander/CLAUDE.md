@@ -181,9 +181,10 @@ From 2027-02-01 Google's terms require agents on personal accounts to use Google
 
 - **One set of rules:** `McpMailbox` in `scripts/gmail-cli/lib/google-mcp.ts` is a `ThreadSource` for `threadVerdict`. Change a private-address rule in `private-addresses.ts` only.
 - **New Gmail calls:** in the CLI library go through the client that `createGmailClient()` returns, in the scripts through `connect()` in `gmail-draft.ts`, and check with `threadSourceOf(client)` or its `source`. A call the MCP server cannot serve must end in a `RouteCannotError` with its own words, and its line in the CLI help and in the skill.
-- **`SEARCH_FINDS`** holds, per header place and written form, what the live check proved about Google's phrase search. It is empty, so a conversation with attachments is unchecked while a private address is listed. Add a place only with that output as evidence, and never clear a message by a rule beside this one.
-- **A clear thread is complete and unchanged:** ids and `messageCount` are compared before and after (`heldBy`, `#unchanged`), and nothing is written or printed about a draft that was not cleared.
-- **Tests:** `scripts/google-mcp.test.ts`, `scripts/google-mcp-review.test.ts` (one test per finding of the second review), `scripts/google-mcp-programs.test.ts` (the real programs) and `scripts/google-mcp-live-check.test.ts`, all on the fake in `scripts/testing/`.
+- **`SEARCH_FINDS`** holds, per header place and written form, what the live check proved about Google's phrase search. It is empty, so a conversation with attachments is unchecked while any private-address list is in force, cut-off addresses and `no-ai-domain` lines included. Add a place only with that output as evidence, and never clear a message by a rule beside this one.
+- **A clear thread is complete and unchanged:** ids and `messageCount` are compared before and after (`heldBy`, `#unchanged`), and a missing older message is judged by the answers of that very thread.
+- **Drafts are only ever made.** Never add a way to change one here: Google offers no conditional update. The live check does not touch drafts either.
+- **Tests:** `scripts/google-mcp.test.ts`, `scripts/google-mcp-review.test.ts` and `scripts/google-mcp-third-review.test.ts` (a test per finding of the reviews), `scripts/google-mcp-programs.test.ts` (the real programs) and `scripts/google-mcp-live-check.test.ts`, all on the fake in `scripts/testing/`.
 
 ## Nothing here sends mail: send guard and the token directory
 

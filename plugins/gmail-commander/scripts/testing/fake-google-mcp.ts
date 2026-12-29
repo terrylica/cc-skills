@@ -109,19 +109,18 @@ export async function answerMcp(g: FakeGmail, defaults: { subject: string; date:
   const received = () => g.msgs.filter((m) => !drafts().includes(m));
   const visible = () => received().filter((m) => !g.mcp.heldBack?.includes(m.id));
   const draft = (d: { id: string; msg: Msg }, format: string) => ({ ...show(d.msg, format), id: d.id, messageId: d.msg.id });
-  const written = (parent: Msg | undefined, old: Msg | undefined): Msg => {
+  const written = (parent: Msg | undefined): Msg => {
     const n = String(g.requests.length).padStart(13, "9");
     const headers: Json = {
       From: `Me <${mailbox}>`,
       To: args.to.join(", "),
-      // As Google documents: a field the update leaves out keeps its old value.
-      ...(args.cc ? { Cc: args.cc.join(", ") } : old && headersOf(old).Cc ? { Cc: headersOf(old).Cc } : {}),
+      ...(args.cc ? { Cc: args.cc.join(", ") } : {}),
       Subject: args.subject,
       ...(parent && g.mcp.replyLink ? { "In-Reply-To": headersOf(parent)["Message-ID"], References: headersOf(parent)["Message-ID"] } : {}),
     };
     return {
       id: `n${n}`,
-      thread: old ? threadOf(old) : parent ? threadOf(parent) : `t${n}`,
+      thread: parent ? threadOf(parent) : `t${n}`,
       date: defaults.date + 1000,
       payload: { headers: Object.entries(headers).map(([name, value]) => ({ name, value })) },
       // Google joins the answered message below the new text.
@@ -161,15 +160,9 @@ export async function answerMcp(g: FakeGmail, defaults: { subject: string; date:
     list_labels: () => ({ labels: [{ labelId: "Label_7", name: "Board Prep" }] }),
     create_draft: () => {
       const parent = received().find((m) => m.id === args.replyToMessageId);
-      const msg = written(parent, undefined);
+      const msg = written(parent);
       g.drafts.push({ id: `r${msg.id.slice(1)}`, msg });
       return { id: `r${msg.id.slice(1)}`, threadId: threadOf(msg) };
-    },
-    update_draft: () => {
-      const d = g.drafts.find((x) => x.id === args.draftId);
-      if (!d) throw new Refused("NOT_FOUND");
-      d.msg = written(undefined, d.msg);
-      return { id: d.id, threadId: threadOf(d.msg) };
     },
   };
 

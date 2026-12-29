@@ -25,9 +25,9 @@
  *   (SEARCH_FINDS), and proved to know this very message, by an address that stands only in its headers. Then no
  *   hit means not there. A hit in the thread always means private. Until all of that is proved such a message
  *   is unchecked, and so is a draft with files, which no search was proved to cover.
- *   The reply links of such a message are hidden too. When it starts its thread and its subject says it is a
- *   reply, the thread is unchecked. A reply under a new subject without that prefix cannot be told from a new
- *   message; that is the one gap that stays.
+ *   What such a message answers is hidden too, and no search tells it. So it passes only when it starts its
+ *   thread and its subject does not say that it is a reply. A reply under a new subject in a thread of its own
+ *   cannot be told from a new message; that is the one gap that stays.
  */
 import type { gmail_v1 } from "@googleapis/gmail";
 import { DayCount, McpClient, ToolRefusedError, type Tool } from "./google-mcp-client.ts";
@@ -38,7 +38,6 @@ import {
   LINK_HEADERS,
   NO_SUCH_MESSAGE,
   SCREEN_HEADERS,
-  assertMessageNotPrivate,
   bodyIsPrivate,
   decodeEncodedWords,
   headersArePrivate,
@@ -86,6 +85,8 @@ export class RouteCannotError extends Error {
   }
 }
 const IN_GMAIL = "The owner can do it in Gmail.";
+/** Google offers no way to delete a draft, nor to change one only if nobody else just did: the old one is never touched or read. */
+export const oldDraftStays = (id: string) => `The old draft ${id} was not changed. The owner must delete it in Gmail before sending the new one.`;
 export const CANNOT_DOWNLOAD = () => new RouteCannotError("download attachments or images", IN_GMAIL);
 
 type Json = Record<string, unknown>;
@@ -159,7 +160,7 @@ export class McpMailbox {
       payloads: async (threadId) => new Map((await this.#thread(threadId)).map((m) => [m.id, payloadOf({ ...m, texts: [...m.texts, ...m.files.flatMap((f) => (f.text === undefined ? [] : [{ type: f.type, text: f.text }]))], files: [] })])),
       attachment: () => Promise.reject(new IncompleteAnswerError()), // no text is ever left to fetch by id
       threadOf: async (id) => (await this.#locate(id)).threadId,
-      linkedPage: (rfcId, pageToken) => this.#linked(rfcId, pageToken),
+      linkedPage: (rfcId, pageToken, threadId) => this.#linked(rfcId, pageToken, threadId),
     };
   }
 
@@ -219,13 +220,13 @@ export class McpMailbox {
     return this.#draftsNext;
   }
   async #listDrafts(): Promise<Json[]> {
+    if (this.#o.within) return []; // the live check makes no draft and may not look at the owner's
     const out: Json[] = [];
     let pageToken = "";
     for (let page = 0; page < 10; page++) {
       const r = await this.#call("list_drafts", {
         pageSize: 50,
         view: "DRAFT_VIEW_METADATA_ONLY",
-        ...(this.#o.within ? { query: this.#o.within } : {}),
         ...(pageToken ? { pageToken } : {}),
       });
       for (const d of objects(r.drafts)) {
@@ -352,7 +353,7 @@ export class McpMailbox {
   }
 
   /** A reply link: a message of this run is known without asking, and a search serves every thread. */
-  async #linked(rfcId: string, pageToken?: string): Promise<unknown> {
+  async #linked(rfcId: string, pageToken?: string, threadId = ""): Promise<unknown> {
     const known = this.#byRfcId.get(rfcId);
     if (known) {
       this.#leadsTo.set(rfcId, new Set([known.threadId]));
@@ -365,24 +366,26 @@ export class McpMailbox {
       return found.map((m) => ({ id: m.id, threadId: t.id }));
     });
     if (messages.length === 0 && !r.nextPageToken && !pageToken) {
-      if (!(await this.#searchKnowsAnswerTo(rfcId))) throw new IncompleteAnswerError();
+      if (!(await this.#searchKnowsAnswers(rfcId, threadId))) throw new IncompleteAnswerError();
       return NO_SUCH_MESSAGE;
     }
     this.#leadsTo.set(rfcId, new Set([...(this.#leadsTo.get(rfcId) ?? []), ...messages.map((m) => text(m.threadId))]));
     return { messages, nextPageToken: r.nextPageToken };
   }
 
-  /** Whether a message that answers `rfcId` is old enough and found by the same kind of search, so that the message it answers would be found too. */
-  async #searchKnowsAnswerTo(rfcId: string): Promise<boolean> {
-    const age = (m: Message) => Date.now() - Number(m.internalDate ?? Number.NaN);
-    const [oldest] = [...this.#threads.values()]
-      .flat()
-      .filter((m) => !m.draftId && headerOf(m.headers, "Message-ID") && referencedIds(m.headers).includes(rfcId) && age(m) >= (this.#o.safeDelayMs ?? SEARCH_SAFE_DELAY_MS))
-      .sort((a, b) => age(b) - age(a));
-    if (!oldest) return false;
-    const own = headerOf(oldest.headers, "Message-ID").replace(/^<|>$/g, "");
-    const r = await this.#ask("search_threads", { query: `rfc822msgid:${own}`, pageSize: 50, includeTrash: true, view: "THREAD_VIEW_METADATA_ONLY" });
-    return objects(r.threads).some((t) => t.id === oldest.threadId);
+  /**
+   * Whether every message of this thread that answers `rfcId` is old enough and found by the same kind of
+   * search, so that the message it answers would be found too. Another thread's answer proves nothing here.
+   */
+  async #searchKnowsAnswers(rfcId: string, threadId: string): Promise<boolean> {
+    const answers = (this.#threads.get(threadId) ?? []).filter((m) => !m.draftId && referencedIds(m.headers).includes(rfcId));
+    const known = answers.map(async (m) => {
+      const own = headerOf(m.headers, "Message-ID").replace(/^<|>$/g, "");
+      if (!own || !m.internalDate || !(Date.now() - Number(m.internalDate) >= (this.#o.safeDelayMs ?? SEARCH_SAFE_DELAY_MS))) return false;
+      const r = await this.#ask("search_threads", { query: `rfc822msgid:${own}`, pageSize: 50, includeTrash: true, view: "THREAD_VIEW_METADATA_ONLY" });
+      return objects(r.threads).some((t) => t.id === threadId);
+    });
+    return answers.length > 0 && (await Promise.all(known)).every(Boolean);
   }
 
   // ── what a refused raw message hides ────────────────────────────────────────────────────────────
@@ -400,17 +403,19 @@ export class McpMailbox {
     const subject = decodeEncodedWords(headerOf(m.headers, "Subject"));
     // A NO AI subject or reply line counts when a listed company is involved, and a hidden header could say so.
     if (this.#o.list?.noAiDomains?.length && (subjectIsPrivate(subject) || m.texts.some((t) => bodyIsPrivate(t.text)))) throw unknown();
-    if (!m.draftId && startsThread && REPLY_SUBJECT.test(subject)) throw unknown();
+    // What a message answers is hidden, and no search tells it: only a new message that starts its thread can pass.
+    if (m.draftId || !startsThread || REPLY_SUBJECT.test(subject)) throw unknown();
 
-    const received = m.internalDate ? Number(m.internalDate) : Number.NaN;
-    const listed = (this.#o.list?.entries ?? []).filter((e) => e.before === undefined || !(received >= e.before));
-    if (listed.length === 0) return false;
+    // The proof is asked for whenever a list is in force, whatever its lines are and whenever the message came.
+    const entries = this.#o.list?.entries ?? [];
     const proved = (form: "plain" | "plus" | "dots" | "domain") => PLACES.every((p) => this.#finds[form].includes(p));
     const atGmail = (norm: string) => norm.endsWith("@gmail.com"); // where the domain of an address tells nothing
-    const byDomain = listed.filter((e) => !(proved("plain") && (e.tagged || proved("plus")) && (!atGmail(e.norm) || proved("dots"))));
-    if (m.draftId || byDomain.some((e) => atGmail(e.norm) || !proved("domain")) || !listed.every((e) => /^[a-z0-9_][\w.+-]*@[a-z0-9.-]+$/.test(e.norm))) throw unknown();
+    const needsDomain = (e: (typeof entries)[number]) => !(proved("plain") && (e.tagged || proved("plus")) && (!atGmail(e.norm) || proved("dots")));
+    if (!(proved("plain") || proved("domain")) || entries.some((e) => needsDomain(e) && (atGmail(e.norm) || !proved("domain"))) || !entries.every((e) => /^[a-z0-9_][\w.+-]*@[a-z0-9.-]+$/.test(e.norm))) throw unknown();
     if (!alone && !this.#finds.namesHitsOnly) throw unknown(); // a hit could then be another message of the thread
 
+    const received = m.internalDate ? Number(m.internalDate) : Number.NaN;
+    const listed = entries.filter((e) => e.before === undefined || !(received >= e.before));
     const at = Number.isFinite(received) ? received : Date.parse(headerOf(m.headers, "Date"));
     if (!Number.isFinite(at)) throw unknown();
     // Whole days with one to spare on each side: Gmail reads dates in the mailbox's own time zone.
@@ -432,7 +437,7 @@ export class McpMailbox {
     };
     if (await inThread(listed.flatMap((e) => (atGmail(e.norm) ? [e.norm, e.norm.replace(/gmail\.com$/, "googlemail.com")] : [e.norm])))) return true;
     // Another written form of a listed address would show by its domain; whose address it is stays unknown.
-    if (await inThread(byDomain.map((e) => e.norm.split("@")[1]!))) throw unknown();
+    if (await inThread(listed.filter(needsDomain).map((e) => e.norm.split("@")[1]!))) throw unknown();
     return false;
   }
 
@@ -504,32 +509,19 @@ export class McpMailbox {
   }
 
   /**
-   * Makes a draft, or replaces the content of one, from the MIME message the plugin built, reads it back
+   * Makes a draft from the MIME message the plugin built, reads it back
    * and leaves in `notes` what the owner has to know. Google writes the sender and the reply headers itself.
    */
-  async writeDraft(message: { raw?: string | null | undefined; threadId?: string | null | undefined }, replaces?: string): Promise<Json> {
+  async writeDraft(message: { raw?: string | null | undefined; threadId?: string | null | undefined }): Promise<Json> {
     const mime = readMime(message.raw);
     const header = (name: string) => decodeEncodedWords(headerOf(mime.headers, name));
     const answered = message.threadId ? this.#threads.get(message.threadId)?.find((m) => m.id === this.#answering) : undefined;
     if (message.threadId && !answered) throw new Error("the message this reply answers was not read in this run; no draft was made");
 
-    const old = replaces ? (await this.#drafts()).find((d) => d.id === replaces) : undefined;
-    if (replaces && !old) throw new Error(`no draft ${replaces} in the Drafts folder; nothing was changed`);
-    if (old && message.threadId && old.threadId !== message.threadId) {
-      throw new RouteCannotError("move a draft to another conversation", `Draft ${replaces} was not changed: make a new draft and let the owner delete the old one in Gmail.`);
-    }
-    if (old) {
-      // Google keeps what the new content leaves out, so an update could change and show a draft that only the owner reads.
-      await this.#assertSameDraft(old);
-      this.#listed.set(text(old.messageId), text(old.threadId));
-      await assertMessageNotPrivate(this.source, text(old.messageId), this.#o.list);
-      await this.#assertSameDraft(old);
-    }
-
     const body = mime.texts.find((t) => t.type === "text/plain")?.text;
     const htmlBody = mime.texts.find((t) => t.type === "text/html")?.text;
-    const made = await this.#o.client.call(replaces ? "update_draft" : "create_draft", {
-      ...(replaces ? { draftId: replaces } : answered ? { replyToMessageId: answered.id } : {}),
+    const made = await this.#o.client.call("create_draft", {
+      ...(answered ? { replyToMessageId: answered.id } : {}),
       to: recipientsOf(headerOf(mime.headers, "To")),
       ...(headerOf(mime.headers, "Cc") ? { cc: recipientsOf(headerOf(mime.headers, "Cc")) } : {}),
       subject: header("Subject"),
@@ -537,24 +529,17 @@ export class McpMailbox {
       ...(htmlBody ? { htmlBody } : {}),
       ...(mime.files.length > 0 ? { attachments: mime.files.map(attachmentOf) } : {}),
     });
-    this.#threads.delete(text(made.threadId) || text(old?.threadId));
+    this.#threads.delete(text(made.threadId));
     for (const key of [...this.#answers.keys()]) if (/^(?:drafts$|get_draft |get_thread |thread )/.test(key)) this.#answers.delete(key);
     const draftId = text(made.id);
     if (!draftId) throw new Error("Google did not name the draft it made; look in the Drafts folder before trying again");
 
     this.notes.length = 0;
     const stored = await this.#readBack(draftId);
-    if (old && (draftId !== replaces || (stored && stored.threadId !== old.threadId))) throw new Error(`draft ${replaces} was changed by someone else at the same moment; look at it in Gmail before anything is sent`);
     if (stored && screening(this.#o.list) && headersArePrivate(this.#screened(stored), this.#o.list)) this.notes.push("The stored draft involves a private address, so nothing of it is shown. The owner must check it in Gmail before it is sent.");
     else if (stored) this.#judgeDraft(stored, mime.headers, answered, mime.files.length);
     else this.notes.push("The draft was made, but it could not be read back. Check sender, recipients and text in Gmail before it is sent.");
     return { id: draftId, message: { id: stored?.id ?? "", threadId: stored?.threadId ?? text(made.threadId) } };
-  }
-
-  /** A draft that was edited or moved has another message id or thread: then it is not the one that was checked. */
-  async #assertSameDraft(old: Json): Promise<void> {
-    const now = await this.#call("get_draft", { draftId: old.id, messageFormat: "METADATA_ONLY" });
-    if (!text(old.messageId) || ["id", "messageId", "threadId"].some((k) => now[k] !== old[k])) throw new Error(`draft ${text(old.id)} was changed since it was read; nothing was changed. Try again.`);
   }
 
   /** The message a reply answers, by Gmail's id: its Message-ID can be hidden, so the MIME message cannot say it. */
@@ -584,7 +569,6 @@ export class McpMailbox {
     else if (!wanted && answered && !sentTo.includes(from) && !plainAddresses(headerOf(answered.headers, "From")).includes(from)) {
       say(`The draft's sender is ${from}, but the message it answers was sent to another address. ${choose}`);
     }
-    // update_draft keeps a recipient field that the new content leaves empty, and cannot clear one.
     const all = (headers: Header[]) => ["To", "Cc", "Bcc"].flatMap((h) => recipientsOf(headerOf(headers, h)).map((a) => `${h}: ${a}`)).sort();
     const [asked, kept] = [all(sent), all(stored.headers)];
     if (asked.join() !== kept.join()) say(`The stored draft goes to other recipients than asked for (${kept.join(", ") || "nobody"}). The owner must correct them in Gmail before sending.`);
@@ -619,7 +603,7 @@ export class McpMailbox {
           list: (p: { maxResults?: number }) => ok(this.listDrafts().then((d) => ({ drafts: d.slice(0, p.maxResults ?? 100) }))),
           get: (p: { id: string }) => ok(this.getDraft(p.id)),
           create: (p: { requestBody: { message: Json } }) => ok(this.writeDraft(p.requestBody.message)),
-          update: (p: { id: string; requestBody: { message: Json } }) => ok(this.writeDraft(p.requestBody.message, p.id)),
+          update: cannot("change a draft"),
           delete: cannot("delete a draft"),
         },
       },
@@ -636,7 +620,7 @@ export class McpMailbox {
     if (kind === "drafts" && more === undefined) {
       if (method === "GET") return id ? this.getDraft(id) : { drafts: await this.listDrafts() };
       if (method === "POST" && !id) return this.writeDraft(message);
-      if (method === "PUT" && id) return this.writeDraft(message, id);
+      if (method === "PUT") throw new RouteCannotError("change a draft", IN_GMAIL);
       if (method === "DELETE") throw new RouteCannotError("delete a draft", IN_GMAIL);
     }
     if (method === "GET" && kind === "messages" && more === "attachments") throw CANNOT_DOWNLOAD();

@@ -45,21 +45,18 @@ describe("the live check", () => {
     expect(out).toContain('SEARCH_FINDS as proved: {"plain":[],"plus":[],"dots":[],"domain":[],"namesHitsOnly":true}');
     expect(out).toMatch(/NOT PROVED.*plain: every header; plus: every header; dots: every header; domain: every header/);
     expect(out).toContain("| attachment, delivered to a private address | unchecked | unchecked |");
-    expect(out).toContain("Drafts are counted");
-    expect(out).toContain("Of these, none name the message it answers");
     expect(out).toMatch(/Moved to Trash: (\d+) of this run's \1 own/);
     expect([code, trashed()]).toEqual([1, true]);
   });
 
-  test("notices when the search does find the other forms, and a confirmed reply link", async () => {
-    g.mcp.findsForms = g.mcp.phraseInHeaders = g.mcp.replyLink = true;
+  test("notices when the search does find the other forms", async () => {
+    g.mcp.findsForms = g.mcp.phraseInHeaders = true;
     const { code, out } = await check();
     for (const place of PLACES) expect(out).toContain(`| ${place} | found | found | found | found |`);
     expect(out).toContain("Everything the route rests on is proved.");
     expect(out).toContain("| attachment, delivered to a private address | private | private |");
     expect(out).toContain("| with an attachment | clear | clear |");
     expect([code, trashed()]).toEqual([0, true]);
-    expect(out).toContain("Of these, In-Reply-To and References name the message it answers");
   });
 
   test("one header place without proof is named, is not success, and keeps attachments hidden", async () => {
@@ -94,21 +91,17 @@ describe("the live check", () => {
   });
 });
 
-test("a stop by Ctrl-C right after the draft was made still cleans up all of it", async () => {
-  let made = false;
-  g.mcp.change = (tool) => {
-    if (tool === "create_draft") made = true;
-    else if (made) process.emit("SIGINT");
-  };
+test("a stop by Ctrl-C still cleans up all of it", async () => {
+  g.mcp.change = (tool) => void (tool === "get_thread" && process.emit("SIGINT"));
   const { code, out } = await check();
   expect(code).toBe(2);
   expect(out).toContain("stopped by request");
   expect(out).not.toContain("may be left");
-  expect([g.drafts.length, trashed()]).toEqual([1, true]);
+  expect([own().length > 50, trashed()]).toEqual([true, true]);
 });
 
 test("the gate lets no wider search out", async () => {
-  const run = { code: "gmlc0", rfcIds: ["m@x.example"], messages: ["m1"], threads: ["t1"], drafts: [] };
+  const run = { code: "gmlc0", rfcIds: ["m@x.example"], messages: ["m1"], threads: ["t1"] };
   const passes = async (query: string) => {
     let out = false;
     const gate = new Gate(run, {}, true).wrap((async () => ((out = true), Response.json({ id: 1, jsonrpc: "2.0", result: { structuredContent: {} } }))) as unknown as typeof fetch);
@@ -117,9 +110,13 @@ test("the gate lets no wider search out", async () => {
   };
   for (const q of [within(run), "rfc822msgid:m@x.example", `({from:a "b c"} after:2026/01/01) ${within(run)}`]) expect([q, await passes(q)]).toEqual([q, true]);
   for (const q of ["", "in:anywhere", `x ${within(run)}`, `(a) OR (b) ${within(run)}`, `("a) ${within(run)}`, `${within(run)} OR a`, "rfc822msgid:other@x.example"]) expect([q, await passes(q)]).toEqual([q, false]);
-  let reached = false;
-  await new Gate(run, {}, true).wrap((async () => ((reached = true), Response.json({}))) as unknown as typeof fetch)(`${REST_ROOT}gmail/v1/users/me/messages`);
-  expect(reached).toBe(false);
+  let reached = 0;
+  const inner = (async () => (reached++, Response.json({}))) as unknown as typeof fetch;
+  for (const path of ["messages", "messages/m1", "drafts", "drafts/d1"]) await new Gate(run, {}, true).wrap(inner)(`${REST_ROOT}gmail/v1/users/me/${path}`);
+  for (const [name, args] of [["list_drafts", { query: within(run) }], ["get_draft", { draftId: "m1" }], ["create_draft", { replyToMessageId: "m1", subject: run.code }]] as const) {
+    await new Gate(run, {}, true).wrap(inner)(GOOGLE_MCP_URL, { method: "POST", body: JSON.stringify({ id: 1, method: "tools/call", params: { name, arguments: args } }) });
+  }
+  expect(reached).toBe(0);
 });
 
 test("the sign-in for the test mailbox hands its token to one command and gives it back", async () => {

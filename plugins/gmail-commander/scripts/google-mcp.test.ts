@@ -303,8 +303,8 @@ describe("messages with attachments: Google's search answers for the hidden head
   test("a message that starts its thread but is a reply: what it answers is hidden, so not checked", async () => {
     g.msgs = [withFile({ subject: "Re: Lunch" })];
     expect(await verdict()).toBe("unchecked");
-    g.msgs = [{ id: "a" }, withFile({ subject: "Re: Lunch" })];
-    expect(await verdict()).toBe("clear");
+    g.msgs = [{ id: "a" }, withFile()]; // nor when it is not the first: it could also answer another conversation
+    expect(await verdict()).toBe("unchecked");
   });
 
   test("a reply to a message with attachments asks about that one's hidden headers too", async () => {

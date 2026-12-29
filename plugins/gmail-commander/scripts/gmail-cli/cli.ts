@@ -177,10 +177,11 @@ TWO ROUTES:
     exists; list -l SPAM or DRAFT
   Drafts are made from the mailbox's own address. When --from or the answered
   message asks for another one, the draft is made and the output says that the
-  owner must choose the sender in Gmail. draft-update changes the draft in place.
+  owner must choose the sender in Gmail. draft-update makes a new draft and leaves
+  the old one: the owner deletes it in Gmail.
   A search finds conversations and lists up to five messages of each. While a
-  private address is listed, a thread or draft with attachments is not shown:
-  Google hides most of its headers, and its search is not proved to find them.
+  private address or a no-ai-domain is listed, a thread or draft with attachments
+  is not shown: Google hides most of its headers, and its search is not proved.
   Google allows 5,000 requests a day; the CLI stops before that and says so.
 
 EXIT CODES:
@@ -482,7 +483,7 @@ async function main() {
         if (asJson) {
           printJson(result);
         } else {
-          console.log(`Updated draft (old: ${draftId} → new: ${result.draftId})`);
+          console.log(mailboxOf(client) ? `Made a new draft: ${result.draftId}` : `Updated draft (old: ${draftId} → new: ${result.draftId})`);
           if (result.threadId) {
             console.log(`Thread ID: ${result.threadId}`);
           }

@@ -6,6 +6,7 @@
  * parentheses may hold none itself, so no OR can reach around the code. The rest is refused before it is sent.
  * Back: an answer that names any other id is dropped, unread by the caller, and ends the run.
  * After an end only the clean-up of this run's own ids still passes.
+ * An id is learned in one place only: the answer to storing a message. Drafts are not touched, listed or read.
  *
  * It keeps this program honest; it is not a lock on the access token.
  */
@@ -19,14 +20,13 @@ export interface RunIds {
   rfcIds: string[];
   messages: string[];
   threads: string[];
-  drafts: string[];
 }
 
 /** Narrows any search to this run's mail; McpMailbox adds it as `(the query) <this>`. */
 export const within = (run: RunIds): string => `subject:${run.code}`;
 
 /** What the gate reports as it happens, so that a run that stops halfway still knows what it made. */
-export type Created = { kind: "message" | "draft"; step: "asked" | "not-made" } | { kind: "message" | "draft"; step: "made"; id: string };
+export type Created = { step: "asked" | "not-made" } | { step: "made"; id: string };
 
 export class RunEnded extends Error {}
 export const FOREIGN = "The run was ended: an answer named an id outside this run. Nothing from it was kept or shown.";
@@ -35,8 +35,8 @@ export const REFUSED = "The run was ended: a request outside this run was refuse
 type Json = Record<string, unknown>;
 const isObject = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v);
 interface Allowed {
-  creates?: "message" | "draft";
-  /** The thread a creation asked for; none for the first message of a new thread. */
+  creates?: true;
+  /** The thread a message was stored into; none for the first message of a new thread. */
   threadId?: string;
   cleanUp?: true;
   /** Set for MCP: the JSON-RPC id of the request. */
@@ -46,9 +46,7 @@ interface Allowed {
 export class Gate {
   #ended = "";
   #address: boolean;
-  /** The message behind each draft, as this run made it. A person who edits the draft gives it another. */
-  readonly #behind = new Map<string, string>();
-  readonly #ids: { messages: Set<string>; threads: Set<string>; drafts: Set<string> };
+  readonly #ids: { messages: Set<string>; threads: Set<string> };
 
   constructor(
     private readonly run: RunIds,
@@ -58,7 +56,7 @@ export class Gate {
     private readonly report: (c: Created) => void = () => {},
   ) {
     this.#address = addressConfirmed;
-    this.#ids = { messages: new Set(run.messages), threads: new Set(run.threads), drafts: new Set(run.drafts) };
+    this.#ids = { messages: new Set(run.messages), threads: new Set(run.threads) };
   }
 
   confirmAddress(): void {
@@ -76,17 +74,17 @@ export class Gate {
   }
 
   snapshot(): RunIds {
-    return { code: this.run.code, rfcIds: this.run.rfcIds, messages: [...this.#ids.messages], threads: [...this.#ids.threads], drafts: [...this.#ids.drafts] };
+    return { code: this.run.code, rfcIds: this.run.rfcIds, messages: [...this.#ids.messages], threads: [...this.#ids.threads] };
   }
 
   wrap(inner: typeof fetch): typeof fetch {
     const gated = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
       const allowed = this.#decide(input, init);
-      if (allowed.creates) this.report({ kind: allowed.creates, step: "asked" });
+      if (allowed.creates) this.report({ step: "asked" });
       const res = await inner(input, { ...init, redirect: "error" });
       if (!res.ok) {
         // Google's own words about an error could quote mail; the status is enough.
-        if (allowed.creates && res.status < 500) this.report({ kind: allowed.creates, step: "not-made" });
+        if (allowed.creates && res.status < 500) this.report({ step: "not-made" });
         return new Response("", { status: res.status });
       }
       const body = await res.text();
@@ -146,15 +144,12 @@ export class Gate {
     if (!isObject(a)) return undefined;
     const own: Record<string, () => boolean> = {
       search_threads: () => this.#query(a.query),
-      list_drafts: () => this.#query(a.query),
       get_thread: () => this.#ids.threads.has(String(a.threadId)),
       get_message: () => this.#ids.messages.has(String(a.messageId)),
-      get_draft: () => this.#ids.drafts.has(String(a.draftId)),
-      create_draft: () => this.#ids.messages.has(String(a.replyToMessageId)) && String(a.subject).includes(this.run.code),
     };
     const tool = String(body.params.name);
     if (!Object.hasOwn(own, tool) || !own[tool]!()) return undefined;
-    return { rpcId: Number(body.id), ...(tool === "create_draft" ? { creates: "draft" as const } : {}) };
+    return { rpcId: Number(body.id) };
   }
 
   #rest(url: URL, method: string, body: unknown): Allowed | undefined {
@@ -167,27 +162,16 @@ export class Gate {
 
     // Clean-up of this run's own mail: the only thing that still passes after an end.
     if (method === "POST" && kind === "messages" && action === "trash" && this.#ids.messages.has(id!)) return { cleanUp: true };
-    if (method === "GET" && kind === "drafts" && action === undefined && this.#ids.drafts.has(id!)) return { cleanUp: true };
-    if (this.#ended || action !== undefined) return undefined;
-
-    if (method === "GET") {
-      if (kind === "messages" && id === undefined) return url.searchParams.getAll("q").length === 1 && this.#query(url.searchParams.get("q")) ? {} : undefined;
-      if (kind === "messages") return this.#ids.messages.has(id!) ? {} : undefined;
-      if (kind === "threads") return this.#ids.threads.has(id ?? "") ? {} : undefined;
-      return undefined;
-    }
-    if (method !== "POST" || id !== undefined || !isObject(body)) return undefined;
-    const message = kind === "drafts" ? body.message : body;
-    if (!isObject(message) || typeof message.raw !== "string") return undefined;
-    const head = Buffer.from(message.raw, "base64url").toString("utf-8").split("\r\n\r\n")[0]!;
+    // Storing a made-up message.
+    if (this.#ended || method !== "POST" || kind !== "messages" || id !== undefined || !isObject(body) || typeof body.raw !== "string") return undefined;
+    const { raw, threadId } = body;
+    const head = Buffer.from(raw as string, "base64url").toString("utf-8").split("\r\n\r\n")[0]!;
     const subject = /^Subject: (.*)$/m.exec(head)?.[1] ?? "";
     if (!subject.includes(this.run.code)) return undefined;
-    const inOwnThread = this.#ids.threads.has(String(message.threadId));
-    if (kind === "drafts") return inOwnThread ? { creates: "draft", threadId: String(message.threadId) } : undefined;
     const rfcId = /^Message-ID: <(.*)>\r?$/m.exec(head)?.[1] ?? "";
-    if (kind !== "messages" || !this.run.rfcIds.includes(rfcId)) return undefined;
-    if (message.threadId === undefined) return { creates: "message" };
-    return inOwnThread ? { creates: "message", threadId: String(message.threadId) } : undefined;
+    if (!this.run.rfcIds.includes(rfcId)) return undefined;
+    if (threadId === undefined) return { creates: true };
+    return this.#ids.threads.has(String(threadId)) ? { creates: true, threadId: String(threadId) } : undefined;
   }
 
   // ── back ────────────────────────────────────────────────────────────────────────────────────────
@@ -201,13 +185,13 @@ export class Gate {
         if (isObject(result) && !result.isError) {
           if (isObject(result.structuredContent)) answers.push(result.structuredContent);
           for (const c of Array.isArray(result.content) ? result.content : []) answers.push(JSON.parse(String((c as Json).text)));
-        } else if (allowed.creates) this.report({ kind: allowed.creates, step: "not-made" });
+        }
       }
     } catch {
       this.#end(FOREIGN); // an answer that cannot be read cannot be cleared
     }
-    if (allowed.creates && answers.length) this.#learn(allowed.creates, allowed.threadId, answers[0]);
-    for (const a of answers) this.#walk(a, allowed.cleanUp !== true);
+    if (allowed.creates && answers.length) this.#learn(allowed.threadId, answers[0]);
+    for (const a of answers) this.#walk(a);
     // Another request may have ended the run while this one was under way.
     if (!allowed.cleanUp) this.assertOpen();
   }
@@ -217,41 +201,32 @@ export class Gate {
    * gives the thread its id (ASSUMED, A9: seen in Gmail, not documented). Any other thread id could be
    * a conversation that was already there, so the run ends before that thread is asked for.
    */
-  #learn(kind: "message" | "draft", asked: string | undefined, answer: unknown): void {
+  #learn(asked: string | undefined, answer: unknown): void {
     const a = isObject(answer) ? answer : {};
-    const threadId = String(a.threadId ?? (isObject(a.message) ? a.message.threadId : ""));
+    const threadId = String(a.threadId ?? "");
     if (typeof a.id !== "string" || !a.id) this.#end(FOREIGN);
-    // The message or draft itself is this run's in any case, so clean-up has to know it.
-    this.#ids[kind === "draft" ? "drafts" : "messages"].add(a.id);
-    this.report({ kind, step: "made", id: a.id });
-    const right = asked !== undefined ? threadId === asked : kind === "draft" ? this.#ids.threads.has(threadId) : threadId === a.id;
+    // The message itself is this run's in any case, so clean-up has to know it.
+    this.#ids.messages.add(a.id);
+    this.report({ step: "made", id: a.id });
+    const right = asked !== undefined ? threadId === asked : threadId === a.id;
     if (!right) this.#end(FOREIGN);
     this.#ids.threads.add(threadId);
   }
 
-  /** `learning`: while the run goes on. The clean-up takes no new id: what it does not know, a person made. */
-  #walk(v: unknown, learning: boolean): void {
+  #walk(v: unknown): void {
     if (Array.isArray(v)) {
-      for (const x of v) this.#walk(x, learning);
+      for (const x of v) this.#walk(x);
       return;
     }
     if (!isObject(v)) return;
-    // The message behind this run's own draft gets its id from Gmail; it is known only from the first answer about the draft.
-    if (typeof v.id === "string" && this.#ids.drafts.has(v.id)) {
-      const inner = isObject(v.message) ? v.message : { id: v.messageId, threadId: v.threadId };
-      if (typeof inner.id === "string" && this.#ids.threads.has(String(inner.threadId)) && learning && !this.#behind.has(v.id)) {
-        this.#behind.set(v.id, inner.id);
-        this.#ids.messages.add(inner.id);
-      }
-    }
     for (const list of ["messages", "threads", "drafts"]) {
       if (Array.isArray(v[list]) && v[list].some((x) => !isObject(x) || typeof x.id !== "string")) this.#end(FOREIGN);
     }
     for (const [key, value] of Object.entries(v)) {
       if (["id", "messageId", "threadId", "draftId", "originalMessageId"].includes(key)) {
         const id = String(value);
-        if (!this.#ids.messages.has(id) && !this.#ids.threads.has(id) && !this.#ids.drafts.has(id)) this.#end(FOREIGN);
-      } else if (key !== "attachments") this.#walk(value, learning); // attachment ids are not message ids
+        if (!this.#ids.messages.has(id) && !this.#ids.threads.has(id)) this.#end(FOREIGN);
+      } else if (key !== "attachments") this.#walk(value); // attachment ids are not message ids
     }
   }
 }

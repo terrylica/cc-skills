@@ -25,7 +25,6 @@ export const TOOLS = {
   get_draft: { day: 1, minute: 45 },
   list_labels: { day: 1, minute: 1 },
   create_draft: { day: 1, minute: 10 },
-  update_draft: { day: 1, minute: 15 },
 } as const;
 export type Tool = keyof typeof TOOLS;
 

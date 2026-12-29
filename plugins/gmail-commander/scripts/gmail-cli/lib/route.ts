@@ -10,11 +10,12 @@
  * No file, or an account it does not name: direct. A file that cannot be read or holds anything else
  * stops every program, because the wrong route could break Google's terms for that account.
  *
- * Imports only Node built-ins, like private-addresses.ts, for the scripts that run with bare `bun`.
+ * Imports no package, like private-addresses.ts, for the scripts that run with bare `bun`.
  */
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { getTokensDir } from "./config.ts";
 
 export const ROUTES = ["direct", "google-mcp"] as const;
 export type Route = (typeof ROUTES)[number];
@@ -22,13 +23,18 @@ export const ROUTES_ENV = "GMAIL_ROUTES_FILE";
 
 export class RouteConfigError extends Error {}
 
-/**
- * An account's name, which is also the name of its sign-in file. Another way to write the same file (./home,
- * x/../home) would miss the account's route and still use its sign-in, so only a plain name is accepted.
- */
-export function plainAccount(name: string): string {
-  if (!/^[A-Za-z0-9_][A-Za-z0-9_.@+-]*$/.test(name)) throw new RouteConfigError("an account is named by letters, digits and _ . @ + - only, without a path; nothing is sent to Gmail");
-  return name;
+/** The names in the routes file: each is also the name of a sign-in file, so a path or odd sign is a mistake. */
+const PLAIN_NAME = /^[A-Za-z0-9_][A-Za-z0-9_.@+-]*$/;
+
+/** Whether two account names lead to one sign-in file: ./home and home, on a Mac also HOME and home, or a link. */
+function sameSignIn(a: string, b: string): boolean {
+  const [x, y] = [a, b].map((name) => resolve(getTokensDir(), `${name}.json`)) as [string, string];
+  if (x.toLowerCase() === y.toLowerCase()) return true;
+  try {
+    return realpathSync(x) === realpathSync(y);
+  } catch {
+    return false; // one of them does not exist
+  }
 }
 
 function readRoutes(): Record<string, Route> {
@@ -48,8 +54,11 @@ function readRoutes(): Record<string, Route> {
     throw new RouteConfigError(`${path}: is not JSON; nothing is sent to Gmail until this is fixed`);
   }
   if (!routes || typeof routes !== "object" || Array.isArray(routes)) throw new RouteConfigError(`${path}: must be one object that maps accounts to routes`);
+  const seen = new Set<string>();
   for (const [account, route] of Object.entries(routes)) {
-    plainAccount(account);
+    if (!PLAIN_NAME.test(account)) throw new RouteConfigError(`${path}: an account is named by letters, digits and _ . @ + - only, without a path`);
+    if (seen.has(account.toLowerCase())) throw new RouteConfigError(`${path}: names ${account} twice, with other capitals`);
+    seen.add(account.toLowerCase());
     if (!ROUTES.includes(route as Route)) throw new RouteConfigError(`${path}: the route of ${account} must be one of: ${ROUTES.join(", ")}`);
   }
   return routes as Record<string, Route>;
@@ -57,9 +66,10 @@ function readRoutes(): Record<string, Route> {
 
 export function routeOf(account: string): Route {
   const routes = readRoutes();
-  if (Object.hasOwn(routes, plainAccount(account))) return routes[account]!;
-  // The file system of a Mac takes HOME.json for home.json.
-  if (Object.keys(routes).some((a) => a.toLowerCase() === account.toLowerCase())) throw new RouteConfigError("the account routes write this account's name with other capitals; use the same name in both places");
+  if (Object.hasOwn(routes, account)) return routes[account]!;
+  // Written another way, the name would miss the route and still use that account's sign-in.
+  const meant = Object.keys(routes).find((a) => routes[a] === "google-mcp" && sameSignIn(a, account));
+  if (meant) throw new RouteConfigError(`this is the sign-in of ${meant}, which uses Google's MCP connection: name the account ${meant}`);
   return "direct";
 }
 

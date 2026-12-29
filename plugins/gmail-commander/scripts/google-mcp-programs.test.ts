@@ -43,7 +43,7 @@ const run = async (args: string[], account = "home") => {
 const gmail = (...args: string[]) => run(["gmail-cli/cli.ts", ...args]);
 const make = (...args: string[]) => run(["gmail-draft.ts", "--account", "home", "--body", join(dir, "body.md"), "--from", "Me <me@example.net>", ...args]);
 const rest = () => g.requests.filter((r) => !r.startsWith("mcp "));
-const writes = () => g.requests.filter((r) => /create_draft|update_draft|^POST|^DELETE/.test(r));
+const writes = () => g.requests.filter((r) => /create_draft|^POST|^DELETE/.test(r));
 
 const TO = ["--to", "Ann <ann@example.net>"];
 const DIRECT: Record<string, string[]> = {
@@ -166,24 +166,6 @@ describe("drafts", () => {
     expect((await gmail("draft", ...TO, "--subject", "s", "--body", "b")).stdout).not.toContain("choose the sender");
   });
 
-  test("draft-update changes the draft in place and never leaves two or none", async () => {
-    g.drafts = [draftOf("r1")];
-    const r = await gmail("draft-update", "r1", ...TO, "--subject", "New", "--body", "New text.");
-    expect(r.code).toBe(0);
-    expect(writes()).toEqual(["mcp update_draft"]);
-    expect(g.drafts.map((d) => [d.id, d.msg.body])).toEqual([["r1", "New text."]]);
-    g.msgs = [a];
-    const moved = await gmail("draft-update", "r1", ...TO, "--subject", "s", "--body", "b", "--reply-to", "a");
-    expect(moved.stderr).toContain("cannot move a draft to another conversation");
-    expect(writes()).toHaveLength(1);
-  });
-
-  test("an update that names no copy says that Google kept the old one", async () => {
-    g.drafts = [draftOf("r1", { cc: "carol@example.net" })];
-    const r = await gmail("draft-update", "r1", ...TO, "--subject", "New", "--body", "New text.");
-    expect(r.stdout).toContain("other recipients than asked for (Cc: carol@example.net, To: ann@example.net)");
-  });
-
   test("an address in a display name is not a recipient", async () => {
     const r = await gmail("draft", "--to", '"via carol@example.net" <ann@example.net>, bob@example.net', "--subject", "s", "--body", "b");
     expect(r.stdout).not.toContain("other recipients");
@@ -215,24 +197,12 @@ describe("drafts", () => {
     expect(r.stderr).toContain("does not hold the text that was sent");
   });
 
-  test("gmail-draft.ts --replace works in place, and --prune-superseded only names what the owner deletes", async () => {
+  test("gmail-draft.ts --prune-superseded only names what the owner deletes", async () => {
     g.drafts = [draftOf("r999999999999")];
-    expect((await make(...TO, "--subject", "The plan", "--replace", "r999999999999")).code).toBe(0);
-    expect([g.drafts.length, writes()]).toEqual([1, ["mcp update_draft"]]);
     const r = await make(...TO, "--subject", "The plan", "--prune-superseded");
     expect(r.code).toBe(3);
     expect(r.stderr).toContain("cannot delete a draft");
     expect(g.drafts).toHaveLength(2);
-  });
-
-  test("a draft that only the owner reads is not replaced by any program", async () => {
-    g.drafts = [draftOf("r1", { cc: BOSS })];
-    for (const r of [await gmail("draft-update", "r1", ...TO, "--subject", "New", "--body", "b"), await make(...TO, "--subject", "The plan", "--replace", "r1")]) {
-      expect(r.code).toBe(5);
-      expect(r.all).not.toContain(BOSS);
-      expect(r.all).not.toContain("    at ");
-    }
-    expect(writes()).toEqual([]);
   });
 
   test("gmail-drafts-audit.ts reports, and refuses --prune", async () => {
