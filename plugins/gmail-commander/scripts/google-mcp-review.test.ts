@@ -24,7 +24,7 @@ afterAll(() => {
 
 const toFake = ((_url: string, init?: RequestInit) => fetch(`${g.base}/mcp/v1`, init)) as typeof fetch;
 const list = parsePrivateAddresses(BOSS);
-const open = () => new McpMailbox({ client: new McpClient({ token: async () => "made-up", day: { add: () => {} }, minute: limitWithoutWaiting(), fetch: toFake }), list });
+const open = () => new McpMailbox({ kind: "personal", client: new McpClient({ token: async () => "made-up", day: { add: () => {} }, minute: limitWithoutWaiting(), fetch: toFake }), list });
 const verdict = async (mailbox = open()) => {
   const s = await screenThreads(mailbox.source, [{ threadId: "t" }], list);
   return s.private.has("t") ? "private" : s.unchecked.has("t") ? "unchecked" : "clear";
@@ -134,7 +134,7 @@ test("7: nor what a failed read-back leaves open", async () => {
 
 test("12: a stored subject that differs is not printed", async () => {
   g.mcp.change = (tool, _a, r) => (tool === "get_draft" ? { ...r, raw: Buffer.from("From: me@example.net\r\nSubject: Quiet matter\r\nContent-Type: text/plain\r\n\r\nx").toString("base64url") } : r);
-  writeFileSync(join(dir, "routes.json"), '{"home":"google-mcp"}');
+  writeFileSync(join(dir, "routes.json"), '{"home":{"route":"google-mcp","mailbox":"personal"}}');
   writeFileSync(join(dir, "list.txt"), `${BOSS}\n`);
   writeFileSync(join(dir, "body.md"), "Hello.\n");
   const p = Bun.spawn(["bun", "--preload", join(import.meta.dir, "testing/fake-gmail-preload.ts"), "gmail-draft.ts", "--account", "home", "--body", join(dir, "body.md"), "--from", "me@example.net", "--to", "ann@example.net", "--subject", "The plan"], {

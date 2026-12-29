@@ -223,8 +223,9 @@ EXIT CODES:
   8 the list is shown, but may not be complete (accounts on Google's connection).
     A line says why; with --json the answer is then {"complete": false, "why":
     ..., "results": [...]} instead of a plain array. Never report it as "nothing
-    found". An account of a Workspace organisation needs "workspace": true in
-    gmail-routes.json; its lists always end this way.
+    found". In gmail-routes.json such an account says "mailbox": "personal" or
+    "mailbox": "workspace". Only the lists of a personal one can be complete; those
+    of a Workspace account, or of one that does not say it, always end this way.
 
 ENVIRONMENT:
   GMAIL_OP_UUID     1Password item UUID for OAuth credentials (required)

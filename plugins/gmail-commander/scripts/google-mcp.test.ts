@@ -31,7 +31,7 @@ let units = 0;
 const open = (lines = BOSS) => {
   units = 0;
   const client = new McpClient({ token: async () => "made-up", day: { add: (n) => void (units += n) }, minute: limitWithoutWaiting(), fetch: toFake });
-  return new McpMailbox({ client, list: parsePrivateAddresses(lines) });
+  return new McpMailbox({ kind: "personal", client, list: parsePrivateAddresses(lines) });
 };
 /** The verdict of the shared rules on one thread. */
 const verdict = async (lines = BOSS, thread = "t", mailbox = open(lines)) => {
@@ -382,7 +382,7 @@ describe("speed and limits", () => {
   test("a used-up day ends the run in its own words instead of hiding threads", async () => {
     g.msgs = [{ id: "a" }];
     const stop = { add: () => { throw new RunStoppedError("Stopped: made-up"); } };
-    const mailbox = new McpMailbox({ client: new McpClient({ token: async () => "x", day: stop, fetch: toFake }), list: parsePrivateAddresses(BOSS) });
+    const mailbox = new McpMailbox({ kind: "personal", client: new McpClient({ token: async () => "x", day: stop, fetch: toFake }), list: parsePrivateAddresses(BOSS) });
     await expect(verdict(BOSS, "t", mailbox)).rejects.toThrow("Stopped: made-up");
     await expect(assertMessageNotPrivate(mailbox.source, "a", parsePrivateAddresses(BOSS))).rejects.toThrow("Stopped: made-up");
     expect(g.requests).toEqual([]);

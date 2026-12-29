@@ -51,7 +51,7 @@ async function run<T>(what: (client: ReturnType<McpMailbox["client"]>) => Promis
     fetch: ((_u: string, init?: RequestInit) => (started(String(init?.body)), fetch(`${g.base}/mcp/v1`, init))) as typeof fetch,
   });
   const list = loadPrivateAddresses()!;
-  const mailbox = new McpMailbox({ client, list, store: o.store === false ? undefined : new VerdictStore("home", list, o.now, folder) });
+  const mailbox = new McpMailbox({ kind: "personal", client, list, store: o.store === false ? undefined : new VerdictStore("home", list, o.now, folder) });
   g.forget();
   const out = await what(mailbox.client());
   return { out, counted, units, asked: g.requests.map((r) => r.replace("mcp ", "")) };

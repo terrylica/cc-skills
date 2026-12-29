@@ -20,13 +20,16 @@ An account on `google-mcp` can carry the limit that Google allows its Cloud proj
 
 The number is Google's limit, a whole number from 1,000 up; the programs stop 2 % below it. It changes nothing at Google: set it only after the project has the higher limit. **Condition: one Google Cloud project for each mailbox.** Google counts for each project, the programs count for each account, so two mailboxes in one project would share a limit that neither count sees. A version before this one refuses a file with such an entry, for all accounts, so update every machine first.
 
-An account of a Workspace organisation has to say so, because Google can then leave out mail without a sign of it (see "Partial results"):
+Every account on `google-mcp` says what kind of mailbox it is, `personal` or `workspace`, because Google can leave out mail of a Workspace account without a sign of it (see "Partial results"):
 
 ```json
-{ "my-work-account": { "route": "google-mcp", "workspace": true } }
+{
+  "my-personal-account": { "route": "google-mcp", "mailbox": "personal" },
+  "my-work-account": { "route": "google-mcp", "mailbox": "workspace" }
+}
 ```
 
-The programs cannot find this out: Google's connection does not say which mailbox it is. Versions that do not know this setting refuse a file with such an entry, so update every machine first.
+An account that does not say it, the plain form `"google-mcp"` included, counts as one where that can happen: its lists end with exit 8 and a line that names the setting. The programs cannot find it out by themselves. Google's connection does not say which mailbox it is, and the proof in Google's sign-in, the `hd` claim of an ID token, needs the further right `openid`, which our sign-in does not ask for. Versions that do not know this setting refuse a file with such an entry, so update every machine first.
 
 Either route can also carry `closed_labels`, the names of labels that close a conversation: [closed-labels.md](./closed-labels.md).
 
@@ -148,12 +151,12 @@ So the programs do this:
 
 - **A refused call** ends with exit 7 and says that Google wants an approval, or that an administrator forbids it. It is never an empty result. When it concerns one conversation of a list, that one is left out and the list is not called complete.
 - **A list that may not be complete** ends with **exit 8**: `list`, `search`, `drafts` and `export`. A line says why. With `--json` the answer is `{"complete": false, "why": "...", "results": [...]}` instead of a plain array, so a program that expects the array stops instead of reading "nothing". The file of `export` keeps its form. There is no command that counts; the count that `drafts` prints follows the same rule.
-- **An account with `"workspace": true`** always ends this way, because nothing can prove that a list is complete.
+- **A Workspace account, and one that does not say what it is,** always ends this way, because nothing can prove that a list is complete.
 - **On such an account a search that finds nothing proves nothing.** With a private-address list or closed labels, a mail that answers one which is not found stays unchecked (exit 7), and the joint search is not used, so a run costs more requests.
 - **Any account** ends this way when Google sends `omittedContent`. Before, there was only a line on stderr.
-- A plain array and exit 0 mean that Google named nothing it left out, on an account that is not marked as Workspace. Mail that Google's security filters remove before a search is never named.
+- A plain array and exit 0 mean that Google named nothing it left out, on an account that says it is a personal one. Mail that Google's security filters remove before a search is never named.
 
-The draft checks (`gmail-draft.ts`, `gmail-drafts-audit.ts`) look at the mailbox's own drafts. A refused call stops them with their own codes. They do not say that a Workspace account's list of drafts may be short.
+The draft checks (`gmail-draft.ts`, `gmail-drafts-audit.ts`) look at the mailbox's own drafts. A refused call stops them with their own codes. They do not say that the list of drafts may be short on an account that is not a personal one.
 
 **Asking the owner (not built).** The plugin could show Google's question in a set-up run in a terminal. What it would take, roughly 150 lines with tests:
 

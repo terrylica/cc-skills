@@ -27,7 +27,7 @@ const toFake = ((_url: string, init?: RequestInit) => fetch(`${g.base}/mcp/v1`, 
 const verdicts = async (lines: string, threads: string[]) => {
   const list = parsePrivateAddresses(lines);
   const client = new McpClient({ token: async () => "made-up", day: { add: () => {} }, minute: limitWithoutWaiting(), fetch: toFake });
-  const mailbox = new McpMailbox({ client, list });
+  const mailbox = new McpMailbox({ kind: "personal", client, list });
   const s = await screenThreads(mailbox.source, threads.map((threadId) => ({ threadId })), list);
   return threads.map((t) => (s.private.has(t) ? "private" : s.unchecked.has(t) ? "unchecked" : "clear"));
 };
@@ -39,7 +39,7 @@ for (const program of ["gmail draft-update", "gmail-draft.ts --replace"]) {
       g.msgs = [{ id: "a", thread: "t" }];
       const old: Msg = { id: "d", thread: reply ? "t" : "o", from: "me@example.net", to: "carol@example.net", subject: "Old words", body: "Old text." };
       g.drafts = [{ id: "r999999999999", msg: { ...old } }];
-      writeFileSync(join(dir, "routes.json"), '{"home":"google-mcp"}');
+      writeFileSync(join(dir, "routes.json"), '{"home":{"route":"google-mcp","mailbox":"personal"}}');
       writeFileSync(join(dir, "list.txt"), `${BOSS}\n`);
       writeFileSync(join(dir, "body.md"), "New text.\n");
       const mail = ["--to", "ann@example.net", "--from", "me@example.net", "--subject", "New", ...(reply ? ["--reply-to", "a"] : [])];

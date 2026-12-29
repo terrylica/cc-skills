@@ -21,7 +21,7 @@ writeFileSync(join(dir, "plan.txt"), "the plan");
 
 beforeEach(() => {
   g.reset();
-  writeFileSync(routes, '{"home":"google-mcp"}');
+  writeFileSync(routes, '{"home":{"route":"google-mcp","mailbox":"personal"}}');
   rmSync(usage, { recursive: true, force: true });
   rmSync(join(dir, ".claude", "tools", "gmail-mcp-verdicts"), { recursive: true, force: true });
 });

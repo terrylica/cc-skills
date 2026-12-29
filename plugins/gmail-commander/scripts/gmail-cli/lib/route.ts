@@ -11,10 +11,11 @@
  *
  *   { "my-personal-account": { "route": "google-mcp", "requests_a_day": 50000 } }
  *
- * and has to say when the account belongs to a Workspace organisation, because Google can then leave out mail without a
- * sign of it (docs/google-mcp-route.md):
+ * and says what kind of mailbox it is, "personal" or "workspace", because Google can leave out mail of a Workspace
+ * account without a sign of it (docs/google-mcp-route.md). An account that does not say it counts as one where that
+ * can happen:
  *
- *   { "my-work-account": { "route": "google-mcp", "workspace": true } }
+ *   { "my-personal-account": { "route": "google-mcp", "mailbox": "personal" } }
  *
  * Either route can carry closed labels: a conversation with one of them is never shown (closed-labels.ts):
  *
@@ -45,9 +46,12 @@ interface Setting {
   limit: number;
   /** Names of labels, as Gmail writes them. */
   closed: readonly string[];
-  /** On google-mcp: the account belongs to a Workspace organisation. */
-  workspace: boolean;
+  /** On google-mcp: what the account says it is. */
+  kind?: MailboxKind | undefined;
 }
+const KINDS = ["personal", "workspace"] as const;
+/** A personal Google account, or one of a Workspace organisation. */
+export type MailboxKind = (typeof KINDS)[number];
 
 /** The names in the routes file: each is also the name of a sign-in file, so a path or odd sign is a mistake. */
 const PLAIN_NAME = /^[A-Za-z0-9_][A-Za-z0-9_.@+-]*$/;
@@ -64,14 +68,14 @@ function sameSignIn(a: string, b: string): boolean {
 }
 
 function settingOf(v: unknown): Setting | undefined {
-  if (ROUTES.includes(v as Route)) return { route: v as Route, limit: DAY_LIMIT, closed: [], workspace: false };
+  if (ROUTES.includes(v as Route)) return { route: v as Route, limit: DAY_LIMIT, closed: [] };
   if (typeof v !== "object" || v === null || Array.isArray(v)) return undefined;
-  const { route, requests_a_day: limit, closed_labels: closed, workspace, ...more } = v as { workspace?: unknown; route?: unknown; requests_a_day?: unknown; closed_labels?: unknown };
-  if (!ROUTES.includes(route as Route) || (limit === undefined && closed === undefined && workspace === undefined) || Object.keys(more).length > 0) return undefined;
+  const { route, requests_a_day: limit, closed_labels: closed, mailbox: kind, ...more } = v as { mailbox?: unknown; route?: unknown; requests_a_day?: unknown; closed_labels?: unknown };
+  if (!ROUTES.includes(route as Route) || (limit === undefined && closed === undefined && kind === undefined) || Object.keys(more).length > 0) return undefined;
   if (limit !== undefined && (route !== "google-mcp" || !Number.isSafeInteger(limit) || (limit as number) < LEAST_LIMIT)) return undefined;
-  if (workspace !== undefined && (route !== "google-mcp" || workspace !== true)) return undefined;
+  if (kind !== undefined && (route !== "google-mcp" || !KINDS.includes(kind as MailboxKind))) return undefined;
   if (closed !== undefined && (!Array.isArray(closed) || closed.length === 0 || !closed.every((name) => typeof name === "string" && name.trim() !== ""))) return undefined;
-  return { route: route as Route, limit: (limit as number | undefined) ?? DAY_LIMIT, closed: (closed as string[] | undefined) ?? [], workspace: workspace === true };
+  return { route: route as Route, limit: (limit as number | undefined) ?? DAY_LIMIT, closed: (closed as string[] | undefined) ?? [], kind: kind as MailboxKind | undefined };
 }
 
 function readRoutes(): Record<string, Setting> {
@@ -98,7 +102,7 @@ function readRoutes(): Record<string, Setting> {
     if (seen.has(account.toLowerCase())) throw new RouteConfigError(`${path}: names ${account} twice, with other capitals`);
     seen.add(account.toLowerCase());
     const setting = settingOf(route);
-    if (!setting) throw new RouteConfigError(`${path}: the route of ${account} must be one of: ${ROUTES.join(", ")}; or {"route": "google-mcp", "requests_a_day": N} with a whole number from ${LEAST_LIMIT} up; or {"route": ..., "closed_labels": ["name of a label", ...]}; or {"route": "google-mcp", "workspace": true}`);
+    if (!setting) throw new RouteConfigError(`${path}: the route of ${account} must be one of: ${ROUTES.join(", ")}; or {"route": "google-mcp", "requests_a_day": N} with a whole number from ${LEAST_LIMIT} up; or {"route": ..., "closed_labels": ["name of a label", ...]}; or {"route": "google-mcp", "mailbox": "personal"}, or "workspace"`);
     out[account] = setting;
   }
   return out;
@@ -121,8 +125,8 @@ export const routeOf = (account: string): Route => settingFor(account)?.route ??
 /** The labels of this account whose conversations are never shown. */
 export const closedLabelsOf = (account: string): readonly string[] => settingFor(account)?.closed ?? [];
 
-/** Whether this account belongs to a Workspace organisation, as the setting says. */
-export const isWorkspace = (account: string): boolean => settingFor(account)?.workspace ?? false;
+/** What kind of mailbox this account says it is; undefined when it does not say it. */
+export const mailboxKindOf = (account: string): MailboxKind | undefined => settingFor(account)?.kind;
 
 /** Whether any account uses Google's MCP server or has closed labels: a tool that was not told the account must then ask for it. */
 export const anySpecialAccount = (): boolean => Object.values(readRoutes()).some(isSpecial);

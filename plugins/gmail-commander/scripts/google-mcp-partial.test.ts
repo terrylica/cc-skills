@@ -25,8 +25,10 @@ afterAll(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-const PERSONAL = "google-mcp";
-const WORKSPACE = { route: "google-mcp", workspace: true };
+const PERSONAL = { route: "google-mcp", mailbox: "personal" };
+const WORKSPACE = { route: "google-mcp", mailbox: "workspace" };
+/** Accounts that do not say what they are: the plain form, and entries that hold something else. */
+const UNSAID: Array<[string, unknown]> = [["the plain form", "google-mcp"], ["an entry with a limit", { route: "google-mcp", requests_a_day: 9000 }]];
 const run = async (setting: unknown, ...args: string[]) => {
   writeFileSync(join(dir, "routes.json"), JSON.stringify({ home: setting }));
   const p = Bun.spawn(["bun", "--preload", join(import.meta.dir, "testing/fake-gmail-preload.ts"), ...args], {
@@ -86,6 +88,25 @@ describe("a list that may not be complete says so in every form", () => {
     }
   });
 
+  test.each(UNSAID)("an account that does not say what it is counts as not certain, and the line names the setting: %s", async (_name, setting) => {
+    for (const mail of [[a], []]) {
+      g.msgs = mail;
+      for (const args of [LISTS.list!, LISTS.search!]) {
+        const plain = await run(setting, ...args);
+        expect([plain.code, plain.stdout.includes('"mailbox"'), plain.stdout.includes("gmail-routes.json"), plain.stdout.includes("not certain that this is complete")]).toEqual([8, true, true, true]);
+        const json = await run(setting, ...args, "--json");
+        expect([json.code, JSON.parse(json.stdout).complete, JSON.parse(json.stdout).why.includes('"mailbox"')]).toEqual([8, false, true]);
+      }
+    }
+  });
+  test("the direct route needs no such setting", async () => {
+    g.msgs = [a];
+    for (const setting of ["direct", { route: "direct", closed_labels: ["Board Prep"] }]) {
+      const r = await run(setting, ...LISTS.list!, "--json");
+      expect([r.code, Array.isArray(JSON.parse(r.stdout))]).toEqual([0, true]);
+    }
+  });
+
   test("export: the file keeps its form, and the program says it", async () => {
     g.msgs = [a];
     const r = await run(WORKSPACE, CLI, "export", "-q", "x", "-o", out);
@@ -135,18 +156,20 @@ describe("a call that Google refuses for want of an approval", () => {
   });
 });
 
-describe("a search that finds nothing proves nothing on a Workspace account", () => {
+describe("a search that finds nothing proves nothing on a Workspace account, or on one that does not say what it is", () => {
   test("a mail that answers one which is not found stays unchecked, and an ordinary one is read", async () => {
     writeFileSync(list, "boss@example.com\n");
     g.msgs = [{ ...a, refs: "<gone@mail.example.net>" }, b];
     expect((await run(PERSONAL, CLI, "read", "a")).code).toBe(0);
-    for (let i = 0; i < 2; i++) expect((await run(WORKSPACE, CLI, "read", "a")).code).toBe(7);
-    for (let i = 0; i < 2; i++) expect((await run(WORKSPACE, CLI, "read", "b")).code).toBe(0);
+    for (const setting of [WORKSPACE, "google-mcp"]) {
+      for (let i = 0; i < 2; i++) expect((await run(setting, CLI, "read", "a")).code).toBe(7);
+      for (let i = 0; i < 2; i++) expect((await run(setting, CLI, "read", "b")).code).toBe(0);
+    }
   });
 });
 
-test("the setting belongs to google-mcp and is true or absent", async () => {
-  for (const bad of [{ route: "direct", workspace: true }, { route: "google-mcp", workspace: false }, { route: "google-mcp", workspace: "yes" }]) {
+test("the setting belongs to google-mcp and is one of the two words", async () => {
+  for (const bad of [{ route: "direct", mailbox: "workspace" }, { route: "google-mcp", mailbox: "Personal" }, { route: "google-mcp", mailbox: true }, { route: "google-mcp", mailbox: null }, { route: "google-mcp", workspace: true }]) {
     const r = await run(bad, ...LISTS.list!);
     expect([r.code, g.requests]).toEqual([1, []]);
   }

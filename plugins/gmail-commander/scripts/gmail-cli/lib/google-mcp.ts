@@ -32,8 +32,8 @@
  *
  * WHAT GOOGLE LEAVES OUT WITHOUT A WORD
  *   On a Workspace account Google can want a person's approval for mail from outside the organisation, and its guide
- *   names no sign of a list that was shortened for it. So such a list is never called complete (`incomplete`), and a
- *   search that finds nothing proves nothing there.
+ *   names no sign of a list that was shortened for it. So only the list of an account that says it is a personal one
+ *   can be called complete (`incomplete`), and on any other a search that finds nothing proves nothing.
  *
  * CLOSED LABELS
  *   The labels of a message are judged in every answer of get_thread: when a thread is read, and again in the last
@@ -78,7 +78,7 @@ import {
   type ThreadVerdict,
   visiblyPrivate,
 } from "./private-addresses.ts";
-import { closedLabelsOf, dayLimitOf, isWorkspace } from "./route.ts";
+import { closedLabelsOf, dayLimitOf, mailboxKindOf, type MailboxKind } from "./route.ts";
 import { VerdictStore, type ClearEntry } from "./verdict-store.ts";
 
 /** A message that Google's search does not find counts as not in the mailbox only when its answers are at least this old and their conversation is found. Measured live on 2026-12-28: 1.3 seconds. */
@@ -156,8 +156,8 @@ export interface MailboxOptions {
   store?: VerdictStore | undefined;
   /** Those of the mailbox that a second check belongs to, so that the labels are asked for once in a run. */
   closed?: ClosedLabels | undefined;
-  /** The account belongs to a Workspace organisation. */
-  workspace?: boolean;
+  /** What the account says it is. Anything but "personal" counts as one where Google can leave out mail unsaid. */
+  kind?: MailboxKind | undefined;
 }
 
 export class McpMailbox {
@@ -166,6 +166,8 @@ export class McpMailbox {
   readonly source: ThreadSource;
   readonly #o: MailboxOptions;
   readonly #closed: ClosedLabels | undefined;
+  /** Google shows this account all mail that an agent asks for, or says what it left out. */
+  readonly #whole: boolean;
   /** Answers of this run by request. A failed one is forgotten, so that a retry asks again. */
   readonly #answers = new Map<string, Promise<unknown>>();
   readonly #threads = new Map<string, readonly Message[]>();
@@ -190,6 +192,7 @@ export class McpMailbox {
 
   constructor(options: MailboxOptions) {
     this.#o = options;
+    this.#whole = options.kind === "personal";
     const names = options.list?.closedLabels ?? [];
     this.#closed = options.closed ?? (names.length > 0 ? new ClosedLabels(names, { all: (again) => this.#labels(again), sent: () => this.#sentThread() }) : undefined);
     this.source = {
@@ -506,7 +509,7 @@ export class McpMailbox {
     if (/[{}()"]/.test(rfcId)) throw new IncompleteAnswerError(); // signs that mean something in a search: what it finds is no answer
     const here = this.#threads.get(threadId)?.find((m) => !m.draftId && rfcIdOf(m) === rfcId);
     if (here) return { messages: [{ id: here.id, threadId }] };
-    if (this.#o.workspace) return this.#linkedAlone(rfcId, threadId);
+    if (!this.#whole) return this.#linkedAlone(rfcId, threadId);
     const { old, youngest } = this.#answersTo(rfcId, threadId);
     const control = old && youngest ? rfcIdOf(youngest) : "";
     if (control && PLAIN_RFC_ID.test(rfcId) && PLAIN_RFC_ID.test(control)) {
@@ -522,7 +525,7 @@ export class McpMailbox {
       return named.map((m) => ({ id: text(m.id), threadId: text(t.id) }));
     });
     if (messages.length === 0) {
-      if (this.#o.workspace || !(await this.#searchKnowsAnswers(rfcId, threadId))) throw new IncompleteAnswerError();
+      if (!this.#whole || !(await this.#searchKnowsAnswers(rfcId, threadId))) throw new IncompleteAnswerError();
       return NO_SUCH_MESSAGE;
     }
     this.#leadTo(rfcId, messages.map((m) => m.threadId));
@@ -685,7 +688,7 @@ export class McpMailbox {
   }
   /** Search again for what the links name, and add every conversation found to what the verdict rests on. */
   async #linksStillHold(threadId: string, readers: Message[], rests: Map<string, string>): Promise<boolean> {
-    if (this.#o.workspace) return false;
+    if (!this.#whole) return false;
     const ids = [...new Set(readers.flatMap((m) => referencedIds(m.headers)))];
     const control = rfcIdOf(readers[0]!);
     if (readers.some((m) => !m.whole || m.threadId !== threadId) || ![...ids, control].every((id) => PLAIN_RFC_ID.test(id)) || new Set([...ids, control]).size > JOINT_TERMS) return false;
@@ -799,7 +802,8 @@ export class McpMailbox {
     const why = [
       ...(this.#o.client.approvalNeeded ? ["Google wants a person's approval before an agent reads a part of this mail, and that part is missing."] : []),
       ...(this.#omitted === undefined ? [] : [`Google left out ${this.#omitted > 0 ? `at least ${this.#omitted} more conversation${this.#omitted === 1 ? "" : "s"}` : "conversations"} by its own filters.`]),
-      ...(this.#o.workspace ? ["On a Workspace account Google can leave out mail from outside the organisation without saying so, so it is not certain that this is complete."] : []),
+      ...(this.#o.kind === "workspace" ? ["On a Workspace account Google can leave out mail from outside the organisation without saying so, so it is not certain that this is complete."] : []),
+      ...(this.#o.kind === undefined ? ['This account does not say what it is, so it is not certain that this is complete. The owner has to add "mailbox": "personal" or "mailbox": "workspace" to it in gmail-routes.json.'] : []),
     ];
     return why.length > 0 ? why.join(" ") : undefined;
   }
@@ -928,7 +932,7 @@ export const mailboxOf = (client: object): McpMailbox | undefined => MAILBOXES.g
 /** The mailbox of an account on the `google-mcp` route; `token` is the plugin's own sign-in. */
 export function openMcpMailbox(account: string, token: () => Promise<string>, addresses: PrivateAddresses | null): McpMailbox {
   const list = withClosedLabels(addresses, closedLabelsOf(account));
-  return new McpMailbox({ client: new McpClient({ token, day: new DayCount(account, undefined, undefined, dayLimitOf(account)) }), list, store: list ? new VerdictStore(account, list) : undefined, workspace: isWorkspace(account) });
+  return new McpMailbox({ client: new McpClient({ token, day: new DayCount(account, undefined, undefined, dayLimitOf(account)) }), list, store: list ? new VerdictStore(account, list) : undefined, kind: mailboxKindOf(account) });
 }
 
 /** Whether messageCount says that the messages in an answer are all, and that there is no draft. */

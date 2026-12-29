@@ -42,7 +42,7 @@ const get = async (path: string) => {
 const verdict = async (route: Route, ...lines: string[]) => {
   const list = parsePrivateAddresses(lines.join("\n"));
   const client = new McpClient({ token: async () => "made-up", day: { add: () => {} }, minute: { spend: async () => {} } as never, fetch: ((_u: string, init?: RequestInit) => fetch(`${g.base}/mcp/v1`, init)) as typeof fetch });
-  const source = route === "direct" ? restThreadSource(get) : new McpMailbox({ client, list, store: new VerdictStore("home", list, undefined, verdicts) }).source;
+  const source = route === "direct" ? restThreadSource(get) : new McpMailbox({ kind: "personal", client, list, store: new VerdictStore("home", list, undefined, verdicts) }).source;
   const s = await screenThreads(source, [{ threadId: "A" }], list);
   return s.private.has("A") ? "closed" : s.unchecked.has("A") ? "unchecked" : "open";
 };

@@ -73,7 +73,7 @@ const open = (route: Route, names: readonly string[] = [CLOSED]) => {
   counted = 0;
   if (route === "direct") return closeLabels(gmail({ version: "v1", rootUrl: `${g.base}/` } as never) as Parameters<typeof readEmail>[0], names);
   const rules = withClosedLabels(loadPrivateAddresses(), names);
-  return new McpMailbox({ client: connection(), list: rules, store: rules ? new VerdictStore("home", rules, undefined, verdicts) : undefined }).client();
+  return new McpMailbox({ kind: "personal", client: connection(), list: rules, store: rules ? new VerdictStore("home", rules, undefined, verdicts) : undefined }).client();
 };
 const search = async (route: Route, names?: readonly string[]) => {
   let left: number[] = [];
@@ -89,7 +89,7 @@ const later = (id: string, over: Partial<Msg> = {}): Msg => ({ ...a, id, date: A
 // ── the real programs ────────────────────────────────────────────────────────────────────────────
 
 const run = async (route: Route, args: string[]) => {
-  writeFileSync(routes, JSON.stringify({ home: { route, closed_labels: [CLOSED] } }));
+  writeFileSync(routes, JSON.stringify({ home: { route, closed_labels: [CLOSED], ...(route === "google-mcp" ? { mailbox: "personal" } : {}) } }));
   const p = Bun.spawn(["bun", "--preload", join(import.meta.dir, "testing/fake-gmail-preload.ts"), ...args], {
     cwd: import.meta.dir,
     env: { PATH: process.env.PATH ?? "", HOME: dir, FAKE_GMAIL: g.base, GMAIL_OP_UUID: "home", GMAIL_ROUTES_FILE: routes, GMAIL_PRIVATE_ADDRESSES_FILE: listFile },
@@ -449,7 +449,7 @@ describe("the setting", () => {
   });
   test("a source brings its closed labels itself, also when a caller hands over no list", async () => {
     g.msgs = [{ ...a, labels: ["L1"] }];
-    const s = await screenThreads(new McpMailbox({ client: connection(), list: withClosedLabels(null, [CLOSED]) }).source, [{ threadId: "A" }], null);
+    const s = await screenThreads(new McpMailbox({ kind: "personal", client: connection(), list: withClosedLabels(null, [CLOSED]) }).source, [{ threadId: "A" }], null);
     expect([...s.private]).toEqual([["A", "labels"]]);
     expect(new PrivateMessageError("a", "labels").message).toBe("Refused: message a is in a conversation that only the owner reads.");
   });
