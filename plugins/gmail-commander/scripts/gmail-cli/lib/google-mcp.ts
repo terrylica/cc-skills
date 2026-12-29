@@ -52,6 +52,7 @@ import { headerOf, readMime, type MimeFile, type MimeMessage } from "./mime.ts";
 import {
   ChangedError,
   ClosedLabelError,
+  PrivateSnippetError,
   GmailHttpError,
   IncompleteAnswerError,
   NO_SUCH_MESSAGE,
@@ -63,6 +64,7 @@ import {
   referencedIds,
   screening,
   subjectIsPrivate,
+  textIsPrivate,
   withClosedLabels,
   withInternalDate,
   type Header,
@@ -127,8 +129,6 @@ interface Message {
   internalDate: string | null;
   headers: Header[];
   texts: Array<{ type: string; text: string }>;
-  /** Google's own short text, when the answer had one. It is checked beside ours, and ours is shown. */
-  snippet: string;
   files: Array<{ id: string; filename: string; type: string; partId: string; text?: string }>;
   /** False when Google refused the raw message, so some headers are hidden. */
   whole: boolean;
@@ -195,7 +195,7 @@ export class McpMailbox {
       ...(options.store && screening(options.list)
         ? { recall: (threadId: string, asked: Iterable<string>) => this.#recall(threadId, asked), remember: (threadId: string, v: ThreadVerdict) => this.#remember(threadId, v), decided: () => options.store!.save() }
         : {}),
-      snippets: async (threadId) => new Map((await this.#thread(threadId)).map((m) => [m.id, `${m.snippet}\n${snippetOf(m)}`])),
+      snippets: async (threadId) => new Map((await this.#thread(threadId)).map((m) => [m.id, `${this.#snippets.get(m.id) ?? ""}\n${snippetOf(m)}`])),
       payloads: async (threadId) => new Map((await this.#thread(threadId)).map((m) => [m.id, payloadOf({ ...m, texts: [...m.texts, ...m.files.flatMap((f) => (f.text === undefined ? [] : [{ type: f.type, text: f.text }]))], files: [] })])),
       attachment: () => Promise.reject(new IncompleteAnswerError()), // no text is ever left to fetch by id
       threadOf: async (id) => (await this.#locate(id)).threadId,
@@ -213,11 +213,23 @@ export class McpMailbox {
     asked.catch(() => this.#answers.delete(key));
     return asked;
   }
+  /** Every snippet that Google gave for a message in this run. They are checked beside the text; what is shown is ours. */
+  #snippets = new Map<unknown, string>();
+  /** Keeps what any answer says about a message, wherever in it that stands: its snippet, and that it has labels. */
+  #note(v: unknown): void {
+    if (typeof v !== "object" || v === null) return;
+    const { id, messageId, snippet, labelIds } = v as Json;
+    const of = messageId ?? id; // a draft names both, and its own id is no message
+    if (text(snippet)) this.#snippets.set(of, `${this.#snippets.get(of) ?? ""}\n${text(snippet)}`);
+    this.#closed?.saw(of, labelIds);
+    for (const x of Object.values(v)) this.#note(x);
+  }
   /** A fresh answer that leaves nothing out, or it throws. */
   async #call(tool: Tool, args: Json): Promise<Json> {
     this.#asking++;
     try {
       const r = await this.#o.client.call(tool, args);
+      this.#note(r);
       if (omits(r)) throw new IncompleteAnswerError();
       return r;
     } finally {
@@ -321,7 +333,6 @@ export class McpMailbox {
         { type: "text/plain", text: text(m.plaintextBody) },
         { type: "text/html", text: text(m.htmlBody) },
       ].filter((t) => t.text),
-      snippet: text(m.snippet),
       files: objects(m.attachments).map((f) => ({ id: text(f.id), filename: text(f.filename), type: text(f.mimeType) || "application/octet-stream", partId: text(f.partId) })),
       whole: false,
     };
@@ -397,7 +408,7 @@ export class McpMailbox {
     const judged = this.#threads.get(threadId);
     const links = (judged ?? []).flatMap((m) => referencedIds(m.headers)).flatMap((id) => [...(this.#leadsTo.get(id) ?? [])]);
     const own = new Set([threadId, ...links]);
-    await this.#lastLook(new Map([...(this.#rests.get(threadId) ?? []), ...[...own].map((t) => [t, this.#held.get(t) ?? ""] as const)]), own);
+    await this.#lastLook(threadId, new Map([...(this.#rests.get(threadId) ?? []), ...[...own].map((t) => [t, this.#held.get(t) ?? ""] as const)]), own);
     if (judged) this.#cleared.set(threadId, judged);
   }
 
@@ -411,7 +422,7 @@ export class McpMailbox {
    * A closed label in `own`, the conversation and those it links to, closes it. One in any other that a joint search
    * found says nothing about this one, so it counts as a change.
    */
-  async #lastLook(rests: Map<string, string>, own: Set<string>): Promise<Map<string, Json>> {
+  async #lastLook(threadId: string, rests: Map<string, string>, own: Set<string>): Promise<Map<string, Json>> {
     const threads = new Map(await Promise.all([...rests.keys()].map(async (t) => [t, await this.#look(t)] as const)));
     const drafts = [...threads.values()].every(holdsNoDraft) ? [] : await this.#draftsNow();
     for (const [t, held] of rests) {
@@ -420,6 +431,8 @@ export class McpMailbox {
       if (this.#closed && ((await this.#closed.holds(objects(now.messages))) || (await this.#draftIsClosed(inIt)))) throw own.has(t) ? new ClosedLabelError() : new ChangedError();
       if (Number(now.messageCount) !== objects(now.messages).length + inIt.length || heldBy(t, now, inIt) !== held) throw new ChangedError();
     }
+    // The last answers can bring a snippet that no answer had before. Those of the conversations it links to do not count.
+    for (const m of objects(threads.get(threadId)!.messages)) if (textIsPrivate(this.#snippets.get(m.id), this.#o.list)) throw new PrivateSnippetError();
     return threads;
   }
   /** Whether one of these listed drafts carries a closed label now. */
@@ -446,6 +459,7 @@ export class McpMailbox {
   #again(): ThreadSource {
     const next = new McpMailbox({ ...this.#o, closed: this.#closed });
     next.#cleared = this.#cleared;
+    next.#snippets = this.#snippets;
     next.#second = true;
     return next.source;
   }
@@ -652,12 +666,12 @@ export class McpMailbox {
     const [readers] = await Promise.all([entry.readers, whole].map((ids) => Promise.all(ids.map((id) => this.#content(id, false, { threadId })))));
     const rests = new Map([[threadId, stateOf(entry)], ...entry.links]);
     if (readers!.length > 0 && !(await this.#linksStillHold(threadId, readers!, rests))) return undefined;
-    const now = objects((await this.#lastLook(rests, new Set([threadId, ...entry.links.map(([t]) => t)]))).get(threadId)!.messages);
+    const now = objects((await this.#lastLook(threadId, rests, new Set([threadId, ...entry.links.map(([t]) => t)]))).get(threadId)!.messages);
     // The link to a mail that was not found counts only when every answer is old enough for the search, by the clock of now.
     if (readers!.length > 0 && !now.every((m) => oldEnough(text(m.internalDate)))) return undefined;
     const messages = await Promise.all(now.map(async (m) => (whole.includes(text(m.id)) ? this.#content(text(m.id), false, { threadId, ...m }) : this.#visible({ threadId, ...m }))));
     if (messages.some((m) => m.threadId !== threadId || !headerOf(m.headers, "From"))) return undefined;
-    if (visiblyPrivate(messages.map((m) => ({ headers: this.#screened(m), texts: [m.snippet, ...m.texts.map((t) => t.text)] })), this.#o.list!)) return undefined;
+    if (visiblyPrivate(messages.map((m) => ({ headers: this.#screened(m), texts: m.texts.map((t) => t.text) })), this.#o.list!)) return undefined;
     this.#cleared.set(threadId, frozen(messages));
     return "clear";
   }
@@ -751,6 +765,7 @@ export class McpMailbox {
         ...(/\bin:(?:trash|anywhere)\b/.test(query) ? { includeTrash: true } : {}),
         ...(pageToken ? { pageToken } : {}),
       });
+      this.#note(r);
       for (const c of objects((r.omittedContent as Json | undefined)?.omittedReasonCounts)) omitted += Number(c.omittedCount) || 0;
       for (const t of objects(r.threads)) {
         this.#fromList.add(text(t.id));

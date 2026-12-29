@@ -9,7 +9,7 @@ import { join } from "node:path";
 
 import { McpClient } from "./gmail-cli/lib/google-mcp-client.ts";
 import { McpMailbox } from "./gmail-cli/lib/google-mcp.ts";
-import { PrivateListError, REQUIRED_SUFFIX, gmailHttpError, gmailJson, loadPrivateAddresses, parsePrivateAddresses, restThreadSource, screenThreads } from "./gmail-cli/lib/private-addresses.ts";
+import { PrivateListError, REQUIRED_SUFFIX, gmailHttpError, gmailJson, headersArePrivate, loadPrivateAddresses, parsePrivateAddresses, restThreadSource, screenThreads, textIsPrivate } from "./gmail-cli/lib/private-addresses.ts";
 import { VerdictStore } from "./gmail-cli/lib/verdict-store.ts";
 import { startFakeGmail, type Msg } from "./testing/fake-gmail.ts";
 
@@ -156,6 +156,71 @@ describe.each(Object.entries(LINES))("spellings, %s", (_kind, line) => {
 test.each([...ROUTES])("an address with a cut-off does not count in a header that no list names, %s", async (route) => {
   g.msgs = mailWith({ more: { "List-Unsubscribe": `<mailto:${BOSS}>` }, date: AT - 9000 * HOUR });
   expect(await verdict(route, VISIBLE, CUT)).toBe("open");
+});
+// The second check of pull request 86: whole classes, not single spellings.
+describe("every way to write a character of an address", () => {
+  const list = parsePrivateAddresses("visible-address de_sk.a+b@example.com");
+  test("by its name in HTML", () => {
+    for (const [name, sign] of [["lowbar", "_"], ["UnderBar", "_"], ["period", "."], ["plus", "+"], ["commat", "@"]] as const) {
+      expect([name, textIsPrivate(`x de_sk.a+b@example.com`.replace(sign, `&${name};`), list)]).toEqual([name, true]);
+    }
+    for (const name of ["InvisibleTimes", "it", "InvisibleComma", "ic", "ApplyFunction", "af", "NoBreak", "shy", "zwj", "zwnj", "lrm", "rlm", "ZeroWidthSpace", "NegativeThinSpace", "NegativeVeryThinSpace"]) {
+      expect([name, textIsPrivate(`x de_s&${name};k.a+b@example.com`, list)]).toEqual([name, true]);
+    }
+    // A name that means another character makes another address, and one that nobody knows stays as it is.
+    for (const other of ["de&eacute;sk.a+b@example.com", "de&nosuchname;sk.a+b@example.com", "de_sk&nbsp;.a+b@example.com"]) expect([other, textIsPrivate(other, list)]).toEqual([other, false]);
+  });
+  test("with any character that Unicode says is to be ignored", () => {
+    const missed: string[] = [];
+    let tried = 0;
+    for (let code = 0; code <= 0x10ffff; code++) {
+      if (code >= 0xd800 && code <= 0xdfff) continue;
+      const c = String.fromCodePoint(code);
+      if (!/\p{Default_Ignorable_Code_Point}/u.test(c) && !(code >= 0x2061 && code <= 0x2064)) continue;
+      tried++;
+      if (!textIsPrivate(`de_s${c}k.a+b@exam${c}ple.com`, list)) missed.push(code.toString(16));
+    }
+    expect(tried).toBeGreaterThan(4000);
+    expect(missed).toEqual([]);
+  });
+  test.each(ROUTES.flatMap((route) => ["lowbar", "InvisibleTimes"].map((name) => [route, name] as const)))("%s: &%s; in a message", async (route, name) => {
+    g.msgs = mailWith({ html: `<p>${long}</p>${name === "lowbar" ? "desk&lowbar;team" : "desk&InvisibleTimes;_team"}@example.com` });
+    expect(await verdict(route, "visible-address desk_team@example.com")).toBe("closed");
+    expect(await verdict(route, "desk_team@example.com")).toBe("closed");
+  });
+});
+
+describe.each(Object.entries(LINES))("the reply links, %s", (_kind, line) => {
+  const id = "<old@mail.example.net>";
+  test.each([...ROUTES])("%s: an address beside the message ids counts, and a message id that looks like it does not", async (route) => {
+    for (const [name, value] of [["References", `${id} (${SEEN})`], ["In-Reply-To", `${id} (=?UTF-8?Q?desk=40example.com?=)`], ["In-Reply-To", `Your mail to ${SEEN}, ${id}`]] as const) {
+      g.msgs = mailWith({ more: { [name]: value } });
+      expect([value, await verdict(route, line)]).toEqual([value, "closed"]);
+    }
+    for (const more of [{ References: `${id} <${SEEN}>` }, { "In-Reply-To": `<${SEEN}>` }, { "Resent-Message-ID": `<${SEEN}>` }, { "Content-ID": `<${SEEN}>` }]) {
+      g.msgs = mailWith({ more });
+      expect([more, await verdict(route, line)]).toEqual([more, "open"]);
+    }
+  });
+});
+test("a message's own id that looks like the address closes nothing", () => {
+  expect(headersArePrivate([{ name: "From", value: "x@example.net" }, { name: "References", value: `<${SEEN}>` }], parsePrivateAddresses(VISIBLE))).toBe(false);
+});
+
+test("google-mcp: the snippet of the last answer counts too, on the first run and from the store", async () => {
+  g.msgs = mailWith({ html: "<p>plain words</p>" });
+  const last = () => {
+    g.mcp.change = (tool, args, answer) => {
+      if (tool === "get_thread" && args.messageFormat === "FULL_CONTENT") for (const m of answer.messages) if (m.id === "b") m.snippet = `ask ${SEEN}`;
+    };
+  };
+  last();
+  expect(await verdict("google-mcp", VISIBLE)).toBe("closed");
+  Object.assign(g.mcp, { change: undefined });
+  rmSync(verdicts, { recursive: true, force: true });
+  expect(await verdict("google-mcp", VISIBLE)).toBe("open");
+  last();
+  expect(await verdict("google-mcp", VISIBLE)).toBe("closed");
 });
 test("google-mcp: Google's own snippet is checked beside the text, also for a stored verdict", async () => {
   g.msgs = mailWith({ files: pdf, html: "<p>see the file</p>" });

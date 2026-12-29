@@ -260,7 +260,7 @@ async function main() {
     // The whole thread is checked before the message is fetched (exit 5 when private, 7 when unchecked).
     await assertMessageNotPrivate(source, id, privateList)
     const msg = (await call(`messages/${id}?format=full`)) as any
-    await assertStillOpen(source, msg)
+    await assertStillOpen(source, msg, privateList)
     for (const p of walkParts(msg.payload)) {
       const data = p?.body?.data
       if (!data) continue

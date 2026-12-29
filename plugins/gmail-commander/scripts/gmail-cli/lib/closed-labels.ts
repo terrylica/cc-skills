@@ -9,9 +9,9 @@
  *   once something is to be shown they are read again (`confirm`): a label that was seen on open mail and is closed now
  *   ends the run.
  * - Gmail leaves `labelIds` out of a message without a label (archived and read), which looks the same as an answer
- *   that lost its labels. So a missing list means "no label" only after a message of this run came with one. When none
- *   did, a sent message is asked for, because it always carries SENT. If that shows no label either, the run ends. A
- *   message that came with labels before in this run is unchecked when it comes without them.
+ *   that lost its labels. So a missing or empty list means "no label" only after a message of this run came with one.
+ *   When none did, a sent message is asked for, because it always carries SENT. If that shows no label either, the run
+ *   ends. A message that came with labels anywhere before in this run is unchecked when it comes without them.
  *
  * Imports no package, like private-addresses.ts, for the scripts that run with bare `bun`.
  */
@@ -36,6 +36,7 @@ interface Names {
   known: Set<string>;
 }
 
+const isNone = (l: unknown): boolean => l === undefined || (Array.isArray(l) && l.length === 0);
 const isText = (v: unknown): v is string => typeof v === "string" && v !== "";
 
 export class ClosedLabels {
@@ -76,6 +77,11 @@ export class ClosedLabels {
     return { closed: new Set(closed.map((l) => l.id as string)), known: new Set(all.map((l) => l.id as string)) };
   }
 
+  /** Told of labels in an answer that is not judged itself, such as a lookup or a search. */
+  saw(id: unknown, labelIds: unknown): void {
+    if (id && Array.isArray(labelIds) && labelIds.length > 0) this.#labelled.add(id);
+  }
+
   /** Whether one of these messages of one conversation carries a closed label. Throws when their labels cannot be judged. */
   async holds(messages: Labelled[]): Promise<boolean> {
     const { closed, known } = await this.find();
@@ -85,11 +91,11 @@ export class ClosedLabels {
     if (ids.some((id) => closed.has(id))) return true;
     // A label that is newer than the names, or that they lack: nobody knows what it closes.
     if (ids.some((id) => !known.has(id) && !SYSTEM.test(id))) throw new IncompleteAnswerError();
-    if (messages.some((m) => m?.id && m.labelIds === undefined && this.#labelled.has(m.id))) throw new IncompleteAnswerError();
+    if (messages.some((m) => m?.id && isNone(m.labelIds) && this.#labelled.has(m.id))) throw new IncompleteAnswerError();
     for (const id of ids) this.#open.add(id);
-    for (const m of messages) if (m?.id && (m.labelIds as string[] | undefined)?.length) this.#labelled.add(m.id);
+    for (const m of messages) this.saw(m?.id, m?.labelIds);
     this.#given ||= lists.some((l) => (l as string[] | undefined)?.length);
-    if (!this.#given && lists.includes(undefined)) await this.#proof();
+    if (!this.#given && lists.some(isNone)) await this.#proof();
     return false;
   }
   /** The same for a draft, which always carries DRAFT: a missing or empty list cannot be right. */

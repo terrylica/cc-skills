@@ -388,6 +388,32 @@ describe.each([...ROUTES])("the names of the labels change during a run, %s", (r
   });
 });
 
+test("google-mcp: labels that the first lookup showed, and no later answer, leave the message unchecked; an empty list is like none", async () => {
+  for (const gone of [undefined, []]) {
+    g.msgs = [{ ...a, labels: ["INBOX", "L5"] }, { id: "s", thread: "S", labels: ["SENT"] }];
+    g.mcp.change = (tool, args, answer) => {
+      if (tool !== "get_thread" || args.threadId !== "A") return;
+      for (const m of answer.messages) {
+        if (gone) m.labelIds = gone;
+        else delete m.labelIds;
+      }
+    };
+    forgetVerdicts();
+    expect(await read("google-mcp")).toBe(7);
+  }
+});
+test("direct: the snippet that is shown is checked as well", async () => {
+  list(`${BOSS}\n`);
+  g.msgs = [a, { id: "o", thread: "O" }];
+  g.change = (what, answer) => {
+    if (what === "message" && answer.id === "a") answer.snippet = `ask ${BOSS}`;
+  };
+  for (const names of [[], [CLOSED]]) {
+    expect(await search("direct", names)).toEqual({ ids: "o", left: [1, 0, 0] });
+    expect(await failure(readEmail(open("direct", names), "a"))).toBeInstanceOf(PrivateMessageError);
+  }
+});
+
 test("google-mcp: closed labels alone do not hide a conversation for its files, and an address does", async () => {
   const files = [{ filename: "plan.pdf", type: "application/pdf", content: "%PDF" }];
   g.msgs = [{ ...a, files }];

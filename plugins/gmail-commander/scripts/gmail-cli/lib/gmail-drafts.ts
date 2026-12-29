@@ -391,7 +391,7 @@ export async function listDrafts(
       return { d, detail };
     })
   );
-  const details = (await stillOpen(src, read, (r) => r.detail.data.message, screened)).map(
+  const details = (await stillOpen(src, read, (r) => r.detail.data.message, screened, list)).map(
     ({ d, detail }) => {
       // A draft keeps its id when it is edited, but its message gets a new one: only the version checked is shown.
       if (screening(rulesFor(src, list)) && detail.data.message?.id !== d.message?.id) return null;
@@ -478,14 +478,15 @@ export async function createDraft(
   if (options.replyToMessageId) {
     // Private addresses: refuse to reply into a private thread before its headers are read.
     const src = threadSourceOf(client);
-    await assertMessageNotPrivate(src, options.replyToMessageId, loadPrivateAddresses());
+    const list = loadPrivateAddresses();
+    await assertMessageNotPrivate(src, options.replyToMessageId, list);
     const original = await client.users.messages.get({
       userId: "me",
       id: options.replyToMessageId,
       format: "metadata",
       metadataHeaders: ["Message-ID", "References", "To", "Cc", "Delivered-To"],
     });
-    await assertStillOpen(src, original.data);
+    await assertStillOpen(src, original.data, list);
     threadId = original.data.threadId ?? undefined;
     mailbox?.answering(options.replyToMessageId);
     const msgIdHeader = original.data.payload?.headers?.find(

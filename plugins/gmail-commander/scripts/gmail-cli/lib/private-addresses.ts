@@ -113,7 +113,7 @@
  *   it. This counts beside all rules above, also without a list. Labels that cannot be read, or a name that the
  *   mailbox does not have, end the run (ClosedLabelsError, exit 7).
  *
- * This file imports only Node built-ins, so `gmail-draft.ts` and `lingering-drafts.ts` can import it
+ * This file imports only Node built-ins and files beside it, so `gmail-draft.ts` and `lingering-drafts.ts` can import it
  * and still run with bare `bun`.
  */
 
@@ -121,6 +121,7 @@ import { lstatSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { ClosedLabels, Labelled } from "./closed-labels.ts";
+import { entity } from "./html-entities.ts";
 
 /** Exit code of a direct read (or reply) refused because the message is private. */
 export const PRIVATE_EXIT = 5;
@@ -160,12 +161,12 @@ export const SCREEN_HEADERS = [
   "Resent-Sender",
   // A forward's subject can carry the address ("Fwd: from owner@example.com"); showing it would leak it.
   "Subject",
-  // Reply links, followed to the thread they answer (never scanned for addresses).
+  // Reply links, followed to the thread they answer. What stands beside their message ids is scanned for addresses.
   "In-Reply-To",
   "References",
 ];
 
-/** Reply-link headers: fetched with the screened headers, used only to find the thread a reply answers. */
+/** Reply-link headers: fetched with the screened headers, used to find the thread a reply answers. */
 export const LINK_HEADERS = ["In-Reply-To", "References"];
 
 /** At most this many replied-to Message-IDs are followed per thread; more makes the thread private. */
@@ -199,6 +200,8 @@ export class RunStoppedError extends Error {}
 
 /** One conversation carries a closed label. */
 export class ClosedLabelError extends Error {}
+/** A snippet of a conversation, in whatever answer it came, names a listed address. */
+export class PrivateSnippetError extends Error {}
 
 /** The closed labels of the account cannot be judged, so nothing of it is shown. Names the entry of the setting by its number only. */
 export class ClosedLabelsError extends RunStoppedError {
@@ -402,8 +405,8 @@ const UNREAD_SUBJECT = /=\?[^?\s]+\?[bq]\?|\uFFFD/iu;
 export function subjectIsPrivate(subject: unknown): boolean {
   if (typeof subject !== "string") return true;
   // As written and as decoded: decoding can add a letter that hides the words (`NO AI%50`), or show them (`NO&#32;AI`).
-  return [subject, decoded(subject)].some((form) => {
-    const s = form.normalize("NFKC").replace(/\p{Cf}/gu, "");
+  return [subject, decoded(subject), withoutNames(withoutNumbers(subject))].some((form) => {
+    const s = form.normalize("NFKC").replace(INVISIBLE, "");
     return UNREAD_SUBJECT.test(s) || NO_AI.test(s);
   });
 }
@@ -463,15 +466,22 @@ export function decodeEncodedWords(value: string): string {
 
 const NAMED_ENTITIES: Record<string, string> = { lt: "<", gt: ">", quot: '"', apos: "'", amp: "&", nbsp: " ", commat: "@", period: ".", plus: "+" };
 
-/** Characters that a reader does not see, wherever they stand, and their names in HTML (`&shy` counts without its semicolon too). */
-const INVISIBLE = /[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu;
-const INVISIBLE_ENTITY = /&(?:shy;?|(?:zwn?j|lrm|rlm|ZeroWidthSpace|NoBreak|Negative\w{1,12}Space);)/gi;
+/** Characters that a reader does not see, wherever they stand. */
+const INVISIBLE = /[\p{Cf}\p{Default_Ignorable_Code_Point}\u2061-\u2064]/gu;
 
 /** `&#64;`, `&#x40;` or either with more zeros or without the semicolon, as browsers read them. No character: a space. */
 const withoutNumbers = (text: string): string =>
   text.replace(/&#(?:x([0-9a-f]+)|(\d+));?/gi, (_whole, hex?: string, dec?: string) => {
     const code = hex ? parseInt(hex, 16) : Number(dec);
     return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : " ";
+  });
+
+/** Every name of the HTML standard as the characters it stands for; a few common ones also in other capitals. */
+const withoutNames = (text: string): string =>
+  text.replace(/&([a-z][a-z0-9]*)(;?)/gi, (whole, word: string, end: string) => {
+    const found = entity(word, end === ";");
+    if (found) return found.text + (found.used === word.length ? "" : word.slice(found.used) + end);
+    return (end && NAMED_ENTITIES[word.toLowerCase()]) || whole;
   });
 
 /**
@@ -499,9 +509,7 @@ function decoded(text: string, signs: Record<string, string> = {}): string {
 
 /** A text as a reader sees it, for the search for addresses: `&#64;` and `%40` are an at sign, and invisible characters are gone. */
 function readable(text: string): string {
-  return withoutNumbers(text)
-    .replace(INVISIBLE_ENTITY, "")
-    .replace(/&([a-z]{2,6});/gi, (whole, name: string) => NAMED_ENTITIES[name.toLowerCase()] ?? whole)
+  return withoutNames(withoutNumbers(text))
     .replace(/%([2-7][0-9a-f])/gi, (_m, h: string) => String.fromCharCode(parseInt(h, 16)))
     .replace(INVISIBLE, "");
 }
@@ -559,7 +567,8 @@ const withoutQuoteMarks = (s: string) => s.normalize("NFKC").replace(/^(?:[^\S\n
 export function bodyIsPrivate(text: string | undefined | null): boolean {
   if (!text) return false;
   // With and without what looks like a tag, because a plain text can hold the line in angle brackets.
-  const read = [text, decoded(text, NAMED_ENTITIES), decoded(withoutTags(text), NAMED_ENTITIES)];
+  const names = (t: string) => withoutNames(withoutNumbers(t));
+  const read = [text, decoded(text, NAMED_ENTITIES), decoded(withoutTags(text), NAMED_ENTITIES), names(text), names(withoutTags(text))];
   const forms = read.flatMap((form) => [form, withoutTags(form)]).map(withoutQuoteMarks);
   return LINES.some((line) => forms.some((form) => line.test(form)));
 }
@@ -570,8 +579,12 @@ export interface Header {
 }
 
 const LINKS = new Set(LINK_HEADERS.map((h) => h.toLowerCase()));
-/** Headers scanned for a listed address: every screened header except the reply links. */
+/** Headers scanned whole for a listed address: every screened header except the reply links, which hold message ids too. */
 const SCREENED = new Set(SCREEN_HEADERS.map((h) => h.toLowerCase()).filter((h) => !LINKS.has(h)));
+/** Headers that hold message ids, which look like addresses and are none. */
+const ID_HEADER = /^(?:in-reply-to|references|content-id|(?:.*-)?message-id)$/i;
+/** What the search for addresses reads of a header: all of it, but no message id in angle brackets where those belong. */
+const searched = (h: Header): string => (ID_HEADER.test(h.name ?? "") ? (h.value ?? "").replace(/<[^<>\s]+@[^<>\s]+>/g, " ") : (h.value ?? ""));
 /** Headers that say who a message involves, for the NO AI domain condition: SCREENED without Subject. */
 const ADDRESS_HEADERS = new Set([...SCREENED].filter((h) => h !== "subject"));
 
@@ -595,7 +608,7 @@ export function headersArePrivate(headers: Header[] | null | undefined, list: Pr
   if (!Array.isArray(headers) || headers.length === 0) return true;
   if (headers.some((h) => !h || typeof h.name !== "string" || typeof h.value !== "string")) return true;
   const received = receivedAt(headers);
-  if (headers.some((h) => SCREENED.has(h.name!.toLowerCase()) && textIsPrivate(h.value, list, received))) return true;
+  if (headers.some((h) => (SCREENED.has(h.name!.toLowerCase()) || LINKS.has(h.name!.toLowerCase())) && textIsPrivate(searched(h), list, received))) return true;
   const domains = list.noAiDomains ?? [];
   if (!domains.length || !involvesNoAiDomain(headers, domains)) return false;
   return headers.some((h) => h.name!.toLowerCase() === "subject" && subjectIsPrivate(decodeEncodedWords(h.value!)));
@@ -651,10 +664,10 @@ export function textParts(payload: unknown): TextPart[] {
   return [p.body];
 }
 
-/** Every header of a payload and of its parts, except the reply links: what the text rules read beside the text. */
+/** Every header of a payload and of its parts, without message ids: what the text rules read beside the text. */
 function headerValues(payload: unknown): string[] {
   const p = (payload ?? {}) as { headers?: Header[] | null; parts?: unknown[] | null };
-  return [...(p.headers ?? []).flatMap((h) => (h?.value && !LINKS.has((h.name ?? "").toLowerCase()) ? [h.value] : [])), ...(p.parts ?? []).flatMap(headerValues)];
+  return [...(p.headers ?? []).flatMap((h) => (h?.value ? [searched(h)] : [])), ...(p.parts ?? []).flatMap(headerValues)];
 }
 
 /**
@@ -863,7 +876,7 @@ export type ThreadVerdict = { state: "clear" } | { state: "hidden" } | { state: 
 const CLEAR: ThreadVerdict = { state: "clear" };
 const hiddenBy = (rule: ThreadRule): ThreadVerdict => ({ state: "private", rule });
 /** What a failed step means: a closed label is an answer, anything else is none. */
-const failedBy = (rule: ThreadRule, cause: unknown): ThreadVerdict => (cause instanceof ClosedLabelError ? hiddenBy("labels") : { state: "unchecked", rule, cause });
+const failedBy = (rule: ThreadRule, cause: unknown): ThreadVerdict => (cause instanceof ClosedLabelError ? hiddenBy("labels") : cause instanceof PrivateSnippetError ? hiddenBy("snippets") : { state: "unchecked", rule, cause });
 
 /** A later answer, when it is about exactly the messages of the first one. */
 function sameMessages<T>(first: Map<string, unknown>, later: Map<string, T>): Map<string, T> {
@@ -1039,16 +1052,19 @@ async function closedLabelsConfirmed(src: ThreadSource, send: Send): Promise<voi
   }
 }
 
-type Shown = { id?: string | null | undefined; threadId?: string | null | undefined; labelIds?: unknown } | null | undefined;
+type Shown = { id?: string | null | undefined; threadId?: string | null | undefined; labelIds?: unknown; snippet?: string | null | undefined } | null | undefined;
 /**
- * For a route that asks for messages again to show them (one without `unchanged`): those answers must carry no closed
- * label either, by the names as they are after the last of them. Says for each message why it may not be shown.
+ * For a route that asks for messages again to show them (one without `unchanged`): the snippets of those answers must
+ * name no listed address, and they must carry no closed label, by the names as they are after the last of them. Says
+ * for each message why it may not be shown.
  */
-export async function notShown(src: ThreadSource, messages: Shown[]): Promise<Array<PrivateMessageError | UncheckedThreadError | undefined>> {
-  if (!src.closed || src.unchanged) return messages.map(() => undefined);
+export async function notShown(src: ThreadSource, messages: Shown[], list: PrivateAddresses | null | undefined): Promise<Array<PrivateMessageError | UncheckedThreadError | undefined>> {
+  if (src.unchanged) return messages.map(() => undefined);
   const { closed } = src;
   const out = await Promise.all(
     messages.map(async (m) => {
+      if (textIsPrivate(m?.snippet, list)) return new PrivateMessageError(m?.id ?? "", "snippets");
+      if (!closed) return undefined;
       try {
         return (await closed.holds([m ?? {}])) ? new PrivateMessageError(m?.id ?? "", "labels") : undefined;
       } catch (e) {
@@ -1057,12 +1073,12 @@ export async function notShown(src: ThreadSource, messages: Shown[]): Promise<Ar
       }
     }),
   );
-  if (out.includes(undefined)) await closedLabelsConfirmed(src, screeningRun());
+  if (closed && out.includes(undefined)) await closedLabelsConfirmed(src, screeningRun());
   return out;
 }
 /** The same for one message, which is then refused. */
-export async function assertStillOpen(src: ThreadSource, message: Shown): Promise<void> {
-  const [why] = await notShown(src, [message]);
+export async function assertStillOpen(src: ThreadSource, message: Shown, list: PrivateAddresses | null | undefined): Promise<void> {
+  const [why] = await notShown(src, [message], list);
   if (why) throw why;
 }
 

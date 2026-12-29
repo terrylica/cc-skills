@@ -157,16 +157,16 @@ const report = (options: Pick<ListOptions, "onWithheld">, s: { withheld: number;
   options.onWithheld ? options.onWithheld(s.withheld, s.unchecked, s.hidden) : reportWithheld(s.withheld, s.unchecked, "message", s.hidden, !!src.closed);
 
 /**
- * The parts of a list that were asked for after the check, without the conversations in which one of them came with a
- * closed label by then, or with one that cannot be judged. `left` is told how many those are.
+ * The parts of a list that were asked for after the check, without the conversations in which one of them may not be
+ * shown after all (notShown). `left` is told how many those are, counted as screenItems does.
  */
-export async function stillOpen<T>(src: ThreadSource, items: T[], messageOf: (item: T) => gmail_v1.Schema$Message | null | undefined, left: { withheld: number; unchecked: number }): Promise<T[]> {
-  if (!src.closed) return items;
-  const why = await notShown(src, items.map(messageOf));
+export async function stillOpen<T>(src: ThreadSource, items: T[], messageOf: (item: T) => gmail_v1.Schema$Message | null | undefined, left: { withheld: number; unchecked: number }, list: PrivateAddresses | null): Promise<T[]> {
+  const why = await notShown(src, items.map(messageOf), list);
+  if (!why.some(Boolean)) return items;
   const threadOf = (item: T) => messageOf(item)?.threadId;
   const closed = new Set(items.filter((_, i) => why[i] instanceof PrivateMessageError).map(threadOf));
   const unchecked = new Set(items.filter((item, i) => why[i] && !closed.has(threadOf(item))).map(threadOf));
-  left.withheld += closed.size;
+  left.withheld += src.closed ? closed.size : items.filter((item) => closed.has(threadOf(item))).length;
   left.unchecked += items.filter((item) => unchecked.has(threadOf(item))).length;
   return items.filter((item) => !closed.has(threadOf(item)) && !unchecked.has(threadOf(item)));
 }
@@ -360,7 +360,7 @@ async function fetchMessages(
 async function shownEmails(client: gmail_v1.Gmail, messages: gmail_v1.Schema$Message[], options: Pick<ListOptions, "onWithheld">, list: PrivateAddresses | null): Promise<Email[]> {
   const src = threadSourceOf(client);
   const screened = await screenItems(src, messages, (m) => m, list);
-  const read = await stillOpen(src, await fetchMessages(client, screened.shown.map((m) => m.id!)), (m) => m, screened);
+  const read = await stillOpen(src, await fetchMessages(client, screened.shown.map((m) => m.id!)), (m) => m, screened, list);
   report(options, screened, src);
   return read.map((m) => formatMessage(m));
 }
@@ -414,7 +414,7 @@ export async function readEmail(client: gmail_v1.Gmail, messageId: string): Prom
     format: "full",
   });
   if (screening(rulesFor(src, list)) && (!res.data.payload || res.data.id !== messageId)) throw new UncheckedThreadError(messageId, new IncompleteAnswerError());
-  await assertStillOpen(src, res.data);
+  await assertStillOpen(src, res.data, list);
   return formatMessage(res.data, true);
 }
 
@@ -458,7 +458,7 @@ export async function exportEmails(
     onProgress?.(i + 1, messageIds.length);
     read.push(msg.data);
   }
-  const emails = (await stillOpen(src, read, (m) => m, screened)).map((m) => formatMessage(m, true));
+  const emails = (await stillOpen(src, read, (m) => m, screened, list)).map((m) => formatMessage(m, true));
   report(options, screened, src);
 
   await writeFile(options.outputPath, JSON.stringify(emails, null, 2), "utf-8");

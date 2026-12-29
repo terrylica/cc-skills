@@ -1604,7 +1604,7 @@ if (import.meta.main) {
       `messages/${args.replyTo}?format=metadata&metadataHeaders=Message-ID&metadataHeaders=References&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=Reply-To`,
     );
     const hs = Object.fromEntries(((m.payload as { headers: Array<{ name: string; value: string }> }).headers ?? []).map((h) => [h.name.toLowerCase(), h.value]));
-    await assertStillOpen(source, m);
+    await assertStillOpen(source, m, privateList);
     threadId = m.threadId as string;
     mailbox?.answering(args.replyTo);
     inReplyTo = hs["message-id"];
