@@ -1,3 +1,23 @@
+# [36.8.0](https://github.com/terrylica/cc-skills/compare/v36.7.0...v36.8.0) (2026-12-29)
+
+
+### Features
+
+* **gmail-commander:** labels and visible addresses that close a conversation ([#86](https://github.com/terrylica/cc-skills/issues/86)) ([4c8d956](https://github.com/terrylica/cc-skills/commit/4c8d956697deaac387ee5c86457e9389fc6e9a15))
+
+The owner of a mailbox can now close mail to agents from inside Gmail, by a label, and can list an address that closes mail only where the tool can see it. Until now only the private-address list protected mail, so mail marked by a label alone stayed open to agents. Accounts that use neither rule send the same requests as before.
+
+- closed_labels for each account in gmail-routes.json: a conversation in which any message carries such a label, or a label below it, is shown on no path, on both routes. A direct read ends with exit 5; lists say how many conversations were left out.
+- It fails closed: a label that is renamed, deleted, unreadable or changed during the run stops the account with exit 7. No label name is printed.
+- A stored verdict never stands for labels, so setting or removing a label works at the next read.
+- visible-address in the private-address list closes a conversation when the address stands in a header, the subject, the text or Google's snippet. On google-mcp it does not close every mail with a file, as an ordinary address does.
+- Addresses are found in more forms, for ordinary lines too: split encoded subjects, all named HTML entities, invisible characters, every header that comes with the text, and comments beside message ids.
+- Named limits: mail delivered only through a hidden header or Bcc, together with a file, is shown under visible-address; so is an address that stands in angle brackets inside a comment of a References header.
+- Install this version on every machine before writing the new settings: 36.6.0 and 36.7.0 refuse them, and versions before 36.6.0 do not read the settings file at all.
+- Cost for accounts with closed labels: one or two more requests a run on google-mcp, one to three on the direct route.
+
+Co-authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+
 # [36.7.0](https://github.com/terrylica/cc-skills/compare/v36.6.0...v36.7.0) (2026-12-29)
 
 
