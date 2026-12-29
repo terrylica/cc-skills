@@ -15,6 +15,9 @@ import { IncompleteAnswerError, REPLY_LINES, RunStoppedError, UncheckedThreadErr
 import { ROUTES_ENV, RouteConfigError, anySpecialAccount, routeOf } from "./gmail-cli/lib/route.ts";
 import { limitWithoutWaiting } from "./testing/fake-google-mcp.ts";
 import { startFakeGmail, type Msg } from "./testing/fake-gmail.ts";
+import { withoutStandardSettings } from "./testing/no-settings.ts";
+
+withoutStandardSettings();
 
 const AT = Date.parse("2026-12-20T12:00:00Z");
 const BOSS = "boss@example.com";

@@ -12,6 +12,9 @@ import { McpMailbox } from "./gmail-cli/lib/google-mcp.ts";
 import { PrivateListError, REQUIRED_SUFFIX, gmailHttpError, gmailJson, headersArePrivate, loadPrivateAddresses, parsePrivateAddresses, restThreadSource, screenThreads, textIsPrivate } from "./gmail-cli/lib/private-addresses.ts";
 import { VerdictStore } from "./gmail-cli/lib/verdict-store.ts";
 import { startFakeGmail, type Msg } from "./testing/fake-gmail.ts";
+import { withoutStandardSettings } from "./testing/no-settings.ts";
+
+withoutStandardSettings();
 
 const SEEN = "desk@example.com";
 const BOSS = "boss@example.com";

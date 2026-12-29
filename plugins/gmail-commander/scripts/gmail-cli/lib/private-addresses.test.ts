@@ -39,6 +39,9 @@ import {
 import { clientThreadSource, exportEmails, listEmails, messageExists, readEmail, searchEmails } from "./gmail.ts";
 import { readEmailWithImages } from "./gmail-images.ts";
 import { createDraft, listDrafts } from "./gmail-drafts.ts";
+import { withoutStandardSettings } from "../../testing/no-settings.ts";
+
+withoutStandardSettings();
 
 const OWNER_ONLY = "owner@example.com";
 const threadIsPrivate = async (src: ThreadSource, thread: string, l: PrivateAddresses) => (await privateThreads(src, [thread], l)).has(thread);

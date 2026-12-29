@@ -16,6 +16,9 @@ import { ROUTES_ENV, RouteConfigError, dayLimitOf, routeOf } from "./gmail-cli/l
 import { RULES_VERSION, RULE_FILES } from "./gmail-cli/lib/rules-version.ts";
 import { KEEP_DAYS, VerdictStore } from "./gmail-cli/lib/verdict-store.ts";
 import { startFakeGmail, type Msg } from "./testing/fake-gmail.ts";
+import { withoutStandardSettings } from "./testing/no-settings.ts";
+
+withoutStandardSettings();
 
 const DAY = 86_400_000;
 const NOW = Date.now();

@@ -12,6 +12,7 @@ In `~/.claude/tools/gmail-routes.json`, beside the route of the account:
 
 - `route` is `direct` or `google-mcp`. On `google-mcp` the entry can hold `requests_a_day` too.
 - Names are compared exactly, capitals included, and nested labels are written as Gmail writes them, `Parent/Child`. A label below a closed one closes too.
+- **The standard file always counts.** `GMAIL_ROUTES_FILE` can name a second file, but no variable switches a label of `~/.claude/tools/gmail-routes.json` off: the labels of both files close, and an account that only the standard file names keeps its whole setting. The private-address list works the same way. What a variable still can do: with another `HOME` the programs look for all settings elsewhere, and for the sign-in too, which is not there.
 - An account without `closed_labels` behaves as before, with the same requests.
 - **Update every machine first.** Versions 36.6.0 and 36.7.0 refuse a file with this form, for all its accounts. Versions before 36.6.0 do not read the file at all, so they would show the mail.
 - Another way to write such an account, such as `./name` or other capitals, is refused, because it would reach the sign-in without its labels. `attribution-parse.ts --token-cmd` asks for `--account` as soon as any account has closed labels.

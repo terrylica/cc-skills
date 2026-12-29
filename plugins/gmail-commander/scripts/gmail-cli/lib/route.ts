@@ -2,7 +2,7 @@
  * How an account reaches Gmail: `direct` (Gmail's REST API) or `google-mcp` (Google's Gmail MCP server,
  * which Google's terms require of agents on personal accounts from 2027-02-01).
  *
- * The route is a setting, never a guess. ~/.claude/tools/gmail-routes.json (or GMAIL_ROUTES_FILE) maps an
+ * The route is a setting, never a guess. ~/.claude/tools/gmail-routes.json maps an
  * account, by the name of its sign-in (GMAIL_OP_UUID, or --account), to a route:
  *
  *   { "my-personal-account": "google-mcp" }
@@ -21,15 +21,17 @@
  *
  *   { "my-work-account": { "route": "direct", "closed_labels": ["Owner only", "Projects/Quiet"] } }
  *
+ * GMAIL_ROUTES_FILE names a further file, for a deployment. For an account that both name, its route and its limit count
+ * there, and what closes mail counts from both: no variable switches off a setting of the standard file.
+ *
  * No file, or an account it does not name: direct. A file that cannot be read or holds anything else
  * stops every program, because the wrong route could break Google's terms for that account.
  *
  * Imports no package, like private-addresses.ts, for the scripts that run with bare `bun`.
  */
 import { readFileSync, realpathSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
 import { getTokenPath } from "./config.ts";
+import { standardFile } from "./standard-folder.ts";
 
 export const ROUTES = ["direct", "google-mcp"] as const;
 export type Route = (typeof ROUTES)[number];
@@ -78,9 +80,8 @@ function settingOf(v: unknown): Setting | undefined {
   return { route: route as Route, limit: (limit as number | undefined) ?? DAY_LIMIT, closed: (closed as string[] | undefined) ?? [], kind: kind as MailboxKind | undefined };
 }
 
-function readRoutes(): Record<string, Setting> {
-  const set = process.env[ROUTES_ENV];
-  const path = set || join(homedir(), ".claude", "tools", "gmail-routes.json");
+type Routes = Record<string, Setting>;
+function readFile(path: string, set: boolean): Routes {
   let text: string;
   try {
     text = readFileSync(path, "utf-8");
@@ -96,7 +97,7 @@ function readRoutes(): Record<string, Setting> {
   }
   if (!routes || typeof routes !== "object" || Array.isArray(routes)) throw new RouteConfigError(`${path}: must be one object that maps accounts to routes`);
   const seen = new Set<string>();
-  const out = Object.create(null) as Record<string, Setting>; // no name can mean anything else here
+  const out = Object.create(null) as Routes; // no name can mean anything else here
   for (const [account, route] of Object.entries(routes)) {
     if (!PLAIN_NAME.test(account)) throw new RouteConfigError(`${path}: an account is named by letters, digits and _ . @ + - only, without a path`);
     if (seen.has(account.toLowerCase())) throw new RouteConfigError(`${path}: names ${account} twice, with other capitals`);
@@ -108,16 +109,30 @@ function readRoutes(): Record<string, Setting> {
   return out;
 }
 
+/** The settings files in force: the one that GMAIL_ROUTES_FILE names, and always the standard one. */
+function readRoutes(): { named: Routes | undefined; standard: Routes } {
+  const set = process.env[ROUTES_ENV];
+  return { named: set ? readFile(set, true) : undefined, standard: readFile(standardFile("gmail-routes.json"), false) };
+}
+
 /** Whether an account differs from one that the file does not name. */
 const isSpecial = (s: Setting) => s.route === "google-mcp" || s.closed.length > 0;
 
-function settingFor(account: string): Setting | undefined {
-  const routes = readRoutes();
+function settingIn(routes: Routes, account: string): Setting | undefined {
   if (Object.hasOwn(routes, account)) return routes[account];
   // Written another way, the name would miss the setting and still use that account's sign-in.
   const meant = Object.keys(routes).find((a) => isSpecial(routes[a]!) && sameSignIn(a, account));
   if (meant) throw new RouteConfigError(`this is the sign-in of ${meant}, which ${routes[meant]!.route === "google-mcp" ? "uses Google's MCP connection" : "has closed labels"}: name the account ${meant}`);
   return undefined;
+}
+
+function settingFor(account: string): Setting | undefined {
+  const { named, standard } = readRoutes();
+  const always = settingIn(standard, account);
+  const first = named && settingIn(named, account);
+  if (!first || !always) return first ?? always;
+  // What the mailbox is decides whether a list may be called complete, so the owner's own file says it.
+  return { ...first, closed: [...new Set([...always.closed, ...first.closed])], kind: always.kind };
 }
 
 export const routeOf = (account: string): Route => settingFor(account)?.route ?? "direct";
@@ -129,10 +144,7 @@ export const closedLabelsOf = (account: string): readonly string[] => settingFor
 export const mailboxKindOf = (account: string): MailboxKind | undefined => settingFor(account)?.kind;
 
 /** Whether any account uses Google's MCP server or has closed labels: a tool that was not told the account must then ask for it. */
-export const anySpecialAccount = (): boolean => Object.values(readRoutes()).some(isSpecial);
+export const anySpecialAccount = (): boolean => Object.values(readRoutes()).some((routes) => Object.values(routes ?? {}).some(isSpecial));
 
 /** The requests a day that Google allows the project of this account. */
-export function dayLimitOf(account: string): number {
-  const routes = readRoutes();
-  return Object.hasOwn(routes, account) ? routes[account]!.limit : DAY_LIMIT;
-}
+export const dayLimitOf = (account: string): number => settingFor(account)?.limit ?? DAY_LIMIT;

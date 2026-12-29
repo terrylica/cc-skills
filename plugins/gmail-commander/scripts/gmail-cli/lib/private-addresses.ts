@@ -19,8 +19,8 @@
  * by it.
  *
  * THE FILE
- *   ~/.claude/tools/gmail-private-addresses.txt, or the path in GMAIL_PRIVATE_ADDRESSES_FILE (for
- *   tests only). One address per line, bare (`owner@example.com`, not `Name <owner@example.com>`).
+ *   ~/.claude/tools/gmail-private-addresses.txt. GMAIL_PRIVATE_ADDRESSES_FILE names a second list
+ *   that counts beside it; no variable switches the first one off. One address per line, bare (`owner@example.com`, not `Name <owner@example.com>`).
  *   Blank lines and lines starting with `#` are ignored; case does not matter.
  *     - absent              → no screening; every tool behaves as before
  *     - present, readable   → screening on (a file with no addresses screens nothing)
@@ -118,10 +118,9 @@
  */
 
 import { lstatSync, readFileSync, statSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
 import type { ClosedLabels, Labelled } from "./closed-labels.ts";
 import { entity } from "./html-entities.ts";
+import { standardFile } from "./standard-folder.ts";
 
 /** Exit code of a direct read (or reply) refused because the message is private. */
 export const PRIVATE_EXIT = 5;
@@ -131,13 +130,8 @@ export const PRIVATE_LIST_EXIT = 6;
 export const UNCHECKED_EXIT = 7;
 
 export const PRIVATE_ADDRESSES_ENV = "GMAIL_PRIVATE_ADDRESSES_FILE";
-export const DEFAULT_PRIVATE_ADDRESSES_FILE = join(homedir(), ".claude", "tools", "gmail-private-addresses.txt");
 /** Added to the list's full path: the file that names the lines the list must hold. */
 export const REQUIRED_SUFFIX = ".required";
-
-export function privateAddressesPath(): string {
-  return process.env[PRIVATE_ADDRESSES_ENV] || DEFAULT_PRIVATE_ADDRESSES_FILE;
-}
 
 /** The headers a message is screened on. Fetched with format=metadata, never with a body. */
 export const SCREEN_HEADERS = [
@@ -367,12 +361,22 @@ function loadRequiredLines(path: string): Array<{ line: string; at: number }> | 
   return lines;
 }
 
+/** The lists in force: the standard one, and beside it the one that GMAIL_PRIVATE_ADDRESSES_FILE names. `null`: there is none. */
+export function loadPrivateAddresses(path?: string): PrivateAddresses | null {
+  if (path) return loadList(path);
+  const standard = loadList(standardFile("gmail-private-addresses.txt"));
+  const named = process.env[PRIVATE_ADDRESSES_ENV];
+  const more = named ? loadList(named) : null;
+  if (!standard || !more) return standard ?? more;
+  return { path: standard.path, entries: [...standard.entries, ...more.entries], noAiDomains: [...new Set([...(standard.noAiDomains ?? []), ...(more.noAiDomains ?? [])])] };
+}
+
 /**
- * Load the list. `null` when the file does not exist (screening off). Throws PrivateListError when
+ * Load one list. `null` when the file does not exist (screening off). Throws PrivateListError when
  * it exists but cannot be read or parsed, and when a required-lines file stands beside it and the
  * list is missing or lacks one of those lines (named by its line number, never by its text).
  */
-export function loadPrivateAddresses(path = privateAddressesPath()): PrivateAddresses | null {
+function loadList(path: string): PrivateAddresses | null {
   const required = loadRequiredLines(path);
   try {
     statSync(path);

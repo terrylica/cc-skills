@@ -232,7 +232,10 @@ EXIT CODES:
 ENVIRONMENT:
   GMAIL_OP_UUID     1Password item UUID for OAuth credentials (required)
   GMAIL_OP_VAULT    1Password vault (default: Employee)
-  GMAIL_ROUTES_FILE Another routes file than ~/.claude/tools/gmail-routes.json
+  GMAIL_ROUTES_FILE A second routes file, for a deployment. For an account that it
+                    names, its route counts; what the standard file closes stays closed
+  GMAIL_PRIVATE_ADDRESSES_FILE
+                    A second private-address list that counts beside the standard one
   GMAIL_ALLOW_BROWSER_CONSENT
                     Set to 1 to let a non-interactive process (stdin not a terminal)
                     open the consent page. Without it, such a process exits 1 with
