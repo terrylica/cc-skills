@@ -119,6 +119,8 @@ export function startFakeGmail(defaults: { subject: string; date: number }) {
       Object.assign(g, { msgs: [], drafts: [], files: {}, labels: MAILBOX_LABELS, failing: undefined, change: undefined, mcp: {}, atOnce: Number.POSITIVE_INFINITY });
       g.forget();
     },
+    /** One call to Google's MCP server without the network between, for tests with thousands of calls. */
+    askMcp: (init?: RequestInit): Promise<Response> => answerMcp(g, defaults, new Request("http://localhost/mcp/v1", init)),
     stop: () => server.stop(true),
   };
 

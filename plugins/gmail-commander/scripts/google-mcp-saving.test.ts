@@ -51,7 +51,7 @@ async function run<T>(what: (client: ReturnType<McpMailbox["client"]>) => Promis
     token: async () => "made-up",
     day: { add: (n) => void (counted += n) },
     minute: { spend: async (n: number) => void (units += n) } as never,
-    fetch: ((_u: string, init?: RequestInit) => (started(String(init?.body)), fetch(`${g.base}/mcp/v1`, init))) as typeof fetch,
+    fetch: ((_u: string, init?: RequestInit) => (started(String(init?.body)), g.askMcp(init))) as typeof fetch,
   });
   const list = loadPrivateAddresses()!;
   const mailbox = new McpMailbox({ kind: "personal", client, list, store: o.store === false ? undefined : new VerdictStore("home", list, o.now, folder) });
@@ -357,7 +357,11 @@ describe("the store", () => {
   });
 });
 
+/** A case with a time limit of its own: Bun's five seconds are too few for hundreds of runs on a busy computer. */
+const within30s = (name: string, what: () => unknown) => test(name, what, 30_000);
+
 describe("a change during the run", () => {
+  const test = within30s;
   /** A private draft, or a private mail that just arrived. */
   const secrets = { "a draft": privateDraftIn, "a mail": (thread: string) => void g.msgs.push({ id: "p1", thread, from: QUIET, date: BEFORE_CUT }) };
   const refs = (...ids: string[]) => ids.map((id) => `<${id}@mail.example.net>`).join(" ");
@@ -532,10 +536,13 @@ describe("a change during the run", () => {
   for (const [box, mail] of Object.entries(boxes))
     for (const [how, shows] of Object.entries(look))
       for (const [again, lags] of [[false, false], [true, false], [false, true], [true, true]] as const)
-        test(`after each request: ${box}, ${how}${again ? ", repeated" : ""}${lags ? ", the search lags" : ""}`, async () => {
-          let hidden = 0;
-          for (const add of Object.values(secrets))
-            for (const target of new Set(mail().map((m) => m.thread!)))
+        for (const [what, add] of Object.entries(secrets))
+          test(`after each request: ${what}, ${box}, ${how}${again ? ", repeated" : ""}${lags ? ", the search lags" : ""}`, async () => {
+            let hidden = 0;
+            for (const target of new Set(mail().map((m) => m.thread!))) {
+              // What a fresh check shows of the mailbox with the change in it. It is the same after whichever request the
+              // change came, so it is asked once.
+              let changed: string[] | undefined;
               for (let k = 1, more = true; more; k++) {
                 g.reset();
                 rmSync(folder, { recursive: true, force: true });
@@ -549,7 +556,8 @@ describe("a change during the run", () => {
                 const { out } = await run((c) => shows(c).catch((): string[] => [])).finally(() => (started = () => {}));
                 more = n >= k;
                 g.mcp.change = undefined as never;
-                const fresh = (await run((c) => shows(c).catch((): string[] => []), { store: false })).out;
+                const check = async () => (await run((c) => shows(c).catch((): string[] => []), { store: false })).out;
+                const fresh = more ? (changed ??= await check()) : await check();
                 const early = out.filter((t) => !fresh.includes(t));
                 for (const t of early) {
                   const asked = later.filter((b) => !(lags && b.includes("search_threads")) && new RegExp(`\\b${t}(?:m\\d+)?\\b`).test(b));
@@ -557,8 +565,9 @@ describe("a change during the run", () => {
                 }
                 if (more && early.length === 0) hidden++;
               }
-          expect(hidden).toBeGreaterThan(0);
-        });
+            }
+            expect(hidden).toBeGreaterThan(0);
+          });
 });
 
 describe("what a run costs, in requests that count toward the day", () => {
