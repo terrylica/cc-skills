@@ -75,7 +75,7 @@ Limits that stay:
 | Confirm a reply draft's link to the message it answers | not proved; the output says after each reply whether it could be read back |
 | Verify a draft's attachments | the output says that they were sent but not verified |
 
-Google offers no way to change a draft only if nobody else has just changed it, so a draft is never changed in place. Google puts the answered message below the new text by itself, writes the reply headers itself, and drops display names from recipients. Every new draft is read back, and the output says in fixed words whether its recipients, subject and text are as asked. Nothing that was read back is repeated, no address, subject or id, because somebody can change the draft at the same moment. A search finds conversations and lists up to five messages of each.
+Google offers no way to change a draft only if nobody else has just changed it, so a draft is never changed in place. Google puts the answered message below the new text by itself, writes the reply headers itself, and drops display names from recipients. Every new draft is read back, and the output says in fixed words whether its recipients, subject and whole text are as asked; what Google puts below the text of a reply is not checked, and the output says so. Nothing that was read back is repeated, no address, subject or id, because somebody can change the draft at the same moment. A search finds conversations and lists up to five messages of each.
 
 ## Limits
 

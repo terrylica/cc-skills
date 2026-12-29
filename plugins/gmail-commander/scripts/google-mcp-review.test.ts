@@ -101,6 +101,30 @@ test("7: nothing of a new draft that somebody changed at once is said, whatever 
   }
 });
 
+test("7: as asked means the whole text; only below a reply may more stand", async () => {
+  const note = async (body: string, stored: string | undefined, reply: boolean) => {
+    g.reset();
+    g.msgs = [{ id: "a", from: "ann@example.net", to: "me@example.net", subject: "New", body: "Shall I approve?" }];
+    g.mcp.change = (tool) => void (tool === "create_draft" && stored !== undefined && Object.assign(g.drafts[0]!.msg, { body: stored }));
+    const mailbox = open();
+    if (reply) {
+      expect(await verdict(mailbox)).toBe("clear");
+      mailbox.answering("a");
+    }
+    await mailbox.writeDraft({ raw: Buffer.from(`From: me@example.net\r\nTo: ann@example.net\r\nSubject: New\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n${body}`).toString("base64url"), ...(reply ? { threadId: "t" } : {}) });
+    return mailbox.notes[0]!.includes("text as asked");
+  };
+  const quote = "\n\nOn Monday Ann wrote:\n> Shall I approve?";
+  const long = "One long line that Google folds.\r\n\r\nAnd a second.";
+  for (const reply of [false, true]) {
+    for (const same of [undefined, "approve.", "approve.\r\n", "approve.  \n\n"]) expect([reply, same, await note("approve.", same, reply)]).toEqual([reply, same, true]);
+    expect(await note(long, "One long line that\nGoogle folds.  \n\nAnd a second.\n", reply)).toBe(true);
+    for (const other of ["Do not approve.", "Do not\napprove.", "approve", "ap prove.", "approve.d", "", `> Shall I?\n\napprove.`]) expect([reply, other, await note("approve.", other, reply)]).toEqual([reply, other, false]);
+    expect([reply, await note("approve.", `approve.${quote}`, reply)]).toEqual([reply, reply]);
+    expect(await note("approve.", `${quote}\n\napprove.`, reply)).toBe(false);
+  }
+});
+
 test("7: nor what a failed read-back leaves open", async () => {
   g.mcp.change = (tool) => (tool === "get_draft" ? new Response("", { status: 403 }) : undefined);
   const mailbox = open();

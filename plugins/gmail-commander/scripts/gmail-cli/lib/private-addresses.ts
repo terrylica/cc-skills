@@ -427,9 +427,10 @@ const withoutNumbers = (text: string): string =>
 
 /**
  * A text for the rules that look for words: numbers and `%20` decoded, and every named entity a space, whatever
- * its name, because no spelling of a space may matter. Again until nothing changes, for `&amp;nbsp;`.
+ * its name, because no spelling of a space may matter; `signs` names those that stand for a sign instead. Again
+ * until nothing changes, for `&amp;nbsp;`.
  */
-function decoded(text: string): string {
+function decoded(text: string, signs: Record<string, string> = {}): string {
   let now = text;
   for (let round = 0, last = ""; now !== last && round < 5; round++) {
     last = now;
@@ -442,7 +443,7 @@ function decoded(text: string): string {
         }
       })
       .replace(/&amp;/gi, "&")
-      .replace(/&(?:[a-z][a-z0-9]*;|nbsp|shy)/gi, " ");
+      .replace(/&(?:([a-z][a-z0-9]*);|nbsp|shy)/gi, (_whole, name = "") => signs[name.toLowerCase()] ?? " ");
   }
   return now;
 }
@@ -494,16 +495,23 @@ export const REPLY_LINES = [
   "请保留邮件主题中的 NO AI",
   "請保留郵件主旨中的 NO AI",
 ];
-/** Letters and digits alone, of every script: no space, sign, quote mark or invisible character can break the line. */
-const lettersOf = (s: string) => s.normalize("NFKC").replace(/\p{Default_Ignorable_Code_Point}|[^\p{L}\p{N}]/gu, "").toLowerCase();
-const LINE_KEYS = REPLY_LINES.map(lettersOf);
+/** White space and invisible characters (U+2800 is the empty Braille cell): they may stand anywhere in the line. */
+const GAP = String.raw`[\s\p{Default_Ignorable_Code_Point}\p{Cf}\p{Cc}\u2800]*`;
+/** The AI of the line is a whole word: `No AI-2026-123` is a ticket number. All other punctuation counts as written, so `No. AI` is no NO AI. */
+const WORD_ENDS = String.raw`(?!${LETTER}|(?:<[^<>]*>|\u2060)*(?:\p{N}|[\p{Pd}\u2212_][\p{L}\p{N}]))`;
+const LINES = REPLY_LINES.map((line) => new RegExp([...line.replaceAll(" ", "")].join(GAP).replace(`A${GAP}I`, `$&${WORD_ENDS}`), "iu"));
+/** A tag that ends the words before it becomes a line end, any other an invisible joiner: `<b>No AI</b>-2026` reads `No AI-2026`. */
+const withoutTags = (s: string) => s.replace(/<[^<>]*>/g, (tag) => (tag.search(BOUNDARY_TAG) === 0 ? "\n" : "\u2060"));
+/** The marks that mail programs put in front of quoted lines. */
+const withoutQuoteMarks = (s: string) => s.normalize("NFKC").replace(/^(?:[^\S\n]|\u2060)*>[\s\u2060>]*/gm, "");
 
 /** Whether a message text (plain, or HTML) quotes the reply line. Decided in this process; nothing is printed. */
 export function bodyIsPrivate(text: string | undefined | null): boolean {
   if (!text) return false;
   // With and without what looks like a tag, because a plain text can hold the line in angle brackets.
-  const forms = [text, text.replace(/<[^<>]+>/g, " ")].flatMap((form) => [form, decoded(form)]).map(lettersOf);
-  return LINE_KEYS.some((k) => forms.some((form) => form.includes(k)));
+  const read = [text, decoded(text, NAMED_ENTITIES), decoded(withoutTags(text), NAMED_ENTITIES)];
+  const forms = read.flatMap((form) => [form, withoutTags(form)]).map(withoutQuoteMarks);
+  return LINES.some((line) => forms.some((form) => line.test(form)));
 }
 
 export interface Header {
