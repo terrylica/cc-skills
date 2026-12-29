@@ -1,3 +1,23 @@
+# [36.6.0](https://github.com/terrylica/cc-skills/compare/v36.5.1...v36.6.0) (2026-12-29)
+
+
+### Features
+
+* **gmail-commander:** Google MCP server as a second Gmail route ([#84](https://github.com/terrylica/cc-skills/issues/84)) ([fdb0f9a](https://github.com/terrylica/cc-skills/commit/fdb0f9a9363248308493b7698d70bc06e3ae54fc))
+
+From 1 February 2027 Google's terms require AI agents to reach Gmail through Google's own MCP server or its command-line tool. The plugin gets a second route for that, beside the direct one, with the same commands and the same private-mail rules. A small file names the route of each account; an account it does not name keeps the direct route, and this release switches no account.
+
+- One set of rules: the new route feeds the shared decision for a conversation, with the same three answers and exit codes 5, 6 and 7.
+- Only what was judged is shown: a message or draft is read once, judged as one unchangeable object, and nothing is asked for again after the decision.
+- Attachments: Google hides most headers of such messages, so a conversation with one is shown only when every listed address has a cut-off time and all its messages came after the latest one. Files are only named, never fetched.
+- Drafts are only made, never changed or deleted, because Google offers no safe way to do either. The tool names the old draft for the owner to delete.
+- Requests are paced per minute and counted per day; a conversation of ten messages costs 32 of 5,000.
+- On both routes, NO AI in the subject and the reply line are now also found when an email program writes the space in an unusual way, and a ticket number such as No. AI-2026-123 is not mistaken for them.
+- Accepted gap: a new message with an attachment that answers an older private conversation can be shown when nothing visible gives it away.
+- Measured with Google on made-up mail; the results and the list of what to remove after the switch are in docs/google-mcp-route.md.
+
+Co-authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+
 ## [36.5.1](https://github.com/terrylica/cc-skills/compare/v36.5.0...v36.5.1) (2026-12-28)
 
 
