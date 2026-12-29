@@ -2,9 +2,19 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Logger, LogLevel, StringSession, TelegramClient } from "./vendor/telegram.js";
-import { checkReport } from "./tg-cli.ts";
-import { assertExpected, attachmentOf, byteLimit, fixedSha256, GateIoError, MAX_STDIN_BYTES, previewLinks, readTextFrom } from "./gate-io.ts";
+import {
+  assertComplete,
+  assertExpected,
+  attachmentOf,
+  byteLimit,
+  type Fixed,
+  fixedSha256,
+  GateIoError,
+  hiddenCharacter,
+  linksOf,
+  MAX_STDIN_BYTES,
+  readTextFrom,
+} from "./gate-io.ts";
 
 const enc = new TextEncoder();
 async function* parts(...p: (string | Uint8Array)[]): AsyncGenerator<Uint8Array> {
@@ -18,44 +28,94 @@ describe("text from standard input", () => {
   });
   test("is refused over the limit and when it is not UTF-8", async () => {
     expect(await readTextFrom(parts(new Uint8Array(MAX_STDIN_BYTES).fill(97)))).toHaveLength(MAX_STDIN_BYTES);
-    expect(readTextFrom(parts(new Uint8Array(MAX_STDIN_BYTES), "x"))).rejects.toThrow(GateIoError);
-    expect(readTextFrom(parts(new Uint8Array([0xff, 0xfe])))).rejects.toThrow("UTF-8");
+    await expect(readTextFrom(parts(new Uint8Array(MAX_STDIN_BYTES), "x"))).rejects.toThrow(GateIoError);
+    await expect(readTextFrom(parts(new Uint8Array([0xff, 0xfe])))).rejects.toThrow("UTF-8");
   });
 });
 
 describe("a send bound to its preview", () => {
-  const base = { chat: "1", replyTo: 5, bodies: ["hello\nfooter"] };
-  test("passes only for the same chat, reply, text and file", () => {
+  const file = { name: "a.csv", sha256: "00", document: true, voice: false, videoNote: false };
+  const base: Fixed = { chat: "1", replyTo: 5, bodies: ["hello\nfooter"], msgId: true, file };
+  test("passes only when nothing that decides what arrives has changed", () => {
     const sha = fixedSha256(base);
     expect(() => assertExpected(sha, { ...base })).not.toThrow();
     expect(() => assertExpected(undefined, base)).not.toThrow();
+    const { replyTo: _r, ...noReply } = base;
+    const { file: _f, ...noFile } = base;
     for (const other of [
       { ...base, chat: "2" },
       { ...base, replyTo: 6 },
-      { chat: "1", bodies: base.bodies },
+      noReply,
       { ...base, bodies: ["hello\nfooter "] },
       { ...base, bodies: ["hello", "footer"] },
-      { ...base, fileSha256: "00" },
+      { ...base, msgId: false },
+      noFile,
+      { ...base, file: { ...file, sha256: "01" } },
+      { ...base, file: { ...file, name: "b.csv" } },
+      { ...base, file: { ...file, document: false } },
+      { ...base, file: { ...file, voice: true } },
+      { ...base, file: { ...file, videoNote: true } },
     ]) {
       expect(() => assertExpected(sha, other)).toThrow("not what --check showed");
     }
-    expect(() => assertExpected("abc", base)).toThrow("--expect");
+    for (const bad of ["abc", ""]) {
+      expect(() => assertExpected(bad, base)).toThrow("--expect");
+    }
   });
 });
 
-test("a preview shows the address behind each label", () => {
-  const raw = "see here and https://example.com/a";
-  expect(
-    previewLinks(raw, [
-      { className: "MessageEntityTextUrl", offset: 4, length: 4, url: "https://example.org/x" },
-      { className: "MessageEntityUrl", offset: 13, length: 21 },
-      { className: "MessageEntityBold", offset: 0, length: 3 },
-    ]),
-  ).toEqual([
-    { label: "here", url: "https://example.org/x" },
-    { label: "https://example.com/a", url: "https://example.com/a" },
-  ]);
-  expect(previewLinks(raw, undefined)).toEqual([]);
+describe("links of a plain text", () => {
+  const same = (...l: string[]) => l.map((x) => ({ label: x, url: x }));
+  test.each<[string, { label: string; url: string }[]]>([
+    ["no link: 1.5, v1.2.3, prices.csv, e.g. this... and 12:30", []],
+    ["https://example.com/a", same("https://example.com/a")],
+    ["打开https://example.com/a，然后", same("https://example.com/a")],
+    ["(see https://example.com/a_(b)).", same("https://example.com/a_(b)")],
+    ["http://127.0.0.1:8080/x and http://localhost:3000/", same("http://127.0.0.1:8080/x", "http://localhost:3000/")],
+    ["at example.com, ok", [{ label: "example.com", url: "https://example.com" }]],
+    ["mail a.b@example.com or @some_name", [
+      { label: "a.b@example.com", url: "mailto:a.b@example.com" },
+      { label: "@some_name", url: "https://t.me/some_name" },
+    ]],
+    ["https://a.example/@x?y=b@c.example", same("https://a.example/@x?y=b@c.example")],
+  ])("%s", (text, want) => {
+    expect(linksOf(text)).toEqual(want);
+  });
+  test.each([
+    "<http://apple.com@evil.example/x>",
+    "http://apple.com@evil.example/x",
+    "https://user:pw@evil.example/x",
+    "https://apple.com:80@evil.example/x",
+    "https://\u0430pple.com/x",
+    "\u0430pple.com",
+    "https://apple.com\u0430.example",
+    "https://example.com/путь",
+    "https://example.com/a(中文)",
+    "tg://resolve?domain=x",
+    "ftp://example.com/a",
+    "tonsite://x.ton",
+    "пример.рф",
+    "a.xn--p1ai",
+    "README.md",
+    "example.museum",
+    "1.2.3.4",
+    "done.Then",
+    "是a@example.com",
+    "a@example.comпривет",
+  ])("refused: %s", (address) => {
+    for (const text of [address, `see ${address} now`]) {
+      expect(() => linksOf(text)).toThrow("cannot be shown completely");
+    }
+  });
+});
+
+test("characters nobody can see are named", () => {
+  for (const ok of ["a\n\tb", "Grüße 中文，“x” —", "👨‍👩‍👧 ❤️ 👍🏽", "é e\u0301"]) {
+    expect(hiddenCharacter(ok)).toBeUndefined();
+  }
+  for (const [text, name] of [["a\u200Bb", "U+200B"], ["a\u202Eb", "U+202E"], ["a\u200Db", "U+200D"], ["a\rb", "U+000D"], ["a\0", "U+0000"], ["\u3164", "U+3164"], ["a\u{E0061}", "U+E0061"], ["\uFEFFa", "U+FEFF"], ["a\u00ADb", "U+00AD"]] as const) {
+    expect(hiddenCharacter(text)).toBe(name);
+  }
 });
 
 describe("one attachment", () => {
@@ -91,6 +151,11 @@ describe("one attachment", () => {
     expect(() => byteLimit(10)(10n)).not.toThrow();
     expect(() => byteLimit(10)(11n)).toThrow("over the limit");
   });
+  test("a file must arrive with exactly the announced length", () => {
+    const meta = attachmentOf(doc(), "42", 10);
+    expect(() => assertComplete(meta, 10)).not.toThrow();
+    for (const n of [0, 9, 11]) expect(() => assertComplete(meta, n)).toThrow("completely");
+  });
 });
 
 describe("the command line refuses before it connects", () => {
@@ -110,6 +175,13 @@ describe("the command line refuses before it connects", () => {
     [["send", "1", "--stdin"], "", "missing required argument"],
     [["send", "1", "--stdin"], "a".repeat(MAX_STDIN_BYTES + 1), "over 65536 bytes"],
     [["send-file", "1", file, "--stdin", "-c", "x"], "y", "leave out the text argument"],
+    [["send", "1", "a", "--check", "--html"], "", "--html does not go"],
+    [["send", "1", "a", "--expect", "00", "--html"], "", "--html does not go"],
+    [["send", "1", "a", "--check", "--attn", "@x"], "", "--attn does not go"],
+    [["send-file", "1", file, "--check", "--html"], "", "--html does not go"],
+    [["draft", "1", "a", "--check"], "", "--check goes with send"],
+    [["edit", "1", "5", "a", "--expect", "00"], "", "--expect goes with send"],
+    [["forward", "1", "5", "2", "--check"], "", "--check goes with send"],
     [["download", "1", "5", "--stdout"], "", "needs a message id"],
     [["download", "1", "5", "--stdout", "--from-id", "name", "--max-bytes", "5"], "", "needs a message id"],
     [["download", "1", "x", "--stdout", "--from-id", "4", "--max-bytes", "5"], "", "needs a message id"],
@@ -119,27 +191,5 @@ describe("the command line refuses before it connects", () => {
     expect(r.err).toContain(why);
     expect(r.code).toBe(2);
     expect(r.out).toBe("");
-  });
-});
-
-describe("the preview", () => {
-  // Never connected: only its parse mode is used; the chat and the answered message are scripted.
-  const client: any = new TelegramClient(new StringSession(""), 1, "offline", { baseLogger: new Logger(LogLevel.NONE) });
-  client.getEntity = async () => ({ id: 77n, firstName: "Example", lastName: "Person" });
-  client.getMessages = async (_: unknown, { ids }: { ids: number }) =>
-    ids === 5 ? [{ id: 5, className: "Message", out: false, message: "the question" }] : [undefined];
-
-  test("names the chat and the answered message, and shows the text as a reader sees it", async () => {
-    const fixed = { chat: "77", replyTo: 5, bodies: ["**bold** https://example.com/a，then"] };
-    const r = JSON.parse((await checkReport(client, "77", fixed, undefined)).text);
-    expect(r).toEqual({
-      chat: { id: "77", name: "Example Person" },
-      reply: { id: 5, out: false, text: "the question" },
-      parts: [{ text: "bold https://example.com/a，then", links: [{ label: "https://example.com/a", url: "https://example.com/a" }] }],
-      sha256: fixedSha256(fixed),
-    });
-  });
-  test("refuses an answer to a message that is not in the chat", async () => {
-    expect(checkReport(client, "77", { chat: "77", replyTo: 6, bodies: ["x"] }, undefined)).rejects.toThrow("not in this chat");
   });
 });

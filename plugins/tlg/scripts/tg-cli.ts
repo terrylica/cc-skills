@@ -73,7 +73,19 @@ import {
   withAttn,
 } from "./mentions.ts";
 import { effectiveLen, footeredChunks, MSG_ID_ROOM } from "./split-message.ts";
-import { assertExpected, attachmentOf, byteLimit, type Fixed, fixedSha256, GateIoError, previewLinks, readTextFrom } from "./gate-io.ts";
+import {
+  assertComplete,
+  assertExpected,
+  attachmentOf,
+  byteLimit,
+  type Fixed,
+  type FixedFile,
+  fixedSha256,
+  GateIoError,
+  hiddenCharacter,
+  linksOf,
+  readTextFrom,
+} from "./gate-io.ts";
 
 // ── Enums ─────────────────────────────────────────────────
 
@@ -293,7 +305,7 @@ function withFooter(message: string, flags: Flags, mode: string | undefined): st
       noFooter: flags.has("--no-footer"),
       context: flags.get("--context"),
       bot,
-      mode: mode === "html" ? "html" : "markdown",
+      mode: mode === "html" || mode === "plain" ? mode : "markdown",
     });
   } catch (e) {
     if (e instanceof FooterError) {
@@ -317,6 +329,10 @@ export interface Outgoing {
  * one exact TextUrl entity per link. A text with no bare link is returned unchanged.
  */
 export function exactOutgoing(client: TelegramClient, text: string, mode: string | undefined): Outgoing {
+  if (mode === "plain") {
+    // An entity list, even an empty one, keeps the client from parsing the text.
+    return { message: text, formattingEntities: withExactLinkEntities(text, []) ?? [] };
+  }
   if (mode === "html") {
     return { message: exactLinks(text, { html: true }), parseMode: "html" };
   }
@@ -478,6 +494,8 @@ function checkLinkedText(client: TelegramClient, text: string, mode: string | un
   let bare;
   if (mode === "html") {
     bare = bareLinks(text, { html: true });
+  } else if (mode === "plain") {
+    bare = bareLinksInMessage({ message: text, entities: [] });
   } else {
     const parser: any = (client as any).parseMode;
     const [raw, entities]: [string, any[]] = parser ? parser.parse(text) : [text, []];
@@ -744,25 +762,70 @@ function htmlParseMode(flags: Flags): string | undefined {
 
 // ── Command handlers ──────────────────────────────────────
 
+/** What reaches outside the process, so that a test can run a whole command against a scripted Telegram. */
+export interface Outside {
+  readonly connect: (profile: string) => Promise<TelegramClient>;
+  readonly stdin: AsyncIterable<Uint8Array>;
+  readonly write: (part: string | Uint8Array) => Promise<unknown>;
+}
+const REAL: Outside = {
+  connect: connectAuthed,
+  get stdin() {
+    return process.stdin;
+  },
+  write: (part) => Bun.write(Bun.stdout, part),
+};
+
 interface Ctx {
   readonly profile: string;
   readonly pos: string[];
   readonly flags: Flags;
+  readonly outside: Outside;
 }
 
 /** With --stdin the text comes from standard input alone; without it, `positional` is used as before. */
-async function givenText(flags: Flags, positional: () => string, extra: string | undefined): Promise<string> {
+async function givenText(flags: Flags, stdin: Outside["stdin"], positional: () => string, extra: string | undefined): Promise<string> {
   if (!flags.has("--stdin")) {
     return positional();
   }
   if (extra !== undefined) {
     throw new UsageError("--stdin takes the text from standard input only: leave out the text argument");
   }
-  return readTextFrom(process.stdin);
+  return readTextFrom(stdin);
 }
 
-/** What --check prints: the chat and the answered message as Telegram has them, and each text as a reader will see it. */
-export async function checkReport(client: TelegramClient, chat: string | number, fixed: Fixed, mode: string | undefined): Promise<RunResult> {
+/**
+ * --check and --expect: is this a send that is shown first? Such a text is plain, nothing in it is parsed (why: gate-io.ts),
+ * so --html is refused, and --attn, which would add to the text.
+ */
+function isChecked(flags: Flags): boolean {
+  if (!flags.has("--check") && flags.get("--expect") === undefined) {
+    return false;
+  }
+  for (const f of ["--html", "--attn"]) {
+    if (flags.has(f) || flags.get(f) !== undefined) {
+      throw new UsageError(`${f} does not go with --check or --expect: a checked text is sent as plain text, exactly as shown; nothing was sent`);
+    }
+  }
+  return true;
+}
+
+/**
+ * The gate every checked send passes, on --check and again on --expect: nothing hidden, every link complete, and with
+ * --expect exactly what was shown. Returns the preview for --check, and undefined when the send may go ahead.
+ */
+async function checkedSend(client: TelegramClient, chat: string | number, fixed: Fixed, flags: Flags): Promise<RunResult | undefined> {
+  const parts: Json[] = fixed.bodies.map((text) => {
+    const hidden = hiddenCharacter(text);
+    if (hidden) {
+      throw new UsageError(`the text has a character nobody can see (${hidden}); nothing was sent`);
+    }
+    return { text, links: linksOf(text) };
+  });
+  if (!flags.has("--check")) {
+    assertExpected(flags.get("--expect"), fixed);
+    return undefined;
+  }
   const entity: any = await client.getEntity(chat as any);
   let reply: Json | null = null;
   if (fixed.replyTo !== undefined) {
@@ -772,45 +835,39 @@ export async function checkReport(client: TelegramClient, chat: string | number,
     }
     reply = { id: fixed.replyTo, out: m.out === true, text: String(m.message ?? "") };
   }
-  const parts: Json[] = [];
-  for (const body of fixed.bodies) {
-    const out = await outgoing(client, body, mode);
-    const parser: any = mode === "html" ? htmlParser(client) : (client as any).parseMode;
-    const [raw, entities]: [string, any[]] = out.formattingEntities
-      ? [out.message, out.formattingEntities]
-      : parser
-        ? parser.parse(out.message)
-        : [out.message, []];
-    parts.push({ text: raw, links: previewLinks(raw, entities) });
-  }
   const id = String(entity.id);
-  return jsonResult({ chat: { id, name: entityLabel(entity, id) }, reply, parts, sha256: fixedSha256(fixed) });
+  return jsonResult({ chat: { id, name: entityLabel(entity, id) }, reply, parts, file: fixed.file ?? null, sha256: fixedSha256(fixed) });
 }
 
-async function handleSend({ profile, pos, flags }: Ctx): Promise<RunResult> {
+async function handleSend({ profile, pos, flags, outside }: Ctx): Promise<RunResult> {
   const recipient = parseEntity(requirePos(pos, 0, "recipient"));
-  const given = await givenText(flags, () => requirePos(pos, 1, "message"), pos[1]);
+  const given = await givenText(flags, outside.stdin, () => requirePos(pos, 1, "message"), pos[1]);
   if (given === "") {
     throw new UsageError("missing required argument: message");
   }
-  const mode = htmlParseMode(flags);
+  const checked = isChecked(flags);
+  const mode = checked ? "plain" : htmlParseMode(flags);
   const replyTo = optNum(flags, "--reply-to");
-  const client = await connectAuthed(profile);
+  const client = await outside.connect(profile);
   try {
     const { text, ids: mentionIds } = await prepareMentions(client, recipient, given, mode, flags);
     checkLinkedText(client, text, mode, flags);
     // Each chunk of a split message is a message of its own, with its own footer (and so its own ID).
     const chunks = footeredChunks(text, mode, (c) => withFooter(c, flags, mode));
-    const fixed: Fixed = { chat: String(recipient), bodies: chunks, ...(replyTo !== undefined ? { replyTo } : {}) };
-    if (flags.has("--check")) {
-      return await checkReport(client, recipient, fixed, mode);
+    if (checked) {
+      const fixed: Fixed = { chat: String(recipient), bodies: chunks, msgId: stampsMsgId(flags), ...(replyTo !== undefined ? { replyTo } : {}) };
+      const preview = await checkedSend(client, recipient, fixed, flags);
+      if (preview) {
+        return preview;
+      }
     }
-    assertExpected(flags.get("--expect"), fixed);
     const ids: number[] = [];
     for (const body of chunks) {
       const sent: any = await client.sendMessage(recipient as any, {
         ...((await outgoing(client, body, mode)) as any),
         ...(replyTo !== undefined ? { replyTo } : {}),
+        // A page's preview card is content the owner was not shown.
+        ...(checked ? { linkPreview: false } : {}),
       });
       ids.push(Number(sent.id));
     }
@@ -863,54 +920,63 @@ async function handleDraft({ profile, pos, flags }: Ctx): Promise<RunResult> {
   }
 }
 
-async function handleSendFile({ profile, pos, flags }: Ctx): Promise<RunResult> {
+async function handleSendFile({ profile, pos, flags, outside }: Ctx): Promise<RunResult> {
   const recipient = parseEntity(requirePos(pos, 0, "recipient"));
   const file = requirePos(pos, 1, "file");
   if (!existsSync(file) || !statSync(file).isFile()) {
     throw new UsageError(`file not found: ${file}`);
   }
   const given = flags.has("--stdin")
-    ? await givenText(flags, () => "", flags.get("--caption"))
+    ? await givenText(flags, outside.stdin, () => "", flags.get("--caption"))
     : flags.get("--caption");
+  const checked = isChecked(flags);
+  const mode = checked ? "plain" : htmlParseMode(flags);
   // Policy: a file send is a message too, so its caption carries the session footer.
   // No caption → the footer becomes the caption (unless --no-footer).
   const caption = flags.has("--no-footer")
     ? given
-    : withFooter(given ?? "", flags, htmlParseMode(flags)).replace(/^\n+/, "");
+    : withFooter(given ?? "", flags, mode).replace(/^\n+/, "");
   // Telegram cuts nothing silently here: it refuses a caption over its limit (MEDIA_CAPTION_TOO_LONG) after the
   // upload. Check first, with the footer counted (an --html caption by its visible length).
-  const captionLen = caption ? effectiveLen(caption, htmlParseMode(flags)) + (stampsMsgId(flags) ? MSG_ID_ROOM : 0) : 0;
+  const captionLen = caption ? effectiveLen(caption, mode) + (stampsMsgId(flags) ? MSG_ID_ROOM : 0) : 0;
   if (captionLen > TELEGRAM_MAX_CAPTION_CHARS_PREMIUM) {
     throw new UsageError(captionTooLong(captionLen, TELEGRAM_MAX_CAPTION_CHARS_PREMIUM));
   }
   if (flags.get("--attn") !== undefined) {
     throw new UsageError(attnRefusal("send-file") ?? "");
   }
-  const client = await connectAuthed(profile);
+  const client = await outside.connect(profile);
   try {
-    const { ids: mentionIds } = await prepareMentions(client, recipient, given ?? "", htmlParseMode(flags), flags);
-    checkLinkedText(client, given ?? "", htmlParseMode(flags), flags);
+    const { ids: mentionIds } = await prepareMentions(client, recipient, given ?? "", mode, flags);
+    checkLinkedText(client, given ?? "", mode, flags);
     if (captionLen > TELEGRAM_MAX_CAPTION_CHARS) {
       const me: any = await client.getMe();
       if (!me?.premium) {
         throw new UsageError(captionTooLong(captionLen, TELEGRAM_MAX_CAPTION_CHARS));
       }
     }
-    const bound = flags.has("--check") || flags.get("--expect") !== undefined;
-    if (bound) {
-      const fixed: Fixed = {
-        chat: String(recipient),
-        bodies: caption ? [caption] : [],
-        fileSha256: createHash("sha256").update(readFileSync(file)).digest("hex"),
+    let upload: string | Buffer = file;
+    if (checked) {
+      // Read once: the bytes that are hashed are the bytes that go out, whatever happens to the file meanwhile.
+      const bytes = readFileSync(file);
+      const name = basename(file);
+      const fixedFile: FixedFile = {
+        name,
+        sha256: createHash("sha256").update(bytes).digest("hex"),
+        document: flags.has("--document"),
+        voice: flags.has("--voice"),
+        videoNote: flags.has("--video-note"),
       };
-      if (flags.has("--check")) {
-        return await checkReport(client, recipient, fixed, htmlParseMode(flags));
+      const fixed: Fixed = { chat: String(recipient), bodies: caption ? [caption] : [], msgId: stampsMsgId(flags), file: fixedFile };
+      const preview = await checkedSend(client, recipient, fixed, flags);
+      if (preview) {
+        return preview;
       }
-      assertExpected(flags.get("--expect"), fixed);
+      upload = Object.assign(bytes, { name });
     }
-    const out = caption ? await outgoing(client, caption, htmlParseMode(flags)) : undefined;
+    const out = caption ? await outgoing(client, caption, mode) : undefined;
     const sent: any = await client.sendFile(recipient as any, {
-      file,
+      file: upload as any,
       ...(out
         ? {
             caption: out.message,
@@ -1301,13 +1367,13 @@ async function handleFindUser({ profile, pos }: Ctx): Promise<RunResult> {
 }
 
 /** One attachment through memory to standard output: a JSON line, then exactly the bytes. Nothing is written to disk. */
-async function downloadToStdout(profile: string, chat: string | number, msgId: number, flags: Flags): Promise<RunResult> {
+async function downloadToStdout(profile: string, chat: string | number, msgId: number, flags: Flags, outside: Outside): Promise<RunResult> {
   const sender = flags.get("--from-id");
   const maxBytes = optNum(flags, "--max-bytes");
   if (!sender || !/^\d+$/.test(sender) || maxBytes === undefined || maxBytes < 1 || !Number.isInteger(msgId) || msgId < 1) {
     throw new UsageError("download --stdout needs a message id, --from-id <sender's numeric id> and --max-bytes <n>");
   }
-  const client = await connectAuthed(profile);
+  const client = await outside.connect(profile);
   try {
     const msg = await fetchMessage(client, chat, msgId);
     const meta = attachmentOf(msg, sender, maxBytes);
@@ -1315,21 +1381,20 @@ async function downloadToStdout(profile: string, chat: string | number, msgId: n
     if (!(bytes instanceof Uint8Array) || bytes.byteLength > maxBytes) {
       throw new GateIoError("the file could not be read within the limit");
     }
-    const out = Bun.stdout.writer();
-    out.write(`${JSON.stringify({ ...meta, size: bytes.byteLength })}\n`);
-    out.write(bytes);
-    await out.end();
+    assertComplete(meta, bytes.byteLength);
+    await outside.write(`${JSON.stringify(meta)}\n`);
+    await outside.write(bytes);
     return { text: "" };
   } finally {
     await client.disconnect();
   }
 }
 
-async function handleDownload({ profile, pos, flags }: Ctx): Promise<RunResult> {
+async function handleDownload({ profile, pos, flags, outside }: Ctx): Promise<RunResult> {
   const chat = parseEntity(requirePos(pos, 0, "chat"));
   const msgId = Number(requirePos(pos, 1, "message_id"));
   if (flags.has("--stdout")) {
-    return await downloadToStdout(profile, chat, msgId, flags);
+    return await downloadToStdout(profile, chat, msgId, flags, outside);
   }
   const outDir = flags.get("--output") ?? ".";
   mkdirSync(outDir, { recursive: true });
@@ -1743,7 +1808,9 @@ Reading:     read <chat> [-n N] [--preview C] [--around ID | --after ID | --befo
              times are local (--utc for UTC); "thread" climbs the ↩ chain to where the conversation began.
              send and send-file --stdin  the text (or caption) comes from standard input, never from the arguments;
              --check  sends nothing, prints chat, answered message, final text, links and a sha256 as JSON;
-             --expect <sha256>  sends only what --check showed (same text, chat, reply, file and footer), else exit 2
+             --expect <sha256>  sends only what --check showed (text, chat, reply, file, its name and kind, footer), else
+             exit 2. Both take the text as plain text, nothing in it is parsed, and refuse --html, --attn, invisible
+             characters and every address the link list would not show completely
 Media:       download <chat> <id> --stdout --from-id ID --max-bytes N  one JSON line, then the bytes; nothing on disk
              download <chat> <id> [-o DIR] | dump <chat> <out_dir> [--no-media] [--after ID]
 Groups:      create-group <title> [--type group|supergroup|channel] [--about A] [--users ...]
@@ -1760,15 +1827,33 @@ function parseCommand(value: string | undefined): Command {
   throw new UsageError(`unknown command "${value ?? ""}" — see: bun tg-cli.ts --help`);
 }
 
+// Flags that promise something ("sends nothing", "only what was shown"): refused where a command would ignore them.
+const ONLY_FOR: Record<string, readonly Command[]> = {
+  "--check": [Command.Send, Command.SendFile],
+  "--expect": [Command.Send, Command.SendFile],
+  "--stdin": [Command.Send, Command.SendFile],
+  "--stdout": [Command.Download],
+};
+
+/** One command line, against the real outside or a test's. */
+export async function run(argv: readonly string[], outside: Outside = REAL): Promise<RunResult> {
+  const { command, profile, pos, flags } = parseArgs(argv);
+  const resolved = parseCommand(command);
+  for (const [flag, commands] of Object.entries(ONLY_FOR)) {
+    if ((flags.has(flag) || flags.get(flag) !== undefined) && !commands.includes(resolved)) {
+      throw new UsageError(`${flag} goes with ${commands.join(" and ")} only; nothing was done`);
+    }
+  }
+  return HANDLERS[resolved]({ profile, pos, flags, outside });
+}
+
 async function main(): Promise<ExitCode> {
   const argv = process.argv.slice(2);
   if (argv.length === 0 || argv[0] === "-h" || argv[0] === "--help") {
     process.stdout.write(USAGE);
     return ExitCode.Ok;
   }
-  const { command, profile, pos, flags } = parseArgs(argv);
-  const resolved = parseCommand(command);
-  const result = await HANDLERS[resolved]({ profile, pos, flags });
+  const result = await run(argv);
   if (result.text) {
     process.stdout.write(`${result.text}\n`);
   }
