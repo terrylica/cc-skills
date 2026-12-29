@@ -60,8 +60,10 @@ import {
   ClosedLabelError,
   PrivateSnippetError,
   GmailHttpError,
+  HiddenHeadersError,
   IncompleteAnswerError,
   NO_SUCH_MESSAGE,
+  ParentNotFoundError,
   RunStoppedError,
   SCREEN_HEADERS,
   bodyIsPrivate,
@@ -90,8 +92,8 @@ export const JOINT_TERMS = 20;
 /** Message-IDs whose signs mean nothing in a search with OR. Any other is searched for alone. */
 const PLAIN_RFC_ID = /^[A-Za-z0-9._+=$%/-]+@[A-Za-z0-9._-]+$/;
 
-/** A file below mail from before a cut-off: no later look can change that. */
-class StaysHiddenError extends IncompleteAnswerError {}
+/** A file below mail from before a cut-off: no later look can change that, so it is stored. */
+class StaysHiddenError extends HiddenHeadersError {}
 
 /** Something the Google MCP route has no way to do. */
 export class RouteCannotError extends Error {
@@ -529,7 +531,7 @@ export class McpMailbox {
       return named.map((m) => ({ id: text(m.id), threadId: text(t.id) }));
     });
     if (messages.length === 0) {
-      if (!this.#whole || !(await this.#searchKnowsAnswers(rfcId, threadId))) throw new IncompleteAnswerError();
+      if (!this.#whole || !(await this.#searchKnowsAnswers(rfcId, threadId))) throw new ParentNotFoundError();
       return NO_SUCH_MESSAGE;
     }
     this.#leadTo(rfcId, messages.map((m) => m.threadId));
@@ -735,7 +737,7 @@ export class McpMailbox {
     if (entries.length + noAiDomains.length === 0) return; // closed labels and visible addresses ask nothing of a hidden header
     const messages = await this.#thread(threadId);
     const hidden = messages.filter((m) => !m.whole);
-    if (messages.some((m) => m.draftId && this.#withFile.has(m.draftId))) throw new IncompleteAnswerError(); // Google names neither its files nor its time
+    if (messages.some((m) => m.draftId && this.#withFile.has(m.draftId))) throw new HiddenHeadersError(); // Google names neither its files nor its time
     if (hidden.length === 0) return;
     // In whole seconds, as Gmail shows them: the second of the cut-off itself does not count as later.
     const later = (m: Message) => entries.every((e) => e.before !== undefined && /^\d+$/.test(m.internalDate ?? "") && Math.floor(Number(m.internalDate) / 1000) > Math.floor(e.before / 1000));
@@ -743,7 +745,7 @@ export class McpMailbox {
     if (!messages.every((m) => m.draftId || later(m))) throw new StaysHiddenError();
     if (noAiDomains.length === 0) return;
     const noAi = hidden.some((m) => subjectIsPrivate(decodeEncodedWords(headerOf(m.headers, "Subject"))));
-    if (noAi || messages.some((m) => m.texts.some((t) => bodyIsPrivate(t.text)))) throw new IncompleteAnswerError();
+    if (noAi || messages.some((m) => m.texts.some((t) => bodyIsPrivate(t.text)))) throw new HiddenHeadersError();
   }
 
   // ── what the programs ask for ───────────────────────────────────────────────────────────────────

@@ -16,7 +16,7 @@ import { PRIVATE_EXIT, PRIVATE_LIST_EXIT, UNCHECKED_EXIT } from "../gmail-cli/li
  */
 export const PRIVATE_READ_MESSAGE = "This message is private: only the owner reads it.";
 export const PRIVATE_LIST_MESSAGE = "The private-address list cannot be read, so no mail is shown until it is fixed.";
-export const UNCHECKED_READ_MESSAGE = "This message could not be checked for private addresses, so it is not shown. Try again in a minute.";
+export const UNCHECKED_READ_MESSAGE = "This message could not be checked for private addresses, so it is not shown. If trying again in a minute does not help, look at it in Gmail.";
 
 /**
  * Resolve the gmail CLI: scripts/gmail-cli/gmail, the tracked launcher that runs the compiled gmail-bin

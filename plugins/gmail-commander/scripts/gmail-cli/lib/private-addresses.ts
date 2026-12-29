@@ -226,12 +226,15 @@ export class ClosedLabelsError extends RunStoppedError {
   }
 }
 
+const PARENT_NOT_FOUND = "the mail that it answers was not found. That proves nothing for an answer younger than an hour, for a draft, and on an account that is not marked as a personal one. Trying again at once does not help.";
 /** The thread could not be checked, so it is not shown. Says only the HTTP status, never what was asked. */
 export class UncheckedThreadError extends Error {
   readonly exitCode = UNCHECKED_EXIT;
   constructor(readonly messageId: string, cause: unknown) {
     const { status } = failureOf(cause);
     super(cause instanceof ApprovalNeededError ? `Message ${messageId} could not be checked. ${cause.message}` :
+      cause instanceof HiddenHeadersError ? `Not shown: message ${messageId} could not be checked for private addresses, because its conversation holds a file, an inline image or an invitation, and Google hides headers of mail with files. This does not say that it is private. Trying again does not help; the owner can read it in Gmail.` :
+      cause instanceof ParentNotFoundError ? `Not shown: message ${messageId} could not be checked for private addresses, because ${PARENT_NOT_FOUND} This does not say that it is private. The owner can read it in Gmail.` :
       `Not shown: message ${messageId} could not be checked for private addresses (${status ? `Gmail answered HTTP ${status}` : "a request to Gmail failed"}). ` +
         `This does not say that it is private. Try again in a minute.`,
     );
@@ -798,6 +801,11 @@ export class IncompleteAnswerError extends Error {
   }
 }
 
+/** Google hides headers of mail with files, and one of them could make the thread private. Asking again gives the same answer. */
+export class HiddenHeadersError extends IncompleteAnswerError {}
+/** A mail that the thread answers was not found, and nothing proves that the mailbox does not hold it. */
+export class ParentNotFoundError extends IncompleteAnswerError {}
+
 /** Something a verdict rests on changed while it was checked. */
 export class ChangedError extends IncompleteAnswerError {}
 
@@ -960,7 +968,7 @@ async function linksVerdict(src: ThreadSource, threadId: string, messages: Map<s
       failed.push(e);
     }
   }
-  return failed.length > 0 ? failedBy("links", failed.find((e) => e instanceof ClosedLabelError) ?? failed[0]) : CLEAR;
+  return failed.length > 0 ? failedBy("links", failed.find((e) => e instanceof ClosedLabelError) ?? failed.find((e) => e instanceof HiddenHeadersError) ?? failed.find((e) => e instanceof ParentNotFoundError) ?? failed[0]) : CLEAR;
 }
 
 /** A message's whole text. Throws when a part of it did not arrive. */
@@ -1149,17 +1157,21 @@ export async function screenThreads(src: ThreadSource, refs: Iterable<MessageRef
 
 /**
  * The items of a list that may be shown, and how many were left out for each reason. Without a list: all, and no request.
- * With closed labels `withheld` counts conversations, else items. `unseen` counts those of `hidden` that no rule left out.
+ * With closed labels `withheld` counts conversations, else items. `unseen` counts those of `hidden` that no rule left out,
+ * `files`, `approval` and `parent` those of `unchecked` that stay so, by their cause (uncheckedLine).
  */
-export async function screenItems<T>(src: ThreadSource, items: T[], refOf: (item: T) => MessageRef, addresses: PrivateAddresses | null | undefined): Promise<{ shown: T[]; withheld: number; unchecked: number; hidden: number; unseen: number }> {
+export async function screenItems<T>(src: ThreadSource, items: T[], refOf: (item: T) => MessageRef, addresses: PrivateAddresses | null | undefined): Promise<{ shown: T[]; withheld: number; unchecked: number; hidden: number; unseen: number; files: number; approval: number; parent: number }> {
   const list = rulesFor(src, addresses);
-  const out = { shown: [] as T[], withheld: 0, unchecked: 0, hidden: 0, unseen: 0 };
+  const out = { shown: [] as T[], withheld: 0, unchecked: 0, hidden: 0, unseen: 0, files: 0, approval: 0, parent: 0 };
   if (!screening(list)) return { ...out, shown: items };
   const s = await screenThreads(src, items.map(refOf), list);
   for (const item of items) {
     const { id, threadId } = refOf(item);
-    if (!id || !threadId || s.unchecked.has(threadId)) out.unchecked++;
-    else if (s.private.has(threadId)) out.withheld++;
+    if (!id || !threadId || s.unchecked.has(threadId)) {
+      out.unchecked++;
+      const cause = causeOf(s.unchecked.get(threadId ?? ""));
+      if (cause !== "passing") out[cause]++;
+    } else if (s.private.has(threadId)) out.withheld++;
     else if (s.hidden.has(threadId)) {
       out.hidden++;
       if (s.unseen.has(threadId)) out.unseen++;
@@ -1174,7 +1186,11 @@ export async function privateThreadsOrThrow(src: ThreadSource, refs: MessageRef[
   if (!screening(rulesFor(src, list))) return new Set();
   const s = await screenThreads(src, refs, list, send);
   const open = s.unchecked.size + s.hidden.size + refs.filter((r) => !r.id || !r.threadId).length;
-  if (open > 0) throw new Error(uncheckedLine(open, "draft thread"));
+  if (open > 0) {
+    // One cause for all: the one that lasts, since trying again cannot help then.
+    const causes = [...s.unchecked.values()].map(causeOf);
+    throw new Error(uncheckedLine(open, "draft thread", s.unseen.size > 0 ? "files" : (LASTING.find((c) => causes.includes(c)) ?? "passing")));
+  }
   return new Set(s.private.keys());
 }
 
@@ -1222,9 +1238,19 @@ export async function assertMessageNotPrivate(src: ThreadSource, messageId: stri
   return threadId;
 }
 
-/** The one line about threads that could not be checked: a count, and no claim that they are private. */
-export function uncheckedLine(count: number, noun = "message"): string {
-  return `${count} ${noun}${count === 1 ? "" : "s"} left out: could not be checked for private addresses, because Gmail did not answer every check. Try again in a minute.`;
+/** Why a thread stayed unchecked: headers that Google hides beside files, an approval that is missing, a parent that was not found; or a passing fault. */
+export const LASTING = ["files", "approval", "parent"] as const;
+export type UncheckedCause = "passing" | (typeof LASTING)[number];
+const causeOf = (v: { cause: unknown } | undefined): UncheckedCause => (v?.cause instanceof HiddenHeadersError ? "files" : v?.cause instanceof ApprovalNeededError ? "approval" : v?.cause instanceof ParentNotFoundError ? "parent" : "passing");
+const WHY_UNCHECKED: Record<UncheckedCause, string> = {
+  passing: "Gmail did not answer every check. Try again in a minute.",
+  files: "Google hides headers of mail with files. This lasts, and trying again does not help. Reading one of them says why.",
+  approval: "Google wants a person's approval, or an administrator forbids it. Trying again does not help. Reading one of them says which.",
+  parent: PARENT_NOT_FOUND,
+};
+/** The line about threads that could not be checked, one for each cause: a count, and no claim that they are private. */
+export function uncheckedLine(count: number, noun = "message", cause: UncheckedCause = "passing"): string {
+  return `${count} ${noun}${count === 1 ? "" : "s"} left out: could not be checked for private addresses, because ${WHY_UNCHECKED[cause]}`;
 }
 
 /** The one line a list or search prints about what it left out: a count, never a subject or sender. */

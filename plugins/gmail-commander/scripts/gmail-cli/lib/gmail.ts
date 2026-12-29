@@ -44,6 +44,7 @@ import {
   screenItems,
   screening,
   uncheckedLine,
+  LASTING,
   hiddenLine,
   withheldLine,
   type PrivateAddresses,
@@ -152,15 +153,19 @@ export async function messageExists(client: gmail_v1.Gmail, rawId: string, allow
   return { messageId, found: refs.length, labels: [...names].sort() };
 }
 
-/** Default report of what a list left out: one count line on stderr per reason, never a subject or sender. */
-export function reportWithheld(count: number, unchecked = 0, noun = "message", hidden = 0, closed = false): void {
+/** Default report of what a list left out (`unchecked` without those in `lasting`, which trying again does not change): one count line on stderr per reason, never a subject or sender. */
+export function reportWithheld(count: number, unchecked = 0, noun = "message", hidden = 0, closed = false, lasting = { files: 0, approval: 0, parent: 0 }): void {
   if (count > 0) console.error(withheldLine(count, closed ? "conversation" : noun, closed));
-  if (unchecked > 0) console.error(uncheckedLine(unchecked, noun));
+  const counts = { passing: unchecked, ...lasting };
+  for (const cause of ["passing", ...LASTING] as const) if (counts[cause] > 0) console.error(uncheckedLine(counts[cause], noun, cause));
   if (hidden > 0) console.error(hiddenLine(hidden, noun));
 }
 
-const report = (options: Pick<ListOptions, "onWithheld">, s: { withheld: number; unchecked: number; hidden: number }, src: ThreadSource) =>
-  options.onWithheld ? options.onWithheld(s.withheld, s.unchecked, s.hidden) : reportWithheld(s.withheld, s.unchecked, "message", s.hidden, !!src.closed);
+/** What trying again does not change, by cause: found now, or by an earlier check. */
+export const lastingOf = (s: { files: number; approval: number; parent: number; unseen: number }) => ({ files: s.files + s.unseen, approval: s.approval, parent: s.parent });
+export const passingOf = (unchecked: number, s: { files: number; approval: number; parent: number }) => unchecked - s.files - s.approval - s.parent;
+const report = (options: Pick<ListOptions, "onWithheld">, s: Awaited<ReturnType<typeof screenItems>>, src: ThreadSource) =>
+  options.onWithheld ? options.onWithheld(s.withheld, s.unchecked, s.hidden) : reportWithheld(s.withheld, passingOf(s.unchecked, s), "message", s.hidden - s.unseen, !!src.closed, lastingOf(s));
 
 /**
  * The parts of a list that were asked for after the check, without the conversations in which one of them may not be

@@ -25,7 +25,7 @@ import {
   screening,
 } from "./private-addresses.ts";
 import { mailboxOf, oldDraftStays } from "./google-mcp.ts";
-import { noteGaps, threadSourceOf, reportWithheld, stillOpen } from "./gmail.ts";
+import { lastingOf, noteGaps, passingOf, threadSourceOf, reportWithheld, stillOpen } from "./gmail.ts";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // MIME builder (private helpers used by createDraft / updateDraft)
@@ -416,7 +416,7 @@ export async function listDrafts(
   const unchecked = screened.unchecked + details.length - shown.length;
   noteGaps(client, { unchecked, unseen: screened.unseen });
   if (onWithheld) onWithheld(screened.withheld, unchecked);
-  else reportWithheld(screened.withheld, unchecked, "draft", 0, !!src.closed);
+  else reportWithheld(screened.withheld, passingOf(unchecked, screened), "draft", 0, !!src.closed, lastingOf(screened));
   return shown;
 }
 

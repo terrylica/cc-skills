@@ -76,7 +76,7 @@ The private-address rules are not copied. `ThreadSource` has optional steps for 
 3. Its reply links are searched for again, all of a run in one search, because the mail they name can arrive late. For that, the message that holds them is read again. When it has such links, all its messages must be an hour old by the clock of now, as in a full check.
 4. Everything that is shown comes from that same answer and passes every rule that needs no request. **The stored verdict stands only for the headers this answer does not show, and for the links.** A message that is read by its id is read whole.
 
-Anything else means a full check; after a change during the check it is the one fresh check. A `clear` that did not find a mail it answers (`gone`) counts only until the end of its day (UTC), because that mail can lie in Spam. Asking in full in every run would cost 5 to 30 requests more for a list (70 instead of 40 for ten such conversations) and would find nothing that point 3 does not find. **A stored `hidden`** is used for lists only, to leave a private conversation out without asking, and `unseen` does the same for one with a file below mail from before a cut-off, which makes the list incomplete. Both last. One that holds a draft, or leads to one, is checked each time, because the draft can be the reason and goes away. The list says "an earlier check hid the conversation", and reading one of its messages checks in full and says why. A failure is never stored.
+Anything else means a full check; after a change during the check it is the one fresh check. A `clear` that did not find a mail it answers (`gone`) counts only until the end of its day (UTC), because that mail can lie in Spam. Asking in full in every run would cost 5 to 30 requests more for a list (70 instead of 40 for ten such conversations) and would find nothing that point 3 does not find. **A stored `hidden`** is used for lists only, to leave a private conversation out without asking, and `unseen` does the same for one with a file below mail from before a cut-off, which makes the list incomplete. Both last. One that holds a draft, or leads to one, is checked each time, because the draft can be the reason and goes away. The list says "an earlier check hid the conversation" for `hidden`, and for `unseen` the same sentence about files as on the first run; reading one of its messages checks in full and says why. A failure is never stored.
 
 **An entry counts 30 days from the check that wrote it, never from its last use.** Using a stored verdict does not write it anew; only a new full check does.
 
@@ -112,6 +112,8 @@ Limits that stay:
 - **File content is never fetched**, so NO AI, the reply line or an address that stands only inside a file, or in a message attached as a file, is not seen. The output names the files at most.
 
 ### What the owner notices
+
+A list counts what could not be checked by cause, each with its own sentence. Only a passing fault says "Try again in a minute". Headers that Google hides beside files last. A missing approval lasts until somebody gives it. A mail that is answered and was not found proves nothing for an answer younger than an hour, for a draft, and on an account that is not marked as personal.
 
 | Rule | Effect, on an account that uses this route and while a private-address list is in force |
 | --- | --- |
