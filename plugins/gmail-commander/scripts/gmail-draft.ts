@@ -15,7 +15,7 @@
  *     --body /path/to/body.md                 # the body text (markdown-ish; see conversion rules)
  *     --from 'Jane Doe <alias@example.com>' \
  *     [--reply-to <messageId>]                # thread as a reply to this Gmail message id
- *     [--to a@b] [--cc c@d] [--subject '…']   # required unless --reply-to supplies them
+ *     [--to a@b]... [--cc c@d]... [--subject '…']   # required unless --reply-to supplies them
  *     [--replace <draftId>]                   # delete this stale draft after creating the new one
  *     [--prune-superseded]                    # delete every earlier version this draft repeats (see LINGERING)
  *     [--html /path/to/body.html]             # AUTHORED html part (see AUTHORED HTML below)
@@ -25,6 +25,9 @@
  *     [--github-access-ok '<reason>']         # make the draft although a reader cannot open a private repo
  *     [--no-github-access-note]               # never add the access paragraph
  *     [--google-authuser EMAIL]               # Google file links open in this signed-in account (see GOOGLE ACCOUNT LINKS)
+ *
+ * Every word has to be known (`gmail-cli/lib/arguments.ts`): an extra word, an unknown flag, a flag without its value and
+ * a second value for a flag that takes one are refused before anything is read. `--flag=value` is `--flag value`.
  *
  * REPLYING TO SOMEONE (the house style): quote each passage you answer VERBATIM in its own `> `
  * block and answer it underneath. The HTML part renders every such block as a styled quotation
@@ -166,6 +169,7 @@ import { getTokenPath } from "./gmail-cli/lib/config.ts";
 import { RouteCannotError, oldDraftStays, openMcpMailbox, type McpMailbox } from "./gmail-cli/lib/google-mcp.ts";
 import { ClosedLabels } from "./gmail-cli/lib/closed-labels.ts";
 import { AddressError, addressesAsked, entriesOf } from "./gmail-cli/lib/addresses.ts";
+import { ArgumentError, atMost, readArguments, type Arguments, type Flag } from "./gmail-cli/lib/arguments.ts";
 import { DropRules, withDropHeaders } from "./gmail-cli/lib/drop-rules.ts";
 import { RouteConfigError, closedLabelsOf, dropsOf, routeOf } from "./gmail-cli/lib/route.ts";
 import { GITHUB_LOGIN, GITHUB_REPO_SLUG, prepareGithubLinks } from "./github-links.ts";
@@ -211,40 +215,67 @@ interface Args {
 }
 
 export const USAGE =
-  "usage: gmail-draft.ts --account <tokenbase> --body <file> --from '<Name <addr>>' [--reply-to <msgId>] [--to …] [--cc …]... [--subject …] [--replace <draftId>] [--prune-superseded] [--html <file.html>] [--attach <file>]... [--github-repo <owner/repo>] [--github-reader <login>]... [--github-access-ok '<reason>'] [--no-github-access-note] [--google-authuser <email>]";
+  "usage: gmail-draft.ts --account <tokenbase> --body <file> --from '<Name <addr>>' [--reply-to <msgId>] [--to …]... [--cc …]... [--subject …] [--replace <draftId>] [--prune-superseded] [--html <file.html>] [--attach <file>]... [--github-repo <owner/repo>] [--github-reader <login>]... [--github-access-ok '<reason>'] [--no-github-access-note] [--google-authuser <email>]";
 
-/** Parse the command line. Throws with USAGE when a required flag is missing (main prints it and exits 1). */
+const FLAGS: Record<string, Flag> = {
+  account: { value: "a token base name" },
+  body: { value: "a file path" },
+  from: { value: "an address" },
+  "reply-to": { value: "a message id" },
+  to: { value: "an address", many: true },
+  cc: { value: "an address", many: true },
+  subject: { value: "a text" },
+  replace: { value: "a draft id" },
+  "prune-superseded": {},
+  html: { value: "a file path" },
+  attach: { value: "a file path", many: true },
+  "github-repo": { value: "OWNER/REPO" },
+  "github-reader": { value: "a GitHub login", many: true },
+  "github-access-ok": { value: "a reason" },
+  "no-github-access-note": {},
+  "google-authuser": { value: "an email address", many: true },
+};
+
+/** Parse the command line. Throws with USAGE when a word is not known or a required flag is missing (main prints it and exits 1). */
 export function parseArgs(argv: string[] = process.argv): Args {
-  const get = (name: string): string | undefined => {
-    const i = argv.indexOf(`--${name}`);
-    return i >= 0 ? argv[i + 1] : undefined;
-  };
-  const account = get("account") ?? process.env.GMAIL_DRAFT_ACCOUNT;
-  const body = get("body");
-  const from = get("from");
+  let given: Arguments;
+  try {
+    given = readArguments(argv.slice(2), FLAGS);
+    atMost(0, given.words);
+  } catch (e) {
+    throw e instanceof ArgumentError ? new Error(`REFUSED: ${e.message}. No draft was made.\n${USAGE}`) : e;
+  }
+  const account = given.one("account") ?? process.env.GMAIL_DRAFT_ACCOUNT;
+  const body = given.one("body");
+  const from = given.one("from");
   if (!account || !body || !from) throw new Error(USAGE);
-  const repeated = (flag: string, what: string): string[] =>
-    argv.flatMap((a, i) => {
-      if (a !== `--${flag}`) return [];
-      const value = argv[i + 1];
-      if (!value || value.startsWith("--")) throw new Error(`--${flag} needs ${what}\n${USAGE}`);
-      return [value];
-    });
-  const attach = repeated("attach", "a file path");
-  const githubReaders = [...new Set(repeated("github-reader", "a GitHub login"))];
+  const githubReaders = [...new Set(given.all("github-reader"))];
   const badLogin = githubReaders.find((l) => !GITHUB_LOGIN.test(l));
   if (badLogin !== undefined) throw new Error(`--github-reader ${JSON.stringify(badLogin)} is not a GitHub login\n${USAGE}`);
-  const githubRepo = repeated("github-repo", "OWNER/REPO").at(-1);
+  const githubRepo = given.one("github-repo");
   if (githubRepo !== undefined && !GITHUB_REPO_SLUG.test(githubRepo)) throw new Error(`--github-repo ${JSON.stringify(githubRepo)} is not OWNER/REPO\n${USAGE}`);
-  const githubAccessOk = repeated("github-access-ok", "a reason").at(-1);
-  const authusers = [...new Set(repeated("google-authuser", "an email address"))];
+  const authusers = [...new Set(given.all("google-authuser"))];
   if (authusers.length > 1) throw new Error(`--google-authuser was given different addresses (${authusers.join(", ")}); a link opens in one account\n${USAGE}`);
   const googleAuthuser = authusers[0];
   if (googleAuthuser !== undefined && !GOOGLE_AUTHUSER_EMAIL.test(googleAuthuser)) throw new Error(`--google-authuser ${JSON.stringify(googleAuthuser)} is not an email address\n${USAGE}`);
   return {
-    account, body, from, replyTo: get("reply-to"), to: repeated("to", "an address").join(", ") || undefined, cc: repeated("cc", "an address").join(", ") || undefined, recipients: (["to", "cc"] as const).flatMap((flag) => repeated(flag, "an address").map((value) => ({ flag: `--${flag}`, value }))), subject: get("subject"), replace: get("replace"),
-    pruneSuperseded: argv.includes("--prune-superseded"), html: get("html"), attach,
-    githubRepo, githubReaders, githubAccessOk, noGithubAccessNote: argv.includes("--no-github-access-note"), googleAuthuser,
+    account,
+    body,
+    from,
+    replyTo: given.one("reply-to"),
+    to: given.all("to").join(", ") || undefined,
+    cc: given.all("cc").join(", ") || undefined,
+    recipients: ["to", "cc"].flatMap((flag) => given.all(flag).map((value) => ({ flag: `--${flag}`, value }))),
+    subject: given.one("subject"),
+    replace: given.one("replace"),
+    pruneSuperseded: given.has("prune-superseded"),
+    html: given.one("html"),
+    attach: given.all("attach"),
+    githubRepo,
+    githubReaders,
+    githubAccessOk: given.one("github-access-ok"),
+    noGithubAccessNote: given.has("no-github-access-note"),
+    googleAuthuser,
   };
 }
 

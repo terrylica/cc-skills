@@ -35,6 +35,7 @@
  * 3 drafts linger (listed; re-run with --prune to delete them) · 6 private-address list unreadable.
  */
 import { connect, type Connection } from "./gmail-draft.ts";
+import { ArgumentError, atMost, readArguments, type Arguments } from "./gmail-cli/lib/arguments.ts";
 import { auditScreened, describe, droppedLine, listDraftMeta, type DraftMeta } from "./lingering-drafts.ts";
 import { PRIVATE_LIST_EXIT, loadPrivateAddresses, privateThreadsOrThrow, screeningRun, withheldLine, type PrivateAddresses } from "./gmail-cli/lib/private-addresses.ts";
 
@@ -50,17 +51,18 @@ export interface AuditArgs {
 }
 
 export function parseAuditArgs(argv: string[]): AuditArgs {
-  const values = (flag: string): string[] =>
-    argv.flatMap((a, i) => {
-      if (a !== flag) return [];
-      const v = argv[i + 1];
-      if (!v || v.startsWith("--")) throw new Error(`${flag} needs a value\n${USAGE}`);
-      return [v];
-    });
-  const account = values("--account")[0] ?? process.env.GMAIL_DRAFT_ACCOUNT;
+  let given: Arguments;
+  try {
+    given = readArguments(argv, { account: { value: "a value" }, keep: { value: "a value", many: true }, "keep-file": { value: "a value", many: true }, prune: {} });
+    atMost(0, given.words);
+  } catch (e) {
+    // An ignored draft id would be deleted by --prune.
+    throw e instanceof ArgumentError ? new Error(`REFUSED: ${e.message}. Nothing was read or deleted.\n${USAGE}`) : e;
+  }
+  const account = given.one("account") ?? process.env.GMAIL_DRAFT_ACCOUNT;
   if (!account) throw new Error(USAGE);
-  const keep = values("--keep").flatMap((v) => v.split(",").map((s) => s.trim()).filter(Boolean));
-  return { account, keep, keepFiles: values("--keep-file"), prune: argv.includes("--prune") };
+  const keep = given.all("keep").flatMap((v) => v.split(",").map((s) => s.trim()).filter(Boolean));
+  return { account, keep, keepFiles: given.all("keep-file"), prune: given.has("prune") };
 }
 
 /** Every draft id written anywhere in a text (a manifest, a log, a note). */

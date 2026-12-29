@@ -267,7 +267,7 @@ $GMAIL_CLI draft-update <draft_id> --to "user@example.com" --from "me@example.co
 
 ### Recipients of a draft
 
-Write each recipient as `name@example.com` or `Name <name@example.com>`, with commas between them. An address goes out exactly as it is written, signs such as an apostrophe at its start included. When one cannot be read with certainty, both draft commands refuse with "cannot be read with certainty" and make nothing: ask for the right address, never guess it. They also refuse a group (`Team: ann@example.com, bob@example.com;`: list the addresses one by one), a `--to` or `--cc` that names nobody, a line break inside a list unless the next line begins with a space or tab, and an address with letters outside ASCII, which Google documents no way to pass on; a domain can be written in its ASCII form (`xn--...`).
+Write each recipient as `name@example.com` or `Name <name@example.com>`, with commas between them. An address goes out exactly as it is written, signs such as an apostrophe at its start included. When one cannot be read with certainty, both draft commands refuse with "cannot be read with certainty" and make nothing: ask for the right address, never guess it. They also refuse a group (`Team: ann@example.com, bob@example.com;`: list the addresses one by one), a `--to` or `--cc` that names nobody, a line break inside a list unless the next line begins with a space or tab, an empty place in a list, a comma at its end included, and an address with letters outside ASCII, which Google documents no way to pass on; a domain can be written in its ASCII form (`xn--...`).
 
 ## Drop list
 
@@ -725,13 +725,17 @@ done
 
 `gmail export -q "<query>" -o out.json -n N` writes one JSON array with full body + `inlineImages[]` + `attachments[]` per message — the batch-fetch shortcut when a single query captures your set. (Historical note: before the fix, `export` printed `"Exported N emails to <path>"` but **wrote no file** — `outputPath` was an unused parameter. If you see that symptom, the binary is stale; rebuild it.) `export` does **not** download attachment bytes — it only carries the metadata; use `read --save-attachments` per message for the files.
 
+## Every word on the command line has to be known
+
+Since 2026-12-29 the CLI, the draft builder and the other scripts stop before any request, and name the word, when they get an extra word, an unknown flag, a flag that the command does not use (`list -q`, `search -l`), a flag without its value (an empty one included, as from an unset shell variable), or a second value for a flag that takes one. Before, such words were ignored: in `--to ann@example.com, bob@example.com` without quotes Bob was lost. So put a value with a space in it in quotes: `--to "ann@example.com, bob@example.com"`. `--flag=value` means the same as `--flag value`; use it for a value that begins with two dashes. Only `gmail search` and `gmail approve` take several words without quotes, as one search.
+
 ## Creating Draft Emails
 
 The `draft` command creates emails in your Gmail Drafts folder for review before sending.
 
 **Required options:**
 
-- `--to` - Recipient email address
+- `--to` - The recipients: one value in quotes, with a comma between two addresses. Give it once
 - `--subject` - Email subject line
 - `--body` OR `--body-file` - Email body text (one of the two)
 

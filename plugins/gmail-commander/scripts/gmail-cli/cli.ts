@@ -8,7 +8,6 @@
  * - GMAIL_OP_VAULT: 1Password vault (optional, default: Employee)
  */
 
-import { parseArgs } from "node:util";
 import {
   createGmailClient,
   listEmails,
@@ -30,6 +29,7 @@ import {
   incompleteOf,
   threadSourceOf,
 } from "./lib/index.ts";
+import { ArgumentError, atMost, readArguments, type Flag } from "./lib/arguments.ts";
 import { approve } from "./lib/approval.ts";
 import type { SavedImage, SavedAttachment } from "./lib/types.ts";
 import { ApprovalNeededError, ClosedLabelsError, IncompleteAnswerError, PrivateListError, UNCHECKED_EXIT, PrivateMessageError, UncheckedThreadError, httpReason, loadPrivateAddresses, probeMessageId } from "./lib/private-addresses.ts";
@@ -154,6 +154,9 @@ COMMANDS:
                     Message-ID, and real ones are not guessable.
 
 OPTIONS:
+  Every word has to be known: an extra word, an unknown flag, a flag that the command
+  does not use, a flag without its value and a second value for a flag that takes one
+  end the program before anything is asked. --flag=value is the same as --flag value.
   -n, --number      Number of emails to fetch (default: 10)
   -l, --label       Filter by label (can be used multiple times)
   -q, --query       Search query (for export command)
@@ -309,44 +312,73 @@ GMAIL SEARCH SYNTAX:
   has:attachment             Has attachment
 `;
 
-async function main() {
-  const { values, positionals } = parseArgs({
-    allowPositionals: true,
-    options: {
-      number: { type: "string", short: "n", default: "10" },
-      label: { type: "string", short: "l", multiple: true },
-      query: { type: "string", short: "q" },
-      output: { type: "string", short: "o" },
-      json: { type: "boolean", default: false },
-      "save-images": { type: "boolean", default: false },
-      "image-dir": { type: "string" },
-      "save-attachments": { type: "boolean", default: false },
-      "attachment-dir": { type: "string" },
-      help: { type: "boolean", short: "h" },
-      to: { type: "string", multiple: true },
-      from: { type: "string" },
-      subject: { type: "string" },
-      body: { type: "string" },
-      "body-file": { type: "string" },
-      attach: { type: "string", multiple: true },
-      "reply-to": { type: "string" },
-      "message-id": { type: "string" },
-    },
-  });
+const FLAGS: Record<string, Flag> = {
+  number: { short: "n", value: "a whole number from 1 up" },
+  label: { short: "l", value: "a label", many: true },
+  query: { short: "q", value: "a search" },
+  output: { short: "o", value: "a file path" },
+  json: {},
+  "save-images": {},
+  "image-dir": { value: "a folder" },
+  "save-attachments": {},
+  "attachment-dir": { value: "a folder" },
+  help: { short: "h" },
+  to: { value: "the recipients, with a comma between two addresses" },
+  from: { value: "an address" },
+  subject: { value: "a text" },
+  body: { value: "a text" },
+  "body-file": { value: "a file path" },
+  attach: { value: "a file path", many: true },
+  "reply-to": { value: "a message ID" },
+  "message-id": { value: "a Message-ID" },
+};
+const DRAFT = ["to", "from", "subject", "body", "body-file", "attach", "reply-to"];
+/** How many words follow a command, and which flags it uses beside --json and --help. Anything else would be ignored, so it is refused. */
+const COMMANDS: Record<string, { words: number; flags: string[] }> = {
+  auth: { words: 0, flags: [] },
+  approve: { words: Number.POSITIVE_INFINITY, flags: [] },
+  list: { words: 0, flags: ["number", "label"] },
+  // Words without quotes around them are one search.
+  search: { words: Number.POSITIVE_INFINITY, flags: ["number"] },
+  read: { words: 1, flags: ["save-images", "image-dir", "save-attachments", "attachment-dir"] },
+  export: { words: 0, flags: ["query", "output", "number"] },
+  draft: { words: 0, flags: DRAFT },
+  drafts: { words: 0, flags: ["number"] },
+  "draft-delete": { words: 1, flags: [] },
+  "draft-update": { words: 1, flags: DRAFT },
+  exists: { words: 0, flags: ["message-id", "label"] },
+};
 
-  if (values.help || positionals.length === 0) {
+/** The command line, or an ArgumentError before anything is read or asked. */
+function commandLine(argv: string[]) {
+  const values = readArguments(argv, FLAGS);
+  const [command, ...args] = values.words;
+  if (command === undefined || values.has("help")) return undefined;
+  const uses = Object.hasOwn(COMMANDS, command) ? COMMANDS[command] : undefined;
+  if (!uses) throw new ArgumentError(`unknown command ${JSON.stringify(command)}; it is one of ${Object.keys(COMMANDS).join(", ")}`);
+  const useless = values.given.find((name) => name !== "json" && !uses.flags.includes(name));
+  if (useless) throw new ArgumentError(`--${useless} does nothing for "${command}"${uses.flags.length > 0 ? `, which takes --${uses.flags.join(", --")}` : ""}`);
+  atMost(uses.words, args);
+  const number = values.one("number") ?? "10";
+  if (!/^[1-9]\d*$/.test(number)) throw new ArgumentError(`--number needs a whole number from 1 up, not ${JSON.stringify(number)}`);
+  return { command, args, values, maxResults: Number(number), asJson: values.has("json") };
+}
+
+async function main() {
+  const argv = process.argv.slice(2);
+  let line: ReturnType<typeof commandLine>;
+  try {
+    line = commandLine(argv);
+  } catch (e) {
+    if (!(e instanceof ArgumentError)) throw e;
+    console.error(`Error: ${e.message}. Nothing was done; "gmail --help" shows every command and flag.`);
+    process.exit(argv[0] === "exists" ? 2 : 1);
+  }
+  if (!line) {
     console.log(USAGE);
     process.exit(0);
   }
-
-  const [command, ...args] = positionals;
-  const maxResults = parseInt(values.number!, 10);
-  const asJson = values.json;
-  // A second --to would silently win over the first.
-  if ((values.to?.length ?? 0) > 1) {
-    console.error("Error: give --to once, with a comma between two addresses");
-    process.exit(1);
-  }
+  const { command, args, values, maxResults, asJson } = line;
 
   try {
     if (command === "approve") return await approve(args.join(" "));
@@ -354,7 +386,7 @@ async function main() {
     // that could show mail, before the token is touched. Each read path also screens on its own.
     if (command !== "auth" && command !== "draft-delete") loadPrivateAddresses();
     // The probe's argument is checked before the token is touched.
-    if (command === "exists" && !probeMessageId(values["message-id"] ?? "")) {
+    if (command === "exists" && !probeMessageId(values.one("message-id") ?? "")) {
       console.error("Error: exists needs --message-id <local@domain> (angle brackets optional)");
       process.exit(2);
     }
@@ -377,7 +409,7 @@ async function main() {
       case "list": {
         const emails = await listEmails(client, {
           maxResults,
-          ...(values.label ? { labelIds: values.label } : {}),
+          ...(values.has("label") ? { labelIds: values.all("label") } : {}),
         });
         printList(client, emails, asJson, () => printEmails(emails));
         break;
@@ -400,10 +432,10 @@ async function main() {
           console.error("Error: Message ID required");
           process.exit(1);
         }
-        const shouldSaveImages = values["save-images"] || !!values["image-dir"];
-        const imageDir = values["image-dir"];
-        const shouldSaveAttachments = values["save-attachments"] || !!values["attachment-dir"];
-        const attachmentDir = values["attachment-dir"];
+        const shouldSaveImages = values.has("save-images") || values.has("image-dir");
+        const imageDir = values.one("image-dir");
+        const shouldSaveAttachments = values.has("save-attachments") || values.has("attachment-dir");
+        const attachmentDir = values.one("attachment-dir");
         if (mailboxOf(client) && (shouldSaveImages || shouldSaveAttachments)) throw CANNOT_DOWNLOAD();
 
         const result = await readEmailWithImages(client, messageId, {
@@ -443,8 +475,8 @@ async function main() {
       }
 
       case "export": {
-        const query = values.query ?? "label:inbox";
-        const outputPath = values.output ?? "emails.json";
+        const query = values.one("query") ?? "label:inbox";
+        const outputPath = values.one("output") ?? "emails.json";
         console.error(`Exporting emails matching: ${query}`);
         const emails = await exportEmails(
           client,
@@ -463,12 +495,12 @@ async function main() {
       }
 
       case "draft": {
-        const to = values.to?.[0];
-        const from = values.from;
-        const subject = values.subject;
-        const body = await resolveBody(values.body, values["body-file"]);
-        const replyTo = values["reply-to"];
-        const attachments = values.attach;
+        const to = values.one("to");
+        const from = values.one("from");
+        const subject = values.one("subject");
+        const body = await resolveBody(values.one("body"), values.one("body-file"));
+        const replyTo = values.one("reply-to");
+        const attachments = values.all("attach");
 
         if (!to || !subject || !body) {
           console.error("Error: --to, --subject, and (--body OR --body-file) are required for draft command");
@@ -541,12 +573,12 @@ async function main() {
           console.error("Error: Draft ID required (use 'drafts --json' to find IDs)");
           process.exit(1);
         }
-        const to = values.to?.[0];
-        const from = values.from;
-        const subject = values.subject;
-        const body = await resolveBody(values.body, values["body-file"]);
-        const replyTo = values["reply-to"];
-        const attachments = values.attach;
+        const to = values.one("to");
+        const from = values.one("from");
+        const subject = values.one("subject");
+        const body = await resolveBody(values.one("body"), values.one("body-file"));
+        const replyTo = values.one("reply-to");
+        const attachments = values.all("attach");
 
         if (!to || !subject || !body) {
           console.error("Error: --to, --subject, and (--body OR --body-file) are required for draft-update");
@@ -579,19 +611,14 @@ async function main() {
       }
 
       case "exists": {
-        const id = values["message-id"];
+        const id = values.one("message-id");
         if (!id) {
           console.error("Error: exists needs --message-id <id>");
           process.exit(2);
         }
-        printJson(await messageExists(client, id, values.label ?? []));
+        printJson(await messageExists(client, id, values.all("label")));
         break;
       }
-
-      default:
-        console.error(`Unknown command: ${command}`);
-        console.log(USAGE);
-        process.exit(1);
     }
   } catch (error) {
     if (error instanceof PrivateMessageError || error instanceof UncheckedThreadError || error instanceof ClosedLabelsError || error instanceof ApprovalNeededError || error instanceof PrivateListError || error instanceof ProbeUsageError) {

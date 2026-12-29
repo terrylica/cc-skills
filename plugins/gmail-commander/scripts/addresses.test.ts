@@ -127,6 +127,12 @@ describe.each(ROUTES)("a draft on the route %s", (route) => {
         '<bob@example.net> "Office"',
         "Bob <bob@example.net> (Office) ann@example.net",
         "=?UTF-8?Q?Doe,_Ann?= <ann@example.net>",
+        // An empty place in a list: somebody can be missing there.
+        "ann@example.net,",
+        "ann@example.net, ",
+        "Ann <ann@example.net>, (Bob)",
+        ", ann@example.net",
+        "ann@example.net,, bob@example.net",
       ];
       // All at once in one run each would take long; the good ones around them must not help.
       const results = await Promise.all(bad.map(async (to) => [to, await run(args(`eve@example.net, ${to}`, "dan@example.net"))] as const));

@@ -169,22 +169,23 @@ export function entriesOf(given: string, what = "the list of addresses"): Entry[
     if (piece === ",") entries.push([]);
     else entries.at(-1)!.push(piece);
   }
-  return entries.flatMap((entry): Entry[] => {
-    const textOf = (some: string[]) => some.map((p) => (p.length > 1 && p.startsWith("(") ? " " : p)).join("").trim();
+  const textOf = (some: string[]) => some.map((p) => (p.length > 1 && p.startsWith("(") ? " " : p)).join("").trim();
+  if (entries.every((entry) => !textOf(entry))) return [];
+  return entries.map((entry): Entry => {
+    // An empty place, also at the end of the list, stays unread: somebody can be missing there.
     const text = textOf(entry);
-    if (!text) return [];
     const at = entry.findIndex((p) => p.length > 1 && p.startsWith("<"));
     if (at < 0) {
       const address = ADDRESS.test(text) ? text : withoutPair(text);
-      if (ADDRESS.test(address)) return [{ address }];
+      if (ADDRESS.test(address)) return { address };
     } else {
       const address = entry[at]!.slice(1, -1).trim();
       const name = entry.slice(0, at).join("").trim();
       // An address as the name can be a forgotten comma, unless it is the same address.
       const clear = !entry.slice(0, at).some((p) => NOT_IN_A_NAME.test(p)) || withoutPair(name).toLowerCase() === address.toLowerCase();
-      if (ADDRESS.test(address) && clear && !textOf(entry.slice(at + 1))) return [{ address, name }];
+      if (ADDRESS.test(address) && clear && !textOf(entry.slice(at + 1))) return { address, name };
     }
-    return refuse("has an address that cannot be read with certainty", "Write each as name@example.com or as Name <name@example.com>, with a comma between two of them.");
+    return refuse("has an address that cannot be read with certainty", "Write each as name@example.com or as Name <name@example.com>, with a comma between two of them and none at the end.");
   });
 }
 const withoutPair = (text: string) => text.replace(/^(['"])(.*)\1$/su, "$2");

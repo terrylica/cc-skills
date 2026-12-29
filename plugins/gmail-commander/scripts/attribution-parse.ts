@@ -50,6 +50,7 @@ import {
   loadPrivateAddresses,
   restThreadSource,
 } from "./gmail-cli/lib/private-addresses.ts"
+import { ArgumentError, atMost, readArguments } from "./gmail-cli/lib/arguments.ts"
 import { anySpecialAccount } from "./gmail-cli/lib/route.ts"
 import { connect, type Connection } from "./gmail-draft.ts"
 
@@ -63,16 +64,33 @@ type Seg = {
 }
 
 const args = process.argv.slice(2)
-const flag = (n: string): string | undefined => {
-  const i = args.indexOf(n)
-  return i >= 0 ? args[i + 1] : undefined
-}
-const has = (n: string) => args.includes(n)
+const given = (() => {
+  try {
+    const all = readArguments(import.meta.main ? args : [], {
+      id: { value: "a message id" },
+      "token-cmd": { value: "a shell command" },
+      account: { value: "a token base name" },
+      html: { value: "a file path" },
+      plain: { value: "a file path" },
+      marker: { value: "a pattern" },
+      json: {},
+      help: { short: "h" },
+    })
+    atMost(0, all.words)
+    return all
+  } catch (e) {
+    if (!(e instanceof ArgumentError)) throw e
+    console.error(`${e.message}. Nothing was read; --help shows every flag.`)
+    process.exit(1)
+  }
+})()
+const flag = (n: string): string | undefined => given.one(n.slice(2))
+const has = (n: string) => given.has(n.slice(2))
 
 // `import.meta.main` guard: without it, importing this module for a unit test trips the
 // no-arguments branch, prints help and calls process.exit(0) — which kills the test runner
 // before a single assertion runs, and looks like a passing suite with no output.
-if (import.meta.main && (has("-h") || has("--help") || args.length === 0)) {
+if (import.meta.main && (has("--help") || args.length === 0)) {
   console.log(
     [
       "attribution-parse — who wrote which line in a replied-to email",
