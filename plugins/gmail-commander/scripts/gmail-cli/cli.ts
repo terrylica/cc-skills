@@ -163,7 +163,7 @@ OPTIONS:
   --image-dir       Custom output directory for images (implies --save-images)
   --save-attachments Download real file attachments (PDF, docx, …) to disk (for read command)
   --attachment-dir  Custom output directory for attachments (implies --save-attachments)
-  --to              Recipient email (for draft/draft-update)
+  --to              Recipients, with a comma between two: name@example.com or Name <name@example.com> (for draft/draft-update)
   --from            Sender alias (for draft/draft-update, auto-detected if replying)
   --subject         Email subject (for draft/draft-update)
   --body            Email body (for draft/draft-update) — mutually exclusive with --body-file
@@ -323,7 +323,7 @@ async function main() {
       "save-attachments": { type: "boolean", default: false },
       "attachment-dir": { type: "string" },
       help: { type: "boolean", short: "h" },
-      to: { type: "string" },
+      to: { type: "string", multiple: true },
       from: { type: "string" },
       subject: { type: "string" },
       body: { type: "string" },
@@ -342,6 +342,11 @@ async function main() {
   const [command, ...args] = positionals;
   const maxResults = parseInt(values.number!, 10);
   const asJson = values.json;
+  // A second --to would silently win over the first.
+  if ((values.to?.length ?? 0) > 1) {
+    console.error("Error: give --to once, with a comma between two addresses");
+    process.exit(1);
+  }
 
   try {
     if (command === "approve") return await approve(args.join(" "));
@@ -458,7 +463,7 @@ async function main() {
       }
 
       case "draft": {
-        const to = values.to;
+        const to = values.to?.[0];
         const from = values.from;
         const subject = values.subject;
         const body = await resolveBody(values.body, values["body-file"]);
@@ -536,7 +541,7 @@ async function main() {
           console.error("Error: Draft ID required (use 'drafts --json' to find IDs)");
           process.exit(1);
         }
-        const to = values.to;
+        const to = values.to?.[0];
         const from = values.from;
         const subject = values.subject;
         const body = await resolveBody(values.body, values["body-file"]);

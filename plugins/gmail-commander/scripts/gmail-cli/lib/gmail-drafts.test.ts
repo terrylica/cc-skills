@@ -75,6 +75,10 @@ describe("encodeAddressHeader", () => {
     expect(decodeMimeHeader(encodeAddressHeader('"Zoë, \\"X\\"" <a@example.net> (Büro), c@example.net'))).toBe('Zoë, "X" <a@example.net>, c@example.net');
   });
 
+  test("a name that needs no encoding keeps its quotes, whatever stands around it", () => {
+    for (const to of ['"Doe, Ann"\r\n <ann@example.net>', '"Doe, Ann"\r\n\t<ann@example.net>', '"Doe, Ann" <ann@example.net> (Büro)']) expect(encodeAddressHeader(to)).toBe('"Doe, Ann" <ann@example.net>');
+  });
+
   test("passes an ASCII display name through verbatim", () => {
     expect(encodeAddressHeader('"Dr. Jane Q. Smith Inc." <a@example.net>')).toBe(
       '"Dr. Jane Q. Smith Inc." <a@example.net>',

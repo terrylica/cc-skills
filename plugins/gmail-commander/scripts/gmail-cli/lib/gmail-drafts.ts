@@ -119,13 +119,14 @@ export function encodeMimeHeader(value: string): string {
  * Encode a `From`/`To`-style address whose display name may contain non-ASCII.
  *
  * Each entry of a list by itself, and only its name; an address is never encoded, because RFC 2047 allows that
- * nowhere. An entry in ASCII stays as it is written. Of any other the comment behind the address is left out, and a
- * name that is encoded needs no quotes.
+ * nowhere. A name in ASCII stays as it is written, its quotes included; one that is encoded needs no quotes. A comment
+ * behind an address is left out. Throws when the list cannot be read with certainty.
  */
 export const encodeAddressHeader = (value: string): string => entriesOf(value).map(encodeMailbox).join(", ");
-function encodeMailbox({ text, name, address }: Entry): string {
-  if (!address || /^[\x20-\x7e]*$/.test(text)) return text;
-  if (!name) return text.startsWith("<") ? `<${address}>` : address;
+function encodeMailbox({ name, address }: Entry): string {
+  if (name === undefined) return address;
+  if (!name) return `<${address}>`;
+  if (/^[\x20-\x7e]*$/.test(name)) return `${name} <${address}>`;
   const inQuotes = /^"((?:[^"\\]|\\.)*)"$/su.exec(name)?.[1];
   return `${encodeMimeHeader(inQuotes?.replace(/\\(.)/gsu, "$1") ?? name)} <${address}>`;
 }
@@ -471,7 +472,8 @@ export async function createDraft(
   options: DraftOptions
 ): Promise<DraftResult> {
   // Before anything is asked or made: a recipient that is not certain ends it here.
-  for (const [flag, asked] of [["--to", options.to], ["--from", options.from]] as const) if (asked) addressesAsked(flag, asked, encodeAddressHeader(asked));
+  addressesAsked("--to", options.to, encodeAddressHeader);
+  if (options.from) addressesAsked("--from", options.from, encodeAddressHeader);
   let threadId: string | undefined;
   let inReplyTo: string | undefined;
   let references: string | undefined;

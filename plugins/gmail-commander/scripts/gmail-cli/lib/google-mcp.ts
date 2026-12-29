@@ -866,7 +866,7 @@ export class McpMailbox {
 
     const body = mime.texts.find((t) => t.type === "text/plain")?.text;
     const htmlBody = mime.texts.find((t) => t.type === "text/html")?.text;
-    const [to, cc] = ["To", "Cc"].map((name) => addressesAsked(name, headerOf(mime.headers, name)));
+    const [to, cc] = ["To", "Cc"].map((name) => headerOf(mime.headers, name)).map((value, i) => (value ? addressesAsked(["To", "Cc"][i]!, value) : []));
     const made = await this.#o.client.call("create_draft", {
       ...(answered ? { replyToMessageId: answered.id } : {}),
       to,

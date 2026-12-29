@@ -189,6 +189,8 @@ interface Args {
   // honest type. Latent since the file was written; surfaced 2026-07-29.
   to?: string | undefined;
   cc?: string | undefined;
+  /** Each `--to` and `--cc` as it was given, to be checked one by one. */
+  recipients: Array<{ flag: string; value: string }>;
   subject?: string | undefined;
   replace?: string | undefined;
   /** Delete every earlier version of this draft that the lingering check finds. */
@@ -240,7 +242,7 @@ export function parseArgs(argv: string[] = process.argv): Args {
   const googleAuthuser = authusers[0];
   if (googleAuthuser !== undefined && !GOOGLE_AUTHUSER_EMAIL.test(googleAuthuser)) throw new Error(`--google-authuser ${JSON.stringify(googleAuthuser)} is not an email address\n${USAGE}`);
   return {
-    account, body, from, replyTo: get("reply-to"), to: get("to"), cc: repeated("cc", "an address").join(", ") || undefined, subject: get("subject"), replace: get("replace"),
+    account, body, from, replyTo: get("reply-to"), to: repeated("to", "an address").join(", ") || undefined, cc: repeated("cc", "an address").join(", ") || undefined, recipients: (["to", "cc"] as const).flatMap((flag) => repeated(flag, "an address").map((value) => ({ flag: `--${flag}`, value }))), subject: get("subject"), replace: get("replace"),
     pruneSuperseded: argv.includes("--prune-superseded"), html: get("html"), attach,
     githubRepo, githubReaders, githubAccessOk, noGithubAccessNote: argv.includes("--no-github-access-note"), googleAuthuser,
   };
@@ -1120,13 +1122,10 @@ export function encodeHeaderValueAsRfc2047EncodedWordIfNonAscii(headerValue: str
  */
 const RFC5322_SPECIALS = /[()<>[\]:;@\\,."]/;
 
-/** Split an address list on the commas that separate mailboxes, not those inside quotes or `<…>`. */
-export const splitAddressList = (value: string): string[] => entriesOf(value).map((entry) => entry.text);
-
 /**
  * Write every mailbox of an address header so its display name is valid RFC 5322: a name holding a
  * special (a period, a comma) is put in quotes, with backslash and `"` escaped; names already quoted, plain
- * names and bare addresses are left as they are.
+ * names and bare addresses are left as they are. A comment behind an address is left out.
  *
  * Why (2026-11-28): `From: Dr. Example W. Name Inc. <…@gmail.com>` sent through smtp.gmail.com left
  * WITHOUT a DKIM signature, and gmail.com receivers rejected it, "550 5.7.30 Your email has been blocked
@@ -1134,12 +1133,9 @@ export const splitAddressList = (value: string): string[] => entriesOf(value).ma
  * (`d=gmail.com`) and passed dkim, spf and dmarc.
  */
 export function formatAddressHeader(value: string): string {
-  return splitAddressList(value)
-    .map((mailbox) => {
-      const m = mailbox.match(/^(.*?)\s*<([^<>]*)>$/s);
-      if (!m) return mailbox;
-      const name = m[1].trim();
-      const addr = m[2].trim();
+  return entriesOf(value)
+    .map(({ name, address: addr }) => {
+      if (name === undefined) return addr;
       if (!name) return `<${addr}>`;
       if (/^"(?:[^"\\]|\\.)*"$/.test(name) || !RFC5322_SPECIALS.test(name)) return `${name} <${addr}>`;
       return `"${name.replace(/[\\"]/g, (c) => `\\${c}`)}" <${addr}>`;
@@ -1536,7 +1532,7 @@ if (import.meta.main) {
   try {
     args = parseArgs();
     // Before anything is asked or made: a recipient that is not certain ends it here.
-    for (const [flag, asked] of [["--to", args.to], ["--cc", args.cc], ["--from", args.from]] as const) if (asked) addressesAsked(flag, asked, formatAddressHeader(asked));
+    for (const { flag, value } of [...args.recipients, { flag: "--from", value: args.from }]) addressesAsked(flag, value, formatAddressHeader);
     let rawBody = await Bun.file(args.body).text();
     // Google account step: Google web-app links open in the --google-authuser account (not with --html, which is verbatim).
     if (args.googleAuthuser !== undefined) {
@@ -1609,10 +1605,11 @@ if (import.meta.main) {
   if (!subject) throw new Error("no --subject and no --reply-to to derive it from");
 
   const to = args.to ?? inheritedTo;
-  if (inheritedTo && !args.to) addressesAsked("the message that is answered (pass --to)", inheritedTo, formatAddressHeader(inheritedTo));
+  if (inheritedTo && !args.to) addressesAsked("the message that is answered (pass --to)", inheritedTo, formatAddressHeader);
   if (!to && !args.cc) {
     throw new Error("draft would have no recipient: pass --to (or --cc), or --reply-to a message whose sender can be inherited");
   }
+  if (!to) console.error("NOTE: this draft has no recipient in To, only in Cc.");
 
   const mime = buildMime(
     {

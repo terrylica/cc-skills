@@ -8,10 +8,17 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { mailboxes, standsIn } from "./gmail-cli/lib/addresses.ts";
+import { buildMime, formatAddressHeader } from "./gmail-draft.ts";
+import { addressesAsked, mailboxes, standsIn } from "./gmail-cli/lib/addresses.ts";
 import { DropRules } from "./gmail-cli/lib/drop-rules.ts";
+import { createDraft } from "./gmail-cli/lib/gmail-drafts.ts";
+import type { McpClient } from "./gmail-cli/lib/google-mcp-client.ts";
+import { McpMailbox } from "./gmail-cli/lib/google-mcp.ts";
 import { headersArePrivate, listOf, textIsPrivate } from "./gmail-cli/lib/private-addresses.ts";
 import { startFakeGmail, type Msg } from "./testing/fake-gmail.ts";
+import { withoutStandardSettings } from "./testing/no-settings.ts";
+
+withoutStandardSettings();
 
 setDefaultTimeout(30_000);
 const g = startFakeGmail({ subject: "Quiet matter", date: Date.now() - 48 * 3_600_000 });
@@ -104,14 +111,12 @@ describe.each(ROUTES)("a draft on the route %s", (route) => {
         "<ann@example.net> bob@example.net",
         "<ann@example.net> <bob@example.net>",
         "ann@example.net; bob@example.net",
-        "mailto:ann@example.net",
         "ann@bob@example.net",
         "ann@example..net",
         "@example.net",
         '"Ann <ann@example.net>',
         "ann(at)example.net",
         "ann@example.net (Ann",
-        "ann@example.net\r\nBcc: bob@example.net",
         // A forgotten comma: only one of the two would get the draft.
         "ann@example.net Bob <bob@example.net>",
         "Ann ann@example.net Bob <bob@example.net>",
@@ -121,7 +126,7 @@ describe.each(ROUTES)("a draft on the route %s", (route) => {
         "<bob@example.net> Office",
         '<bob@example.net> "Office"',
         "Bob <bob@example.net> (Office) ann@example.net",
-        "ann@example.net: Bob <bob@example.net>;",
+        "=?UTF-8?Q?Doe,_Ann?= <ann@example.net>",
       ];
       // All at once in one run each would take long; the good ones around them must not help.
       const results = await Promise.all(bad.map(async (to) => [to, await run(args(`eve@example.net, ${to}`, "dan@example.net"))] as const));
@@ -154,9 +159,35 @@ describe.each(ROUTES)("a draft on the route %s", (route) => {
       expect([g.requests, g.drafts]).toEqual([[], []]);
       expect((await run(args("ann@xn--bcher-kva.example", "dan@example.net"))).code).toBe(0);
     });
+    test("a group, and any other colon outside of quotes, comments and encoded names, is refused with a sentence that says what to do", async () => {
+      account(route);
+      const groups = ["Team: b@example.net;", "Ann <ann@example.net> Team: b@example.net;", "undisclosed-recipients:;", "ann@example.net, Team: Bob <b@example.net>, c@example.net;", "ann@example.net: Bob <bob@example.net>;", "mailto:ann@example.net", "Re: Ann <ann@example.net>"];
+      const results = await Promise.all(groups.map(async (to) => [to, await run(args(to, "dan@example.net"))] as const));
+      for (const [to, r] of results) expect([to, r.code, r.stderr.includes("one by one"), r.stdout]).toEqual([to, 1, true, ""]);
+      expect([g.requests, g.drafts]).toEqual([[], []]);
+      const r = await run(args(`"Team: x" <a@example.net>, Bo (Office: west) <b@example.net>, =?UTF-8?Q?Team:_x?= <c@example.net>`, "dan@example.net"));
+      expect([r.code, r.stderr.includes("REFUSED")]).toEqual([0, false]);
+      expect(mailboxes(headerOf(g.drafts[0]!.msg, "To")).addresses).toEqual(["a@example.net", "b@example.net", "c@example.net"]);
+    });
+    test("a folded line is unfolded and the quotes of a name stay; any other line break is refused", async () => {
+      account(route);
+      for (const to of ['"Doe, Ann"\r\n <ann@example.net>', '"Doe, Ann"\r\n\t<ann@example.net>', '"Doe, Ann"\n <ann@example.net>', '"Doe,\r\n Ann" <ann@example.net>', '"Doe, Ann" <ann@example.net> (B\u00fcro)']) {
+        g.reset();
+        const r = await run(args(to, "dan@example.net"));
+        expect([to, r.code, r.stderr.includes("REFUSED")]).toEqual([to, 0, false]);
+        const stored = headerOf(g.drafts[0]!.msg, "To");
+        expect(mailboxes(stored)).toEqual({ addresses: ["ann@example.net"], unread: [], certain: true });
+        if (route === "direct") expect([to, stored]).toEqual([to, '"Doe, Ann" <ann@example.net>']);
+      }
+      g.reset();
+      const broken = ["ann@example.net\r\nBcc: bob@example.net", "ann@example.net,\nbob@example.net", "ann@example.net\r\n\r\n text", "ann@example.net\rBcc: bob@example.net", "ann@example.net\n", '"Ann\r\nBcc: x" <ann@example.net>'];
+      const results = await Promise.all(broken.map(async (to) => [to, await run(args(to, "dan@example.net"))] as const));
+      for (const [to, r] of results) expect([to, r.code, r.stderr.includes("line break"), r.stdout]).toEqual([to, 1, true, ""]);
+      expect([g.requests, g.drafts]).toEqual([[], []]);
+    });
     test("a list that names nobody is refused, and never reported as asked", async () => {
       account(route);
-      for (const to of ["undisclosed-recipients:;", "Team: ;", ", ,", "(nobody)"]) {
+      for (const to of [" ", " \t ", "\r\n ", ", ,", "(nobody)"]) {
         const r = await run(args(to, "dan@example.net"));
         expect([to, r.code, r.stderr.includes("names no recipient"), r.all.includes(AS_ASKED)]).toEqual([to, 1, true, false]);
       }
@@ -167,9 +198,23 @@ describe.each(ROUTES)("a draft on the route %s", (route) => {
   test("a copy to nobody is refused too, and a draft with a copy alone is made", async () => {
     account(route);
     const builder = MAKERS["the draft builder"]!;
-    expect((await run(builder("ann@example.net", "undisclosed-recipients:;"))).code).toBe(1);
-    expect(g.drafts).toEqual([]);
-    expect((await run(builder("", "dan@example.net").filter((x, i, all) => x !== "--to" && all[i - 1] !== "--to"))).code).toBe(0);
+    for (const [to, cc] of [["ann@example.net", " "], ["ann@example.net", "undisclosed-recipients:;"], [" ", "dan@example.net"], ["", "dan@example.net"]] as const) expect([to, cc, (await run(builder(to, cc))).code]).toEqual([to, cc, 1]);
+    expect((await run([...builder("ann@example.net", " "), "--cc", "dan@example.net"])).code).toBe(1);
+    const withoutTo = builder("", "dan@example.net").filter((x, i, all) => x !== "--to" && all[i - 1] !== "--to");
+    // The flag at the end, without its value.
+    expect((await run([...withoutTo, "--to"])).code).toBe(1);
+    expect([g.requests, g.drafts]).toEqual([[], []]);
+    const r = await run(withoutTo);
+    expect([r.code, r.stderr.includes("no recipient in To")]).toEqual([0, true]);
+    expect((await run(builder("ann@example.net", "dan@example.net"))).stderr).not.toContain("no recipient in To");
+  });
+
+  test("--to given twice loses nobody: the builder takes both, the CLI refuses", async () => {
+    account(route);
+    const twice = (name: string) => run([...MAKERS[name]!("ann@example.net", "dan@example.net"), "--to", "bob@example.net"]);
+    expect([(await twice("gmail draft")).code, g.requests, g.drafts]).toEqual([1, [], []]);
+    expect((await twice("the draft builder")).code).toBe(0);
+    expect(mailboxes(headerOf(g.drafts[0]!.msg, "To")).addresses).toEqual(["ann@example.net", "bob@example.net"]);
   });
 
   test("a reply goes to the sender's address exactly as it stands, and is refused when that cannot be read", async () => {
@@ -270,6 +315,85 @@ test("what a header holds, by RFC 5322", () => {
 test("the second look at stored recipients goes by the letters asked for, not by how a header is read", () => {
   const asked = "Test <'t.hooft@example.net>, 'ann@example.net', bob@example.net";
   expect(["'t.hooft@example.net", "t.hooft@example.net", "ann@example.net", "'ann@example.net", "bob@example.net", "ob@example.net", "bob@example.ne"].map((a) => standsIn(a, asked))).toEqual([true, false, true, false, true, false, false]);
+});
+
+describe("every list built from these names, addresses and separators holds exactly its addresses, or is refused before any request", () => {
+  const CODED = "=?UTF-8?Q?Team:_x@example.org?=";
+  const NAMES: Array<(a: string) => string> = [
+    (a) => a,
+    (a) => `<${a}>`,
+    (a) => `Ann Doe <${a}>`,
+    (a) => `"Doe, Ann" <${a}>`,
+    (a) => `"x@example.org" <${a}>`,
+    (a) => `Jörg <${a}>`,
+    (a) => `"Zoë; X" <${a}> (Büro)`,
+    (a) => `🎉 Party <${a}>`,
+    (a) => `${CODED} <${a}>`,
+    (a) => `"Doe, Ann"\r\n\t<${a}>`,
+  ];
+  const ADDRESSES = ["ann@example.net", "'t.hooft@example.net", '"a,b"@example.net', "bob+x@mail.example.org"];
+  const GOOD = [",", ", ", ",\r\n ", "\n\t, "];
+  const BAD = [" ", "; ", ";", "\r\n ", "\n", ",\r\n", ", Team: ", " Team: ", "\r\nBcc: ", " and "];
+  const lists = NAMES.flatMap((one, i) =>
+    NAMES.flatMap((two, j) =>
+      [...GOOD, ...BAD].map((sep, k) => {
+        const [a, b, c] = [0, 1, 2].map((n) => ADDRESSES[(i + j + k + n) % ADDRESSES.length]!) as [string, string, string];
+        // The third address stands after a good comma, so that a fault in the middle is not saved by its neighbours.
+        return { to: `${one(a)}${sep}${two(b)}, ${c}`, holds: [a, b, c], good: GOOD.includes(sep) };
+      }),
+    ),
+  );
+  /** The addresses of a header, read by nothing of ours: each is taken out once, and no at sign may be left. */
+  const leftOf = (header: string, holds: string[]) => {
+    let rest = header.replace(/\r\n(?=[ \t])/g, "").replace(/=\?[^?]+\?[BQ]\?[^?]*\?=/g, "").replaceAll('"x@example.org"', "");
+    for (const a of holds) {
+      if (!rest.includes(a)) return `without ${a}`;
+      rest = rest.replace(a, "");
+    }
+    return rest.includes("@") ? rest : "";
+  };
+  type Sent = { header: string } | { args: { to: string[]; cc?: string[] } };
+  const outcome = async (make: (sent: Sent[]) => Promise<unknown>) => {
+    const sent: Sent[] = [];
+    try {
+      await make(sent);
+      return { sent, refused: false };
+    } catch (e) {
+      expect((e as Error).message).toStartWith("REFUSED: --to ");
+      return { sent, refused: true };
+    }
+  };
+  const headerIn = (raw: string) => Buffer.from(raw, "base64url").toString("utf-8").split(/\r\n(?![ \t])/).filter((l) => /^(?:to|cc|bcc):/i.test(l)).join("|").replace(/^To: /, "");
+  type Client = Parameters<typeof createDraft>[0];
+  const direct = (sent: Sent[]) => ({ users: { drafts: { create: async (p: { requestBody: { message: { raw: string } } }) => (sent.push({ header: headerIn(p.requestBody.message.raw) }), { data: { id: "r1", message: { id: "m", threadId: "t" } } }) } } }) as unknown as Client;
+  const google = (sent: Sent[]) =>
+    new McpMailbox({
+      kind: "personal",
+      list: null,
+      client: { call: async (tool: string, args: { to: string[] }) => (tool === "create_draft" && sent.push({ args }), tool === "create_draft" ? { id: "r1", threadId: "t" } : {}) } as unknown as McpClient,
+    });
+  const mail = (to: string) => ({ to, subject: "s", body: "b" });
+  const built = (to: string) => {
+    addressesAsked("--to", to, formatAddressHeader);
+    return Buffer.from(buildMime({ From: "me@example.net", To: formatAddressHeader(to), Subject: "s" }, "b", "<p>b</p>")).toString("base64url");
+  };
+  const PATHS: Record<string, (to: string) => (sent: Sent[]) => Promise<unknown>> = {
+    "gmail draft, direct": (to) => (sent) => createDraft(direct(sent), mail(to)),
+    "gmail draft, google-mcp": (to) => (sent) => createDraft(google(sent).client(), mail(to)),
+    "the draft builder, direct": (to) => async (sent) => sent.push({ header: headerIn(built(to)) }),
+    "the draft builder, google-mcp": (to) => async (sent) => google(sent).writeDraft({ raw: built(to) }),
+  };
+  test.each(Object.entries(PATHS))("%s", async (_name, path) => {
+    expect(lists.length).toBeGreaterThan(1000);
+    for (const { to, holds, good } of lists) {
+      const { sent, refused } = await outcome(path(to));
+      expect([to, refused, sent.length]).toEqual([to, !good, good ? 1 : 0]);
+      for (const s of sent) {
+        if ("args" in s) expect([to, s.args.to, s.args.cc]).toEqual([to, holds, undefined]);
+        else expect([to, leftOf(s.header, holds)]).toEqual([to, ""]);
+      }
+    }
+  });
 });
 
 test("on Google's route a stored draft with another recipient is not called as asked", async () => {
