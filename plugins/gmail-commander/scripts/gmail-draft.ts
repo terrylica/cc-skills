@@ -145,7 +145,10 @@ import {
   PRIVATE_LIST_EXIT,
   PrivateMessageError,
   RunStoppedError,
+  ClosedLabelsError,
+  IncompleteAnswerError,
   UncheckedThreadError,
+  assertStillOpen,
   assertMessageNotPrivate,
   gmailHttpError,
   gmailJson,
@@ -160,7 +163,8 @@ import {
 } from "./gmail-cli/lib/private-addresses.ts";
 import { getTokenPath } from "./gmail-cli/lib/config.ts";
 import { RouteCannotError, oldDraftStays, openMcpMailbox, type McpMailbox } from "./gmail-cli/lib/google-mcp.ts";
-import { RouteConfigError, routeOf } from "./gmail-cli/lib/route.ts";
+import { ClosedLabels } from "./gmail-cli/lib/closed-labels.ts";
+import { RouteConfigError, closedLabelsOf, routeOf } from "./gmail-cli/lib/route.ts";
 import { GITHUB_LOGIN, GITHUB_REPO_SLUG, prepareGithubLinks } from "./github-links.ts";
 import { bodyBlockLines, findBulletedGreetings, findListProblems, isQuoteBlock, listItemFlags, QUOTE_LINE_PATTERN } from "./body-lists.ts";
 import { addGoogleAuthuser, GOOGLE_AUTHUSER_EMAIL } from "./google-authuser.ts";
@@ -383,6 +387,19 @@ export interface Connection {
   mailbox?: McpMailbox;
 }
 
+/** What the closed labels need to know, over the REST paths. */
+const labelAnswers = (call: Call) => ({
+  all: async () => ((await call(`labels?fields=${encodeURIComponent("labels(id,name)")}`)).labels ?? []) as Array<{ id: unknown; name: unknown }>,
+  sent: async () => {
+    const found: Record<string, unknown> = await call(`messages?labelIds=SENT&includeSpamTrash=true&maxResults=1&fields=${encodeURIComponent("messages(id)")}`).catch((e: unknown) => {
+      if (e instanceof IncompleteAnswerError && e.noContent) return {}; // no sent message
+      throw e;
+    });
+    const [m] = (found.messages ?? []) as Array<{ id: string }>;
+    return m ? [await call(`messages/${m.id}?format=minimal&fields=${encodeURIComponent("id,labelIds")}`)] : [];
+  },
+});
+
 /** Sign in to an account and reach it over the route its settings name (gmail-cli/lib/route.ts). */
 export async function connect(account: string, list: PrivateAddresses | null): Promise<Connection> {
   const route = routeOf(account); // before the sign-in, so that a broken setting sends nothing
@@ -392,7 +409,8 @@ export async function connect(account: string, list: PrivateAddresses | null): P
     return { call: (path, method, body) => mailbox.rest(path, method, body), source: mailbox.source, mailbox };
   }
   const call: Call = (path, method, body) => api(at, path, method, body);
-  return { call, source: restThreadSource(call) };
+  const names = closedLabelsOf(account);
+  return { call, source: restThreadSource(call, names.length > 0 ? new ClosedLabels(names, labelAnswers(call)) : undefined) };
 }
 
 // ── body conversion ──
@@ -1514,7 +1532,7 @@ if (import.meta.main) {
   // A fault of the route (its setting, the day's limit, something Google cannot do) is one sentence, not a trace.
   process.on("uncaughtException", (e) => {
     const plain = e instanceof RunStoppedError || e instanceof RouteCannotError || e instanceof RouteConfigError;
-    const refused = e instanceof PrivateMessageError || e instanceof UncheckedThreadError; // --replace of a draft that may not be read
+    const refused = e instanceof PrivateMessageError || e instanceof UncheckedThreadError || e instanceof ClosedLabelsError; // --replace of a draft that may not be read
     console.error(plain || refused ? e.message : e);
     process.exit(refused ? e.exitCode : 1);
   });
@@ -1586,6 +1604,7 @@ if (import.meta.main) {
       `messages/${args.replyTo}?format=metadata&metadataHeaders=Message-ID&metadataHeaders=References&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=Reply-To`,
     );
     const hs = Object.fromEntries(((m.payload as { headers: Array<{ name: string; value: string }> }).headers ?? []).map((h) => [h.name.toLowerCase(), h.value]));
+    await assertStillOpen(source, m, privateList);
     threadId = m.threadId as string;
     mailbox?.answering(args.replyTo);
     inReplyTo = hs["message-id"];
@@ -1721,7 +1740,7 @@ if (import.meta.main) {
     // Only drafts outside private threads are ever printed or deleted; the rest are counted.
     const found = { superseded: await withoutPrivateThreads(raw.superseded, screenThreads), related: await withoutPrivateThreads(raw.related, screenThreads) };
     const withheld = all.filter((d) => d.private && d.id !== stored.id).length + raw.superseded.length - found.superseded.length + raw.related.length - found.related.length;
-    if (withheld > 0) console.error(withheldLine(withheld, "draft") + " They are neither listed nor pruned here.");
+    if (withheld > 0) console.error(withheldLine(withheld, "draft", !!source.closed) + " They are neither listed nor pruned here.");
     related = found.related;
     if (args.pruneSuperseded && mailbox) {
       superseded = found.superseded;

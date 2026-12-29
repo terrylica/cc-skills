@@ -11,6 +11,10 @@
  *
  *   { "my-personal-account": { "route": "google-mcp", "requests_a_day": 50000 } }
  *
+ * Either route can carry closed labels: a conversation with one of them is never shown (closed-labels.ts):
+ *
+ *   { "my-work-account": { "route": "direct", "closed_labels": ["Owner only", "Projects/Quiet"] } }
+ *
  * No file, or an account it does not name: direct. A file that cannot be read or holds anything else
  * stops every program, because the wrong route could break Google's terms for that account.
  *
@@ -34,6 +38,8 @@ interface Setting {
   route: Route;
   /** Google's limit for the project of this account. */
   limit: number;
+  /** Names of labels, as Gmail writes them. */
+  closed: readonly string[];
 }
 
 /** The names in the routes file: each is also the name of a sign-in file, so a path or odd sign is a mistake. */
@@ -51,11 +57,13 @@ function sameSignIn(a: string, b: string): boolean {
 }
 
 function settingOf(v: unknown): Setting | undefined {
-  if (ROUTES.includes(v as Route)) return { route: v as Route, limit: DAY_LIMIT };
+  if (ROUTES.includes(v as Route)) return { route: v as Route, limit: DAY_LIMIT, closed: [] };
   if (typeof v !== "object" || v === null || Array.isArray(v)) return undefined;
-  const { route, requests_a_day: limit, ...more } = v as { route?: unknown; requests_a_day?: unknown };
-  if (route !== "google-mcp" || !Number.isSafeInteger(limit) || (limit as number) < LEAST_LIMIT || Object.keys(more).length > 0) return undefined;
-  return { route, limit: limit as number };
+  const { route, requests_a_day: limit, closed_labels: closed, ...more } = v as { route?: unknown; requests_a_day?: unknown; closed_labels?: unknown };
+  if (!ROUTES.includes(route as Route) || (limit === undefined && closed === undefined) || Object.keys(more).length > 0) return undefined;
+  if (limit !== undefined && (route !== "google-mcp" || !Number.isSafeInteger(limit) || (limit as number) < LEAST_LIMIT)) return undefined;
+  if (closed !== undefined && (!Array.isArray(closed) || closed.length === 0 || !closed.every((name) => typeof name === "string" && name.trim() !== ""))) return undefined;
+  return { route: route as Route, limit: (limit as number | undefined) ?? DAY_LIMIT, closed: (closed as string[] | undefined) ?? [] };
 }
 
 function readRoutes(): Record<string, Setting> {
@@ -82,23 +90,31 @@ function readRoutes(): Record<string, Setting> {
     if (seen.has(account.toLowerCase())) throw new RouteConfigError(`${path}: names ${account} twice, with other capitals`);
     seen.add(account.toLowerCase());
     const setting = settingOf(route);
-    if (!setting) throw new RouteConfigError(`${path}: the route of ${account} must be one of: ${ROUTES.join(", ")}; or {"route": "google-mcp", "requests_a_day": N} with a whole number from ${LEAST_LIMIT} up`);
+    if (!setting) throw new RouteConfigError(`${path}: the route of ${account} must be one of: ${ROUTES.join(", ")}; or {"route": "google-mcp", "requests_a_day": N} with a whole number from ${LEAST_LIMIT} up; or {"route": ..., "closed_labels": ["name of a label", ...]}`);
     out[account] = setting;
   }
   return out;
 }
 
-export function routeOf(account: string): Route {
+/** Whether an account differs from one that the file does not name. */
+const isSpecial = (s: Setting) => s.route === "google-mcp" || s.closed.length > 0;
+
+function settingFor(account: string): Setting | undefined {
   const routes = readRoutes();
-  if (Object.hasOwn(routes, account)) return routes[account]!.route;
-  // Written another way, the name would miss the route and still use that account's sign-in.
-  const meant = Object.keys(routes).find((a) => routes[a]!.route === "google-mcp" && sameSignIn(a, account));
-  if (meant) throw new RouteConfigError(`this is the sign-in of ${meant}, which uses Google's MCP connection: name the account ${meant}`);
-  return "direct";
+  if (Object.hasOwn(routes, account)) return routes[account];
+  // Written another way, the name would miss the setting and still use that account's sign-in.
+  const meant = Object.keys(routes).find((a) => isSpecial(routes[a]!) && sameSignIn(a, account));
+  if (meant) throw new RouteConfigError(`this is the sign-in of ${meant}, which ${routes[meant]!.route === "google-mcp" ? "uses Google's MCP connection" : "has closed labels"}: name the account ${meant}`);
+  return undefined;
 }
 
-/** Whether any account uses Google's MCP server: a tool that was not told the account must then ask for it. */
-export const anyGoogleMcp = (): boolean => Object.values(readRoutes()).some((s) => s.route === "google-mcp");
+export const routeOf = (account: string): Route => settingFor(account)?.route ?? "direct";
+
+/** The labels of this account whose conversations are never shown. */
+export const closedLabelsOf = (account: string): readonly string[] => settingFor(account)?.closed ?? [];
+
+/** Whether any account uses Google's MCP server or has closed labels: a tool that was not told the account must then ask for it. */
+export const anySpecialAccount = (): boolean => Object.values(readRoutes()).some(isSpecial);
 
 /** The requests a day that Google allows the project of this account. */
 export function dayLimitOf(account: string): number {

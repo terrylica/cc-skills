@@ -22,7 +22,8 @@ export interface Msg {
   files?: Array<{ filename: string; type: string; content: string }>;
   /** Further headers, such as Delivered-To. */
   more?: Record<string, string>;
-  labels?: string[];
+  /** Label ids, INBOX when not set, and for a draft DRAFT beside them; `null`: Gmail leaves the list out. */
+  labels?: string[] | null;
   /** Instead of the payload made from `body` or `html`; its headers are added when it has none. */
   payload?: Record<string, unknown>;
 }
@@ -77,6 +78,15 @@ export interface McpBehaviour {
   mailbox?: string;
 }
 
+const MAILBOX_LABELS: Array<{ id: string; name: string }> = [{ id: "Label_7", name: "Board Prep" }];
+
+/** The label ids that Gmail gives for a message; none at all is a list left out. */
+export function labelIdsOf(m: Msg, drafts: Array<{ msg: Msg }>): { labelIds?: string[] } {
+  if (m.labels === null) return {};
+  const ids = [...(m.labels ?? ["INBOX"]), ...(drafts.some((d) => d.msg === m) ? ["DRAFT"] : [])];
+  return ids.length > 0 ? { labelIds: ids } : {};
+}
+
 const none = () => new Response(null, { status: 204 });
 
 export type FakeGmail = ReturnType<typeof startFakeGmail>;
@@ -88,6 +98,8 @@ export function startFakeGmail(defaults: { subject: string; date: number }) {
     drafts: [] as Array<{ id: string; msg: Msg }>,
     /** Attachment contents by id. */
     files: {} as Record<string, string>,
+    /** The labels of the mailbox. */
+    labels: MAILBOX_LABELS,
     failing: undefined as Failing | undefined,
     /** Change an answer before it is sent; `what` as in Failing, or the path. Nothing returned: as it is; a string or a Response is sent as such. */
     change: undefined as ((what: string, answer: Json, url: URL) => unknown) | undefined,
@@ -104,13 +116,13 @@ export function startFakeGmail(defaults: { subject: string; date: number }) {
     },
     /** Back to an empty mailbox that answers everything. */
     reset() {
-      Object.assign(g, { msgs: [], drafts: [], files: {}, failing: undefined, change: undefined, mcp: {}, atOnce: Number.POSITIVE_INFINITY });
+      Object.assign(g, { msgs: [], drafts: [], files: {}, labels: MAILBOX_LABELS, failing: undefined, change: undefined, mcp: {}, atOnce: Number.POSITIVE_INFINITY });
       g.forget();
     },
     stop: () => server.stop(true),
   };
 
-  const shape = (m: Msg, format: string): Json => {
+  const shape = (m: Msg, format: string, fields: string | null = null): Json => {
     const text = m.html ?? m.body ?? defaults.subject;
     const headers = (m.payload?.headers as Json[] | undefined) ?? [
       { name: "From", value: m.from ?? "Ann <ann@example.net>" },
@@ -125,6 +137,8 @@ export function startFakeGmail(defaults: { subject: string; date: number }) {
     return {
       id: m.id,
       threadId: m.thread ?? "t",
+      // Only for a request that asks for them, as Gmail does.
+      ...(!fields || /\blabelIds\b/.test(fields) ? labelIdsOf(m, g.drafts) : {}),
       ...(m.date === null ? {} : { internalDate: String(m.date ?? defaults.date) }),
       snippet: m.html || m.payload ? "see below" : text.slice(0, 60),
       payload: format === "full" ? { ...content, headers } : { headers },
@@ -132,7 +146,7 @@ export function startFakeGmail(defaults: { subject: string; date: number }) {
   };
   const all = () => [...g.msgs, ...g.drafts.map((d) => d.msg).filter((m) => !g.msgs.includes(m))];
 
-  const answer = async (req: Request, kind: string, id: string | undefined, rest: string[], format: string, rfc: string | undefined): Promise<Json | null> => {
+  const answer = async (req: Request, kind: string, id: string | undefined, rest: string[], format: string, rfc: string | undefined, query: URLSearchParams): Promise<Json | null> => {
     if (req.method === "POST") {
       const message = ((await req.json()) as Json).message;
       const n = `${g.requests.length}`.padStart(13, "9");
@@ -140,17 +154,19 @@ export function startFakeGmail(defaults: { subject: string; date: number }) {
       g.drafts.push({ id: `r${n}`, msg });
       return { id: `r${n}`, message: { id: msg.id, threadId: msg.thread } };
     }
+    const fields = query.get("fields");
+    if (kind === "labels") return { labels: g.labels };
     if (kind === "drafts") {
       const drafts = g.drafts.map((d) => ({ id: d.id, message: { id: d.msg.id, threadId: d.msg.thread ?? "t" } }));
       if (!id) return { drafts };
       const d = g.drafts.find((x) => x.id === id);
       return d ? { id, message: shape(d.msg, format) } : null;
     }
-    if (kind === "threads") return { messages: all().filter((m) => (m.thread ?? "t") === id).map((m) => shape(m, format)) };
-    if (kind === "messages" && !id) return { messages: g.msgs.filter((m) => !rfc || m.id === rfc).map((m) => ({ id: m.id, threadId: m.thread ?? "t" })) };
+    if (kind === "threads") return { messages: all().filter((m) => (m.thread ?? "t") === id).map((m) => shape(m, format, fields)) };
+    if (kind === "messages" && !id) return { messages: g.msgs.filter((m) => (!rfc || m.id === rfc) && (query.get("labelIds") !== "SENT" || m.labels?.includes("SENT"))).map((m) => ({ id: m.id, threadId: m.thread ?? "t" })) };
     if (rest[0] === "attachments") return { data: Buffer.from(g.files[rest[1]!] ?? "").toString("base64url") };
     const m = all().find((x) => x.id === id);
-    return m ? shape(m, format) : null;
+    return m ? shape(m, format, fields) : null;
   };
 
   const server = Bun.serve({
@@ -181,7 +197,7 @@ export function startFakeGmail(defaults: { subject: string; date: number }) {
           g.drafts = g.drafts.filter((d) => d.id !== id);
           return none();
         }
-        const plain = await answer(req, kind, id, rest, format, rfc);
+        const plain = await answer(req, kind, id, rest, format, rfc, url.searchParams);
         if (!plain) return Response.json({ error: { code: 404, message: "Not Found" } }, { status: 404 });
         const sent = g.change?.(what, plain, url) ?? plain;
         if (sent instanceof Response) return sent;

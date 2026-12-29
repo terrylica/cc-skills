@@ -29,7 +29,7 @@ import {
   mailboxOf,
 } from "./lib/index.ts";
 import type { SavedImage, SavedAttachment } from "./lib/types.ts";
-import { PrivateListError, PrivateMessageError, UncheckedThreadError, httpReason, loadPrivateAddresses, probeMessageId } from "./lib/private-addresses.ts";
+import { ClosedLabelsError, PrivateListError, PrivateMessageError, UncheckedThreadError, httpReason, loadPrivateAddresses, probeMessageId } from "./lib/private-addresses.ts";
 
 /**
  * Resolve the email body from --body OR --body-file (mutually exclusive).
@@ -155,6 +155,9 @@ PRIVATE ADDRESSES:
   list, search, export and drafts leave the whole thread out and print only a
   count on stderr; read (and draft --reply-to) refuses with exit 5. An address
   with a cut-off time ("... before <UTC time>") is judged by headers only.
+  A line "visible-address owner@example.com" closes only where the address can be
+  read: through Google's connection, which hides headers of mail with files, it
+  does not leave such a conversation out by itself.
   A line "no-ai-domain example.com" adds the NO AI rule: a message to, from or
   copied to that domain (or a subdomain) whose subject says NO AI (also noai,
   NO-AI, NO_AI, full-width, next to Chinese text) is private the same way, and so
@@ -181,15 +184,25 @@ TWO ROUTES:
   the old one: the owner deletes it in Gmail.
   A search finds conversations and lists up to five messages of each. Google hides
   most headers of a message with attachments. So a thread with one is shown only
-  when every listed private address has a cut-off time and everything in the thread
-  came after the latest one. Files are named, never opened. A draft with a file is
-  not shown and hides its conversation.
+  when every listed private address has a cut-off time, or stands on a
+  visible-address line, and everything in the thread came after the latest
+  cut-off. Files are named, never opened. A draft with a file is not shown then
+  and hides its conversation.
   Google allows 5,000 requests a day, or what gmail-routes.json names for the
   account; the CLI stops before that and says so.
 
+CLOSED LABELS:
+  gmail-routes.json can also name labels that close mail, for either route:
+  { "<GMAIL_OP_UUID>": { "route": "direct", "closed_labels": ["Owner only"] } }.
+  A conversation in which any message, sent mail and drafts included, carries one
+  of them or a label below it is never shown: read and draft --reply-to exit 5,
+  and the others print how many conversations they left out. When a named label is
+  not in the mailbox, or labels cannot be read, nothing of the account is shown
+  (exit 7).
+
 EXIT CODES:
   0 ok · 1 error · 2 usage (exists) · 5 refused: private message · 6 private-address list unreadable
-  7 not shown: the thread could not be checked (try again)
+  7 not shown: the thread, or the account's closed labels, could not be checked
 
 ENVIRONMENT:
   GMAIL_OP_UUID     1Password item UUID for OAuth credentials (required)
@@ -515,7 +528,7 @@ async function main() {
         process.exit(1);
     }
   } catch (error) {
-    if (error instanceof PrivateMessageError || error instanceof UncheckedThreadError || error instanceof PrivateListError || error instanceof ProbeUsageError) {
+    if (error instanceof PrivateMessageError || error instanceof UncheckedThreadError || error instanceof ClosedLabelsError || error instanceof PrivateListError || error instanceof ProbeUsageError) {
       console.error(error.message);
       process.exit(error.exitCode);
     }

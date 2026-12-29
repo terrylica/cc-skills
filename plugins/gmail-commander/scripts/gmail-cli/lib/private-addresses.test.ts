@@ -366,6 +366,8 @@ describe("matching a message's headers", () => {
   test("gmail.com ignores dots in the local part, so does the screen", () => {
     const g = parsePrivateAddresses("no.such.person.example@gmail.com\n");
     expect(textIsPrivate("NoSuchPersonExample+x@googlemail.com", g)).toBe(true);
+    const { norm } = g.entries[0]!;
+    expect(textIsPrivate(norm.replace("nosuch", "no.such"), parsePrivateAddresses(`visible-address ${norm}`))).toBe(true);
   });
 
   test("an address another address merely contains does not match", () => {

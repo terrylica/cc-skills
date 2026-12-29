@@ -30,6 +30,11 @@
  *   the same messages is used again (`#recall`). What is shown then is judged again, from the answer it comes from. A
  *   search only names conversations and says whether a Message-ID is known; what they hold comes from get_thread alone.
  *
+ * CLOSED LABELS
+ *   The labels of a message are judged in every answer of get_thread: when a thread is read, and again in the last
+ *   look, which is also the answer that a stored verdict shows from. Google's list of drafts names no labels, so the
+ *   last look asks for each draft of the thread by itself.
+ *
  * MESSAGES WHOSE HEADERS GOOGLE HIDES (owner, 2026-12-28: new ones after every possible check, older ones hidden)
  *   A listed address could stand in a header that Google does not show, and no search finds it there (measured,
  *   docs/google-mcp-route.md). So the time decides: a thread with such a message is shown only when every
@@ -37,13 +42,17 @@
  *   Then no listed address can apply to them. A draft without a file is read whole and judged like any mail; one
  *   with a file is never cleared. What is visible still goes through the shared rules, and NO AI or the reply
  *   line hides the thread, because the hidden headers could name the company. What such a message answers stays
- *   unknown; the owner accepted that gap.
+ *   unknown; the owner accepted that gap. An address on a `visible-address` line does not count here at all: it closes
+ *   a thread only where it can be read.
  */
 import type { gmail_v1 } from "@googleapis/gmail";
 import { DayCount, McpClient, ToolRefusedError, type Tool } from "./google-mcp-client.ts";
+import { ClosedLabels } from "./closed-labels.ts";
 import { headerOf, readMime, type MimeFile, type MimeMessage } from "./mime.ts";
 import {
   ChangedError,
+  ClosedLabelError,
+  PrivateSnippetError,
   GmailHttpError,
   IncompleteAnswerError,
   NO_SUCH_MESSAGE,
@@ -55,6 +64,8 @@ import {
   referencedIds,
   screening,
   subjectIsPrivate,
+  textIsPrivate,
+  withClosedLabels,
   withInternalDate,
   type Header,
   type PrivateAddresses,
@@ -62,7 +73,7 @@ import {
   type ThreadVerdict,
   visiblyPrivate,
 } from "./private-addresses.ts";
-import { dayLimitOf } from "./route.ts";
+import { closedLabelsOf, dayLimitOf } from "./route.ts";
 import { VerdictStore, type ClearEntry } from "./verdict-store.ts";
 
 /** A message that Google's search does not find counts as not in the mailbox only when its answers are at least this old and their conversation is found. Measured live on 2026-12-28: 1.3 seconds. */
@@ -138,6 +149,8 @@ export interface MailboxOptions {
   list: PrivateAddresses | null;
   /** Verdicts of earlier runs; without one every conversation is checked in full. */
   store?: VerdictStore | undefined;
+  /** Those of the mailbox that a second check belongs to, so that the labels are asked for once in a run. */
+  closed?: ClosedLabels | undefined;
 }
 
 export class McpMailbox {
@@ -145,6 +158,7 @@ export class McpMailbox {
   readonly notes: string[] = [];
   readonly source: ThreadSource;
   readonly #o: MailboxOptions;
+  readonly #closed: ClosedLabels | undefined;
   /** Answers of this run by request. A failed one is forgotten, so that a retry asks again. */
   readonly #answers = new Map<string, Promise<unknown>>();
   readonly #threads = new Map<string, readonly Message[]>();
@@ -169,7 +183,10 @@ export class McpMailbox {
 
   constructor(options: MailboxOptions) {
     this.#o = options;
+    const names = options.list?.closedLabels ?? [];
+    this.#closed = options.closed ?? (names.length > 0 ? new ClosedLabels(names, { all: (again) => this.#labels(again), sent: () => this.#sentThread() }) : undefined);
     this.source = {
+      closed: this.#closed,
       slots: Number.POSITIVE_INFINITY, // the client limits its requests itself
       headers: async (threadId) => new Map((await this.#thread(threadId)).map((m) => [m.id, this.#screened(m)])),
       unseen: (threadId) => this.#unseen(threadId),
@@ -178,7 +195,7 @@ export class McpMailbox {
       ...(options.store && screening(options.list)
         ? { recall: (threadId: string, asked: Iterable<string>) => this.#recall(threadId, asked), remember: (threadId: string, v: ThreadVerdict) => this.#remember(threadId, v), decided: () => options.store!.save() }
         : {}),
-      snippets: async (threadId) => new Map((await this.#thread(threadId)).map((m) => [m.id, snippetOf(m)])),
+      snippets: async (threadId) => new Map((await this.#thread(threadId)).map((m) => [m.id, `${this.#snippets.get(m.id) ?? ""}\n${snippetOf(m)}`])),
       payloads: async (threadId) => new Map((await this.#thread(threadId)).map((m) => [m.id, payloadOf({ ...m, texts: [...m.texts, ...m.files.flatMap((f) => (f.text === undefined ? [] : [{ type: f.type, text: f.text }]))], files: [] })])),
       attachment: () => Promise.reject(new IncompleteAnswerError()), // no text is ever left to fetch by id
       threadOf: async (id) => (await this.#locate(id)).threadId,
@@ -196,11 +213,23 @@ export class McpMailbox {
     asked.catch(() => this.#answers.delete(key));
     return asked;
   }
+  /** Every snippet that Google gave for a message in this run. They are checked beside the text; what is shown is ours. */
+  #snippets = new Map<unknown, string>();
+  /** Keeps what any answer says about a message, wherever in it that stands: its snippet, and that it has labels. */
+  #note(v: unknown): void {
+    if (typeof v !== "object" || v === null) return;
+    const { id, messageId, snippet, labelIds } = v as Json;
+    const of = messageId ?? id; // a draft names both, and its own id is no message
+    if (text(snippet)) this.#snippets.set(of, `${this.#snippets.get(of) ?? ""}\n${text(snippet)}`);
+    this.#closed?.saw(of, labelIds);
+    for (const x of Object.values(v)) this.#note(x);
+  }
   /** A fresh answer that leaves nothing out, or it throws. */
   async #call(tool: Tool, args: Json): Promise<Json> {
     this.#asking++;
     try {
       const r = await this.#o.client.call(tool, args);
+      this.#note(r);
       if (omits(r)) throw new IncompleteAnswerError();
       return r;
     } finally {
@@ -226,6 +255,20 @@ export class McpMailbox {
       if (!pageToken) return out;
     }
     throw new IncompleteAnswerError();
+  }
+
+  /** All labels of the mailbox: the first answer of the run, or `again` a new one. */
+  async #labels(again = false): Promise<Array<{ id: unknown; name: unknown }>> {
+    return objects((await (again ? this.#call("list_labels", {}) : this.#ask("list_labels", {}))).labels).map((l) => ({ id: l.labelId, name: l.name }));
+  }
+  /** The messages of a conversation that holds a sent one. */
+  async #sentThread(): Promise<Json[]> {
+    const [t] = objects((await this.#call("search_threads", { query: "in:sent", pageSize: 1, view: "THREAD_VIEW_IDS_ONLY" })).threads);
+    return t ? objects((await this.#call("get_thread", { threadId: text(t.id), messageFormat: "METADATA_ONLY" })).messages) : [];
+  }
+  /** Throws when a received or sent message of the answer carries a closed label. */
+  async #assertOpen(t: Json): Promise<void> {
+    if (await this.#closed?.holds(objects(t.messages))) throw new ClosedLabelError();
   }
 
   /** The Drafts folder as it was first seen in this run: ids and threads only. */
@@ -340,11 +383,13 @@ export class McpMailbox {
   async #thread(threadId: string): Promise<readonly Message[]> {
     return this.#once(`thread ${threadId}`, async () => {
       let t = await this.#call("get_thread", { threadId, messageFormat: "METADATA_ONLY" });
+      await this.#assertOpen(t);
       let drafts: Json[] = [];
       if (!holdsNoDraft(t)) {
         this.#drafted.add(threadId);
         drafts = (await this.#drafts()).filter((d) => d.threadId === threadId); // before the thread, see #lastLook
         t = await this.#call("get_thread", { threadId, messageFormat: "METADATA_ONLY" });
+        await this.#assertOpen(t);
       }
       const messages = objects(t.messages);
       this.#held.set(threadId, heldBy(threadId, t, drafts));
@@ -362,7 +407,8 @@ export class McpMailbox {
   async #unchanged(threadId: string): Promise<void> {
     const judged = this.#threads.get(threadId);
     const links = (judged ?? []).flatMap((m) => referencedIds(m.headers)).flatMap((id) => [...(this.#leadsTo.get(id) ?? [])]);
-    await this.#lastLook(new Map([...(this.#rests.get(threadId) ?? []), ...[threadId, ...links].map((t) => [t, this.#held.get(t) ?? ""] as const)]));
+    const own = new Set([threadId, ...links]);
+    await this.#lastLook(threadId, new Map([...(this.#rests.get(threadId) ?? []), ...[...own].map((t) => [t, this.#held.get(t) ?? ""] as const)]), own);
     if (judged) this.#cleared.set(threadId, judged);
   }
 
@@ -373,16 +419,32 @@ export class McpMailbox {
    * a thread and counts them (measured 2026-12-28), so a messageCount that equals the messages returned says that there
    * is no draft and that none was held back. When it does not, the drafts are listed after the threads, and
    * messageCount can only fit when Google returned every message.
+   * A closed label in `own`, the conversation and those it links to, closes it. One in any other that a joint search
+   * found says nothing about this one, so it counts as a change.
    */
-  async #lastLook(rests: Map<string, string>): Promise<Map<string, Json>> {
+  async #lastLook(threadId: string, rests: Map<string, string>, own: Set<string>): Promise<Map<string, Json>> {
     const threads = new Map(await Promise.all([...rests.keys()].map(async (t) => [t, await this.#look(t)] as const)));
     const drafts = [...threads.values()].every(holdsNoDraft) ? [] : await this.#draftsNow();
     for (const [t, held] of rests) {
-      const own = drafts.filter((d) => d.threadId === t);
+      const inIt = drafts.filter((d) => d.threadId === t);
       const now = threads.get(t)!;
-      if (Number(now.messageCount) !== objects(now.messages).length + own.length || heldBy(t, now, own) !== held) throw new ChangedError();
+      if (this.#closed && ((await this.#closed.holds(objects(now.messages))) || (await this.#draftIsClosed(inIt)))) throw own.has(t) ? new ClosedLabelError() : new ChangedError();
+      if (Number(now.messageCount) !== objects(now.messages).length + inIt.length || heldBy(t, now, inIt) !== held) throw new ChangedError();
     }
+    // The last answers can bring a snippet that no answer had before. Those of the conversations it links to do not count.
+    for (const m of objects(threads.get(threadId)!.messages)) if (textIsPrivate(this.#snippets.get(m.id), this.#o.list)) throw new PrivateSnippetError();
     return threads;
+  }
+  /** Whether one of these listed drafts carries a closed label now. */
+  async #draftIsClosed(drafts: Json[]): Promise<boolean> {
+    const closed = await Promise.all(
+      drafts.map(async (d) => {
+        const now = await this.#call("get_draft", { draftId: text(d.id), messageFormat: "METADATA_ONLY" });
+        if (now.id !== d.id || now.messageId !== d.messageId) throw new ChangedError();
+        return this.#closed!.draftHolds(now);
+      }),
+    );
+    return closed.includes(true);
   }
   /** The last looks that wait for a quiet moment, so that conversations which rest on the same one share it. */
   #looks = new Map<string, PromiseWithResolvers<Json>>();
@@ -395,8 +457,9 @@ export class McpMailbox {
   }
   /** For the one fresh check after a change: a mailbox that knows nothing yet and clears for this one. */
   #again(): ThreadSource {
-    const next = new McpMailbox(this.#o);
+    const next = new McpMailbox({ ...this.#o, closed: this.#closed });
     next.#cleared = this.#cleared;
+    next.#snippets = this.#snippets;
     next.#second = true;
     return next.source;
   }
@@ -539,8 +602,11 @@ export class McpMailbox {
   /** Whether a conversation that a joint search found may be linked to: the header rules, asked once in a run. */
   #mayBeLinked(threadId: string): Promise<boolean> {
     return this.#once(`linked ${threadId}`, async () => {
-      const messages = await this.#thread(threadId);
-      if (messages.some((m) => headersArePrivate(this.#screened(m), this.#o.list))) return false;
+      const messages = await this.#thread(threadId).catch((e: unknown) => {
+        if (e instanceof ClosedLabelError) return undefined;
+        throw e;
+      });
+      if (!messages || messages.some((m) => headersArePrivate(this.#screened(m), this.#o.list))) return false;
       await this.#unseen(threadId);
       return true;
     });
@@ -600,7 +666,7 @@ export class McpMailbox {
     const [readers] = await Promise.all([entry.readers, whole].map((ids) => Promise.all(ids.map((id) => this.#content(id, false, { threadId })))));
     const rests = new Map([[threadId, stateOf(entry)], ...entry.links]);
     if (readers!.length > 0 && !(await this.#linksStillHold(threadId, readers!, rests))) return undefined;
-    const now = objects((await this.#lastLook(rests)).get(threadId)!.messages);
+    const now = objects((await this.#lastLook(threadId, rests, new Set([threadId, ...entry.links.map(([t]) => t)]))).get(threadId)!.messages);
     // The link to a mail that was not found counts only when every answer is old enough for the search, by the clock of now.
     if (readers!.length > 0 && !now.every((m) => oldEnough(text(m.internalDate)))) return undefined;
     const messages = await Promise.all(now.map(async (m) => (whole.includes(text(m.id)) ? this.#content(text(m.id), false, { threadId, ...m }) : this.#visible({ threadId, ...m }))));
@@ -627,7 +693,8 @@ export class McpMailbox {
     const store = this.#o.store!;
     const messages = this.#cleared.get(threadId);
     // A draft can be the reason, and a draft goes away; so a conversation that holds one, or leads to one, is checked each time.
-    const lasts = v.state === "private" ? (v.rule === "links" ? this.#drafted.size === 0 : !this.#drafted.has(threadId)) : v.state === "unchecked" && v.cause instanceof StaysHiddenError && !this.#drafted.has(threadId);
+    // The owner can take a label off again, so it is looked at each time too.
+    const lasts = v.state === "private" ? v.rule !== "labels" && (v.rule === "links" ? this.#drafted.size === 0 : !this.#drafted.has(threadId)) : v.state === "unchecked" && v.cause instanceof StaysHiddenError && !this.#drafted.has(threadId);
     if (lasts) return store.set(threadId, "hidden");
     if (v.state !== "clear" || !messages || messages.some((m) => m.draftId)) return store.set(threadId, undefined);
     const own = new Set(messages.map(rfcIdOf));
@@ -646,11 +713,13 @@ export class McpMailbox {
 
   /** Throws when a header that Google hides in this thread could make it private. */
   async #unseen(threadId: string): Promise<void> {
+    const { noAiDomains = [] } = this.#o.list ?? {};
+    const entries = (this.#o.list?.entries ?? []).filter((e) => !e.visible);
+    if (entries.length + noAiDomains.length === 0) return; // closed labels and visible addresses ask nothing of a hidden header
     const messages = await this.#thread(threadId);
     const hidden = messages.filter((m) => !m.whole);
     if (messages.some((m) => m.draftId && this.#withFile.has(m.draftId))) throw new IncompleteAnswerError(); // Google names neither its files nor its time
     if (hidden.length === 0) return;
-    const { entries = [], noAiDomains = [] } = this.#o.list ?? {};
     // In whole seconds, as Gmail shows them: the second of the cut-off itself does not count as later.
     const later = (m: Message) => entries.every((e) => e.before !== undefined && /^\d+$/.test(m.internalDate ?? "") && Math.floor(Number(m.internalDate) / 1000) > Math.floor(e.before / 1000));
     // A draft without a file was read whole: the shared rules judge it, and count its missing time as earlier.
@@ -671,7 +740,7 @@ export class McpMailbox {
         if (/^CATEGORY_[A-Z]+$/.test(id)) return `category:${id.slice(9).toLowerCase().replace("personal", "primary")}`;
         if (id === "SPAM") throw new RouteCannotError("show Spam", IN_GMAIL);
         if (id === "DRAFT") throw new RouteCannotError("list drafts by label", "Use `gmail drafts`.");
-        const name = objects((await this.#ask("list_labels", {})).labels).find((l) => l.labelId === id)?.name;
+        const name = (await this.#labels()).find((l) => l.id === id)?.name;
         if (typeof name !== "string" || name.includes('"')) throw new RouteCannotError(`find the label ${id}`, "Use `gmail search` with label:name.");
         return `label:"${name}"`;
       }),
@@ -696,6 +765,7 @@ export class McpMailbox {
         ...(/\bin:(?:trash|anywhere)\b/.test(query) ? { includeTrash: true } : {}),
         ...(pageToken ? { pageToken } : {}),
       });
+      this.#note(r);
       for (const c of objects((r.omittedContent as Json | undefined)?.omittedReasonCounts)) omitted += Number(c.omittedCount) || 0;
       for (const t of objects(r.threads)) {
         this.#fromList.add(text(t.id));
@@ -833,8 +903,10 @@ const MAILBOXES = new WeakMap<object, McpMailbox>();
 export const mailboxOf = (client: object): McpMailbox | undefined => MAILBOXES.get(client);
 
 /** The mailbox of an account on the `google-mcp` route; `token` is the plugin's own sign-in. */
-export const openMcpMailbox = (account: string, token: () => Promise<string>, list: PrivateAddresses | null): McpMailbox =>
-  new McpMailbox({ client: new McpClient({ token, day: new DayCount(account, undefined, undefined, dayLimitOf(account)) }), list, store: list ? new VerdictStore(account, list) : undefined });
+export function openMcpMailbox(account: string, token: () => Promise<string>, addresses: PrivateAddresses | null): McpMailbox {
+  const list = withClosedLabels(addresses, closedLabelsOf(account));
+  return new McpMailbox({ client: new McpClient({ token, day: new DayCount(account, undefined, undefined, dayLimitOf(account)) }), list, store: list ? new VerdictStore(account, list) : undefined });
+}
 
 /** Whether messageCount says that the messages in an answer are all, and that there is no draft. */
 const holdsNoDraft = (t: Json) => Number(t.messageCount) === objects(t.messages).length;

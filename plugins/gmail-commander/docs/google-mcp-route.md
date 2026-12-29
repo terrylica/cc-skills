@@ -20,6 +20,8 @@ An account on `google-mcp` can carry the limit that Google allows its Cloud proj
 
 The number is Google's limit, a whole number from 1,000 up; the programs stop 2 % below it. It changes nothing at Google: set it only after the project has the higher limit. **Condition: one Google Cloud project for each mailbox.** Google counts for each project, the programs count for each account, so two mailboxes in one project would share a limit that neither count sees. A version before this one refuses a file with such an entry, for all accounts, so update every machine first.
 
+Either route can also carry `closed_labels`, the names of labels that close a conversation: [closed-labels.md](./closed-labels.md).
+
 An account on `google-mcp` needs a sign-in from an OAuth client marked "Use this client for an AI-powered agent"; Google answers any other with HTTP 401. The [personal setup page](https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=desktop&isAgent=true) creates one. The scopes stay `gmail.readonly` and `gmail.compose`.
 
 ## How it fits
@@ -27,6 +29,7 @@ An account on `google-mcp` needs a sign-in from an OAuth client marked "Use this
 | File in `scripts/gmail-cli/lib/` | Job |
 | --- | --- |
 | `route.ts` | reads the setting |
+| `closed-labels.ts` | what the labels in an answer mean, for accounts with `closed_labels` |
 | `google-mcp-client.ts` | one tool call, the day's count, the minute's limit |
 | `mime.ts` | reads raw messages |
 | `verdict-store.ts`, `rules-version.ts` | what earlier checks found, and for which version of the rules |
@@ -36,7 +39,7 @@ The private-address rules are not copied. `ThreadSource` has optional steps for 
 
 ## What the check does here
 
-- `get_message` RAW gives the whole message, so its headers and text go through the shared rules.
+- `get_message` RAW gives the whole message, so its headers and text go through the shared rules. A listed address without a cut-off is looked for in every header that comes with the text, also in one such as List-Unsubscribe that no rule names. Every snippet that Google sends for a message in a run, the one of the last look too, is checked beside the text; what is shown is the plugin's.
 - **Only what was judged is shown.** A message or draft is read once in a run, from one answer that holds its content and its ids together, and is frozen. The check judges these objects, and when it ends in `clear` every command prints, exports and answers from them alone. After the verdict nothing is asked for again. A draft whose own message id or thread is not the one that the Drafts folder names leaves the thread unchecked.
 - **Complete, and the same at the end.** Google leaves drafts out of a thread and counts them in `messageCount`. So a count that equals the messages returned says that there is no draft and that Google held no message back. Only when the count is higher are the drafts listed, and then `messageCount` must be exactly the number of messages and drafts. Any `omittedContent` anywhere in an answer that is used leaves the thread unchecked.
 - **One last look** (`#lastLook`), the same for a full check and for a stored verdict. After the last other request for a conversation, everything its verdict rests on is seen once more: the conversation itself and all that its links lead to. Each must hold the same message ids and the same number as when it passed. **What a conversation holds comes from `get_thread` only.** A search can lag behind, so it only names conversations to look at and says whether a Message-ID is known; its message lists and counts decide nothing. A difference leads to one fresh check that knows nothing of the first, and a second difference leaves the thread unchecked. A change after the last look is not seen, and nothing of it is shown.
@@ -72,12 +75,16 @@ Limits: a fault in a rule stays in the stored verdicts until the rule file chang
 
 Google refuses RAW for a message with attachments, inline images or an invitation, so most of its headers are hidden, and its search does not find an address in most of them (measured, see below). The owner decided on 2026-12-28: "New ones after every possible check; older ones stay hidden". So a thread that holds such a message is shown only when all of this holds. Otherwise it "could not be checked".
 
-1. Every address on the private-address list has a cut-off time. A list that holds only `no-ai-domain` lines passes too, and then no date is asked for, on purpose: without an address there is nothing to compare it with.
+1. Every address on the private-address list has a cut-off time, or stands on a `visible-address` line (below). A list that holds only `no-ai-domain` lines passes too, and then no date is asked for, on purpose: without an address there is nothing to compare it with.
 2. Every received or sent message of the thread came later than the latest cut-off, by its `internalDate` and in whole seconds: the second of the cut-off itself is not later. A date that is missing or cannot be read hides the thread. Then no listed address can apply to these messages. A draft without a file is not asked for a date, which Google's schema does not give: it is read whole, so the shared rules judge it directly, and a listed address in it counts as from before its cut-off.
 3. All that is visible passes the shared rules: sender, recipients, subject, text and the reply links of the other messages. A conversation that such a link leads to must pass the same rule.
 4. No message whose headers are hidden says NO AI in its subject, and no message of the thread holds the reply line, while a `no-ai-domain` is listed. A hidden header could name the company, so this counts even when no company address is visible.
 
-A draft that holds a file, or held one at any time in the run, always "could not be checked", whatever the list: Google names neither its files nor its time.
+A draft that holds a file, or held one at any time in the run, always "could not be checked" while the list holds an ordinary address, with or without a cut-off, or a `no-ai-domain`: Google names neither its files nor its time.
+
+**An address that counts only where it can be seen.** A line `visible-address owner@example.com` closes a conversation, whole and without a cut-off, when the address stands in anything that the tool can read of it: any header it gets, subject, text or snippet. It does not hide a conversation only because Google hides headers there, so points 1 and 2 and the rule for drafts with files leave it out. The other lines keep their rules: one ordinary address without a cut-off still hides every conversation with a file, and the latest cut-off still counts. On the direct route, where no header is hidden, the line works like an ordinary address without a cut-off.
+
+**The gap of such a line:** mail that reached the mailbox only through a hidden delivery header or Bcc, with a file, is shown. The same holds for an address that stands only in a hidden Reply-To. Nothing in the output says so. Where that must not happen, use the ordinary line.
 
 Limits that stay:
 
@@ -165,7 +172,7 @@ Workspace accounts keep the direct route, so its code stays. What goes is everyt
 | **Settings:** personal token commands passed to `attribution-parse.ts --token-cmd` | `--account` |
 | **Settings:** any hourly refresher, digest or bot deployment that reads a personal account through `restThreadSource` or the REST API | the CLI with a routes file, or `openMcpMailbox` |
 | **Functions:** `attribution-parse.ts --token-cmd` with its own `fetch`, once no caller is left | `connect()` in `gmail-draft.ts` |
-| **Functions:** `anyGoogleMcp()` in `route.ts`, which exists only for `--token-cmd` | nothing |
+| **Functions:** `anySpecialAccount()` in `route.ts`, which exists only for `--token-cmd` | nothing |
 | **Functions:** `privateThreads()` in `private-addresses.ts`, once the outside digest uses `screenThreads` | `screenThreads()` |
 | **Documents:** the consumer-account and "Testing" mode parts of `skills/gmail-access/references/gmail-api-setup.md`, and the personal examples in `skills/gmail-access/references/env-setup.md` and `skills/gmail-access/SKILL.md` | the section "Choosing the route" above |
 | **Trial:** the folder `trials/google-mcp/`, which was never committed | this route |
