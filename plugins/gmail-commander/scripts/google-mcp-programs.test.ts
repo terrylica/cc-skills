@@ -89,7 +89,7 @@ describe("every program, for an account on Google's MCP server", () => {
     expect([rest(), writes()]).toEqual([[], []]);
   });
 
-  test("shows an ordinary conversation, and hides one with attachments until the search is proved", async () => {
+  test("shows an ordinary conversation, and hides one with attachments while an address without a cut-off is listed", async () => {
     g.msgs = [{ id: "f", thread: "u", files: [{ filename: "plan.pdf", type: "application/pdf", content: "%PDF" }], body: "See the plan." }, a];
     const hidden = await gmail("read", "f");
     expect([hidden.code, hidden.all.includes("plan")]).toEqual([7, false]);
@@ -100,6 +100,24 @@ describe("every program, for an account on Google's MCP server", () => {
     const parsed = await run(DIRECT["attribution-parse.ts --account"]!);
     expect(parsed.stdout).toContain("ordinary answer");
     expect(rest()).toEqual([]);
+  });
+
+  test("shows a new conversation with attachments when every listed address has a cut-off, by the names of the files alone", async () => {
+    writeFileSync(join(dir, "list.txt"), `${BOSS} before 2026-12-01T00:00:00Z\nno-ai-domain corp.example\n`);
+    try {
+      g.msgs = [{ ...a, files: [{ filename: "plan.pdf", type: "application/pdf", content: "%PDF secret figures" }] }];
+      const read = await gmail("read", "a");
+      expect(read.stdout).toContain("ordinary answer");
+      expect(read.stdout).toContain("plan.pdf  application/pdf  size not given");
+      for (const r of await every(LISTS)) expect([r.name, r.code, r.stderr.includes("left out")]).toEqual([r.name, 0, false]);
+      expect((await gmail("draft", ...TO, "--subject", "Re: x", "--body", "Yes.", "--reply-to", "a")).code).toBe(0);
+      expect((await gmail("read", "a", "--save-attachments")).stderr).toContain("cannot download attachments");
+      g.msgs[0]!.date = Date.parse("2026-11-30T00:00:00Z");
+      expect((await gmail("read", "a")).code).toBe(7);
+      expect([rest(), g.requests.filter((r) => /attachment/i.test(r))]).toEqual([[], []]);
+    } finally {
+      writeFileSync(join(dir, "list.txt"), `${BOSS}\n`);
+    }
   });
 
   test("lists by label, newest first, no more than asked for", async () => {

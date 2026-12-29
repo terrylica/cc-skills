@@ -1,5 +1,5 @@
-// The findings of the second review of Google's MCP route, each with made-up mail that the route once got wrong. Findings 7, 8,
-// 10 and 11 are in google-mcp-third-review.test.ts, which replaced what this one asked for.
+// The findings of the second review of Google's MCP route, each with made-up mail that the route once got wrong. Findings that
+// are missing here went away with what they were about, or are in google-mcp-third-review.test.ts.
 //
 // Run: bun test plugins/gmail-commander/scripts/google-mcp-review.test.ts
 import { afterAll, beforeEach, expect, test } from "bun:test";
@@ -7,12 +7,11 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { DAY_STOP, DayCount, GOOGLE_MCP_URL, McpClient } from "./gmail-cli/lib/google-mcp-client.ts";
+import { DAY_STOP, DayCount, McpClient } from "./gmail-cli/lib/google-mcp-client.ts";
 import { McpMailbox } from "./gmail-cli/lib/google-mcp.ts";
 import { parsePrivateAddresses, screenThreads } from "./gmail-cli/lib/private-addresses.ts";
 import { limitWithoutWaiting } from "./testing/fake-google-mcp.ts";
 import { startFakeGmail, type Msg } from "./testing/fake-gmail.ts";
-import { liveCheck } from "./testing/google-mcp-live-check.ts";
 
 const BOSS = "boss@example.com";
 const g = startFakeGmail({ subject: "Lunch", date: Date.parse("2026-12-20T12:00:00Z") });
@@ -35,12 +34,6 @@ const withFile = (more: Record<string, string>): Msg => ({ id: "f", files: [file
 
 test("1: a listed address only in Reply-To of a message with a file", async () => {
   g.msgs = [withFile({ "Delivered-To": "me@example.net", "Reply-To": BOSS })];
-  expect(await verdict()).not.toBe("clear");
-});
-
-test("2: a plus form in Delivered-To, while only the sender search knows the message", async () => {
-  g.msgs = [withFile({ "Delivered-To": "boss+x@example.com" })];
-  g.mcp.indexed = (_m, kind) => ["from", "after", "before"].includes(kind);
   expect(await verdict()).not.toBe("clear");
 });
 
@@ -94,13 +87,6 @@ test("9: a list of empty pages ends", async () => {
   expect(page).toBeLessThan(10);
 });
 
-const network = (async (url: string, init?: RequestInit) => fetch(String(url).startsWith(GOOGLE_MCP_URL) ? `${g.base}/mcp/v1` : String(url).replace("https://gmail.googleapis.com", g.base), init)) as typeof fetch;
-const live = async () => {
-  const said: string[] = [];
-  const code = await liveCheck("me@example.net", "made-up", network, (l) => void said.push(l), 1, limitWithoutWaiting());
-  return { code, out: said.join("\n") };
-};
-
 test("7: what is stored of a new draft is not shown when it involves a private address", async () => {
   g.mcp.change = (tool) => void (tool === "create_draft" && Object.assign(g.drafts[0]!.msg, { payload: { headers: [{ name: "From", value: "me@example.net" }, { name: "Cc", value: BOSS }] } }));
   const mailbox = open();
@@ -124,18 +110,6 @@ test("12: a stored subject that differs is not printed", async () => {
   expect(await p.exited).toBe(1);
   expect(said).not.toContain("Quiet matter");
   expect(said).toContain("subject");
-});
-
-test("13: the live check does not report success while a header place is not proved", async () => {
-  const { code } = await live();
-  expect(code).toBe(1);
-});
-
-test("13: nor while the search delay is not known", async () => {
-  g.mcp.change = (tool, a) => (tool === "search_threads" && a.query.includes("sender@example.org") ? {} : undefined);
-  const { code, out } = await live();
-  expect(out).toMatch(/NOT PROVED[^\n]*the search delay/);
-  expect(code).toBe(1);
 });
 
 test("14: two programs that count at the same moment stay under the day's limit", () => {

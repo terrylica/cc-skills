@@ -177,14 +177,14 @@ A conversation that involves an address listed in `~/.claude/tools/gmail-private
 
 ## Two routes to Gmail: direct, or Google's MCP server (2026-12-28)
 
-From 2027-02-01 Google's terms require agents on personal accounts to use Google's Gmail MCP server. `~/.claude/tools/gmail-routes.json` says per account (`GMAIL_OP_UUID` or `--account`) which route it takes, `direct` or `google-mcp`; an account it does not name stays direct, and a file that cannot be understood stops every program. Never infer a route. How it works, what it cannot do, the live check that must pass before an account is switched, and what to delete afterwards: [`docs/google-mcp-route.md`](./docs/google-mcp-route.md).
+From 2027-02-01 Google's terms require agents on personal accounts to use Google's Gmail MCP server. `~/.claude/tools/gmail-routes.json` says per account (`GMAIL_OP_UUID` or `--account`) which route it takes, `direct` or `google-mcp`; an account it does not name stays direct, and a file that cannot be understood stops every program. Never infer a route. How it works, what it cannot do, what was measured, and what to delete once the accounts are switched: [`docs/google-mcp-route.md`](./docs/google-mcp-route.md).
 
 - **One set of rules:** `McpMailbox` in `scripts/gmail-cli/lib/google-mcp.ts` is a `ThreadSource` for `threadVerdict`. Change a private-address rule in `private-addresses.ts` only.
 - **New Gmail calls:** in the CLI library go through the client that `createGmailClient()` returns, in the scripts through `connect()` in `gmail-draft.ts`, and check with `threadSourceOf(client)` or its `source`. A call the MCP server cannot serve must end in a `RouteCannotError` with its own words, and its line in the CLI help and in the skill.
-- **`SEARCH_FINDS`** holds, per header place and written form, what the live check proved about Google's phrase search. It is empty, so a conversation with attachments is unchecked while any private-address list is in force, cut-off addresses and `no-ai-domain` lines included. Add a place only with that output as evidence, and never clear a message by a rule beside this one.
+- **Messages with attachments** (owner, 2026-12-28: "New ones after every possible check; older ones stay hidden"): Google hides most of their headers and no search finds them, so a thread with one is shown only when every listed address has a cut-off and everything in the thread came after the latest one (`#unseen`). Never clear one by a search.
 - **A clear thread is complete and unchanged:** ids and `messageCount` are compared before and after (`heldBy`, `#unchanged`), and a missing older message is judged by the answers of that very thread.
-- **Drafts are only ever made.** Never add a way to change one here: Google offers no conditional update. The live check does not touch drafts either.
-- **Tests:** `scripts/google-mcp.test.ts`, `scripts/google-mcp-review.test.ts` and `scripts/google-mcp-third-review.test.ts` (a test per finding of the reviews), `scripts/google-mcp-programs.test.ts` (the real programs) and `scripts/google-mcp-live-check.test.ts`, all on the fake in `scripts/testing/`.
+- **Drafts are only ever made.** Never add a way to change one here: Google offers no conditional update.
+- **Tests:** `scripts/google-mcp.test.ts`, `scripts/google-mcp-review.test.ts` and `scripts/google-mcp-third-review.test.ts` (a test per finding of the reviews) and `scripts/google-mcp-programs.test.ts` (the real programs), all on the fake in `scripts/testing/`.
 
 ## Nothing here sends mail: send guard and the token directory
 

@@ -10,24 +10,22 @@
  * WHAT GOOGLE SENDS (tools/list, and a live run with made-up mail on 2026-12-28)
  *   get_message RAW is the whole message, delivery and reply headers included, but Google refuses it for a
  *   message with attachments, inline images or an invitation. For those only sender, recipients, subject and
- *   text are visible, and `unseen` asks Google's search about the rest. get_thread leaves drafts out, and
+ *   text are visible, and `unseen` decides what follows from that. get_thread leaves drafts out, and
  *   messageCount shows when something else is missing. A thread's messages are fetched once per run, and what
  *   is shown is the copy that was checked.
  *
  * ONLY WHAT IS COMPLETE IS SHOWN
  *   Drafts are listed before and after, and the thread is asked for before and after, so a message that Google
- *   holds back, and one that comes or goes during the check, always shows. Anything Google says it omitted,
+ *   holds back, and one that comes or goes during the check, is always noticed. Anything Google says it omitted,
  *   a page that cannot be read and an error mean unchecked.
  *
- * THE SEARCH ABOUT HIDDEN HEADERS (owner, 2026-12-28: let Google's search do the missing check, else hide)
- *   One rule: a message with files is cleared only when the phrase search is proved, by the live check, to find
- *   an address in EVERY header the rules look at (PLACES), in every written form that counts as the listed one
- *   (SEARCH_FINDS), and proved to know this very message, by an address that stands only in its headers. Then no
- *   hit means not there. A hit in the thread always means private. Until all of that is proved such a message
- *   is unchecked, and so is a draft with files, which no search was proved to cover.
- *   What such a message answers is hidden too, and no search tells it. So it passes only when it starts its
- *   thread and its subject does not say that it is a reply. A reply under a new subject in a thread of its own
- *   cannot be told from a new message; that is the one gap that stays.
+ * MESSAGES WHOSE HEADERS GOOGLE HIDES (owner, 2026-12-28: new ones after every possible check, older ones hidden)
+ *   A listed address could stand in a header that Google does not show, and no search finds it there (measured,
+ *   docs/google-mcp-route.md). So the time decides: a thread with such a message is shown only when every
+ *   address on the list has a cut-off and every message and draft of the thread came after the latest one. Then
+ *   no listed address can apply. What is visible still goes through the shared rules, and NO AI or the reply
+ *   line hides the thread, because the hidden headers could name the company. What such a message answers stays
+ *   unknown; the owner accepted that gap.
  */
 import type { gmail_v1 } from "@googleapis/gmail";
 import { DayCount, McpClient, ToolRefusedError, type Tool } from "./google-mcp-client.ts";
@@ -35,7 +33,6 @@ import { headerOf, readMime, type MimeFile } from "./mime.ts";
 import {
   GmailHttpError,
   IncompleteAnswerError,
-  LINK_HEADERS,
   NO_SUCH_MESSAGE,
   SCREEN_HEADERS,
   bodyIsPrivate,
@@ -50,32 +47,8 @@ import {
   type ThreadSource,
 } from "./private-addresses.ts";
 
-/** Every header in which a listed address can stand: those the rules look at, and the mailing list's. */
-export const PLACES: readonly string[] = [...SCREEN_HEADERS.filter((h) => h !== "Subject" && !LINK_HEADERS.includes(h)), "List-Id"];
-
-/**
- * What the live check has proved about Google's phrase search: the PLACES in which it finds an address of a
- * message with a file, by written form. Empty: nothing is proved, so nothing is relied on.
- */
-export const SEARCH_FINDS = {
-  /** "owner@example.com" as it is written. */
-  plain: [] as readonly string[],
-  /** "owner@example.com" also finds owner+tag@example.com. */
-  plus: [] as readonly string[],
-  /** At gmail.com, the address without dots also finds it written with dots. */
-  dots: [] as readonly string[],
-  /** "example.com" finds every address at that domain. */
-  domain: [] as readonly string[],
-  /** A search names only the messages it found, not all messages of their thread. */
-  namesHitsOnly: false,
-};
-export type SearchFinds = typeof SEARCH_FINDS;
-
 /** A message that Google's search does not find counts as not in the mailbox only when its answers are at least this old and their conversation is found. Measured live on 2026-12-28: 1.3 seconds. */
 export const SEARCH_SAFE_DELAY_MS = 3_600_000;
-
-/** What is searched for an address or a domain: the phrase, on which a clear result rests, and every operator that could add a hit. */
-export const termsFor = (address: string): string[] => [`"${address}"`, ...["from", "to", "cc", "bcc", "deliveredto", "list"].map((r) => `${r}:${address}`)];
 
 /** Something the Google MCP route has no way to do. */
 export class RouteCannotError extends Error {
@@ -105,9 +78,7 @@ const recipientsOf = (v: string): string[] =>
 const flat = (s: string) => s.replace(/\s+/g, " ").trim();
 /** Whether Google says, anywhere in an answer, that it left something out. */
 const omits = (v: unknown): boolean => typeof v === "object" && v !== null && (Object.hasOwn(v, "omittedContent") || Object.values(v).some(omits));
-const DAY = 86_400_000;
 const MAX_PAGES = 4;
-const REPLY_SUBJECT = /^\s*(?:re|aw|sv|vs|antw|odp|回复|答复|回覆|答覆)\s*(?:\[\d+\])?\s*[:：]/i;
 
 interface Message {
   /** Gmail's message id; for a draft whose message id Google does not give, one made from the draft id. */
@@ -126,10 +97,6 @@ interface Message {
 export interface MailboxOptions {
   client: McpClient;
   list: PrivateAddresses | null;
-  /** Added to every search, for the live check: the run may look only at its own mail. */
-  within?: string;
-  finds?: SearchFinds;
-  safeDelayMs?: number;
 }
 
 export class McpMailbox {
@@ -137,7 +104,6 @@ export class McpMailbox {
   readonly notes: string[] = [];
   readonly source: ThreadSource;
   readonly #o: MailboxOptions;
-  readonly #finds: SearchFinds;
   /** Answers of this run by request. A failed one is forgotten, so that a retry asks again. */
   readonly #answers = new Map<string, Promise<unknown>>();
   readonly #threads = new Map<string, Message[]>();
@@ -151,7 +117,6 @@ export class McpMailbox {
 
   constructor(options: MailboxOptions) {
     this.#o = options;
-    this.#finds = options.finds ?? SEARCH_FINDS;
     this.source = {
       headers: async (threadId) => new Map((await this.#thread(threadId)).map((m) => [m.id, this.#screened(m)])),
       unseen: (threadId) => this.#unseen(threadId),
@@ -183,16 +148,13 @@ export class McpMailbox {
   #ask(tool: Tool, args: Json): Promise<Json> {
     return this.#once(`${tool} ${JSON.stringify(args)}`, () => this.#call(tool, args));
   }
-  #query(q: string): string {
-    return this.#o.within ? `(${q}) ${this.#o.within}` : q;
-  }
 
   /** Every thread a search finds, with the messages Google names. Complete, or it throws. */
-  async #search(q: string, view = "THREAD_VIEW_IDS_ONLY", narrowed = true): Promise<Array<{ id: string; messages: Json[] }>> {
+  async #search(q: string, view = "THREAD_VIEW_IDS_ONLY"): Promise<Array<{ id: string; messages: Json[] }>> {
     const out: Array<{ id: string; messages: Json[] }> = [];
     let pageToken = "";
     for (let page = 0; page < MAX_PAGES; page++) {
-      const r = await this.#ask("search_threads", { query: narrowed ? this.#query(q) : q, pageSize: 50, includeTrash: true, view, ...(pageToken ? { pageToken } : {}) });
+      const r = await this.#ask("search_threads", { query: q, pageSize: 50, includeTrash: true, view, ...(pageToken ? { pageToken } : {}) });
       for (const t of objects(r.threads)) {
         if (!text(t.id)) throw new IncompleteAnswerError();
         out.push({ id: text(t.id), messages: objects(t.messages) });
@@ -220,7 +182,6 @@ export class McpMailbox {
     return this.#draftsNext;
   }
   async #listDrafts(): Promise<Json[]> {
-    if (this.#o.within) return []; // the live check makes no draft and may not look at the owner's
     const out: Json[] = [];
     let pageToken = "";
     for (let page = 0; page < 10; page++) {
@@ -391,72 +352,35 @@ export class McpMailbox {
 
   /**
    * Whether the search would know the message `rfcId` by now, if the mailbox held it. A search names messages of
-   * the whole conversation, so a hit does not say which of them is indexed (live check, 2026-12-28). The age
+   * the whole conversation, so a hit does not say which of them is indexed (measured 2026-12-28). The age
    * says it: EVERY message of this thread that answers `rfcId` has to be older than the safe delay by itself,
    * and the search has to find the thread by it. Nothing vouches for another message, least of all for a draft.
    */
   async #searchKnowsAnswers(rfcId: string, threadId: string): Promise<boolean> {
     const answers = (this.#threads.get(threadId) ?? []).filter((m) => referencedIds(m.headers).includes(rfcId));
     const age = (m: Message) => (m.internalDate ? Date.now() - Number(m.internalDate) : Number.NaN);
-    if (answers.length === 0 || !answers.every((m) => !m.draftId && age(m) >= (this.#o.safeDelayMs ?? SEARCH_SAFE_DELAY_MS))) return false;
+    if (answers.length === 0 || !answers.every((m) => !m.draftId && age(m) >= SEARCH_SAFE_DELAY_MS)) return false;
     const found = answers.map(async (m) => {
       const own = headerOf(m.headers, "Message-ID").replace(/^<|>$/g, "");
-      return own !== "" && (await this.#search(`rfc822msgid:${own}`, "THREAD_VIEW_IDS_ONLY", false)).some((t) => t.id === threadId);
+      return own !== "" && (await this.#search(`rfc822msgid:${own}`, "THREAD_VIEW_IDS_ONLY")).some((t) => t.id === threadId);
     });
     return (await Promise.all(found)).every(Boolean);
   }
 
   // ── what a refused raw message hides ────────────────────────────────────────────────────────────
 
-  async #unseen(threadId: string): Promise<boolean> {
+  /** Throws when a header that Google hides in this thread could make it private. */
+  async #unseen(threadId: string): Promise<void> {
     const messages = await this.#thread(threadId);
     const hidden = messages.filter((m) => !m.whole);
-    const found = await Promise.all(hidden.map((m) => this.#hidesListed(m, m === messages[0], messages.length === 1)));
-    return found.includes(true);
-  }
-
-  /** Whether the hidden headers of a message name a listed address; throws when that is not known. */
-  async #hidesListed(m: Message, startsThread: boolean, alone: boolean): Promise<boolean> {
-    const unknown = () => new IncompleteAnswerError();
-    const subject = decodeEncodedWords(headerOf(m.headers, "Subject"));
-    // A NO AI subject or reply line counts when a listed company is involved, and a hidden header could say so.
-    if (this.#o.list?.noAiDomains?.length && (subjectIsPrivate(subject) || m.texts.some((t) => bodyIsPrivate(t.text)))) throw unknown();
-    // What a message answers is hidden, and no search tells it: only a new message that starts its thread can pass.
-    if (m.draftId || !startsThread || REPLY_SUBJECT.test(subject)) throw unknown();
-
-    // The proof is asked for whenever a list is in force, whatever its lines are and whenever the message came.
-    const entries = this.#o.list?.entries ?? [];
-    const proved = (form: "plain" | "plus" | "dots" | "domain") => PLACES.every((p) => this.#finds[form].includes(p));
-    const atGmail = (norm: string) => norm.endsWith("@gmail.com"); // where the domain of an address tells nothing
-    const needsDomain = (e: (typeof entries)[number]) => !(proved("plain") && (e.tagged || proved("plus")) && (!atGmail(e.norm) || proved("dots")));
-    if (!(proved("plain") || proved("domain")) || entries.some((e) => needsDomain(e) && (atGmail(e.norm) || !proved("domain"))) || !entries.every((e) => /^[a-z0-9_][\w.+-]*@[a-z0-9.-]+$/.test(e.norm))) throw unknown();
-    if (!alone && !this.#finds.namesHitsOnly) throw unknown(); // a hit could then be another message of the thread
-
-    const received = m.internalDate ? Number(m.internalDate) : Number.NaN;
-    const listed = entries.filter((e) => e.before === undefined || !(received >= e.before));
-    const at = Number.isFinite(received) ? received : Date.parse(headerOf(m.headers, "Date"));
-    if (!Number.isFinite(at)) throw unknown();
-    // Whole days with one to spare on each side: Gmail reads dates in the mailbox's own time zone.
-    const date = (t: number) => new Date(t).toISOString().slice(0, 10).replaceAll("-", "/");
-    const days = `after:${date(at - DAY)} before:${date(at + 2 * DAY)}`;
-    // The same kind of search has to find this message by an address that stands only in its headers.
-    const readable = `${subject} ${m.texts.map((t) => t.text).join(" ")}`.toLowerCase();
-    const own = [...new Set(["From", "To", "Cc"].flatMap((h) => plainAddresses(headerOf(m.headers, h))))].filter((a) => !readable.includes(a)).slice(0, 5);
-    if (own.length === 0) throw unknown();
-    const control = await this.#search(`{${own.map((a) => `"${a}"`).join(" ")}} ${days}`, "THREAD_VIEW_METADATA_ONLY");
-    if (!control.some((t) => t.id === m.threadId && t.messages.some((x) => x.id === m.id))) throw unknown();
-
-    const inThread = async (names: string[]) => {
-      const terms = [...new Set(names)].flatMap(termsFor);
-      // In groups, so that a long list does not make one query longer than Gmail reads.
-      const groups = Array.from({ length: Math.ceil(terms.length / 42) }, (_, i) => terms.slice(i * 42, i * 42 + 42));
-      const hits = await Promise.all(groups.map((g) => this.#search(`{${g.join(" ")}} ${days}`)));
-      return hits.flat().some((t) => t.id === m.threadId);
-    };
-    if (await inThread(listed.flatMap((e) => (atGmail(e.norm) ? [e.norm, e.norm.replace(/gmail\.com$/, "googlemail.com")] : [e.norm])))) return true;
-    // Another written form of a listed address would show by its domain; whose address it is stays unknown.
-    if (await inThread(listed.filter(needsDomain).map((e) => e.norm.split("@")[1]!))) throw unknown();
-    return false;
+    if (hidden.length === 0) return;
+    const { entries = [], noAiDomains = [] } = this.#o.list ?? {};
+    // In whole seconds, as Gmail shows them: the second of the cut-off itself does not count as later.
+    const later = (m: Message) => entries.every((e) => e.before !== undefined && /^\d+$/.test(m.internalDate ?? "") && Math.floor(Number(m.internalDate) / 1000) > Math.floor(e.before / 1000));
+    if (!messages.every(later)) throw new IncompleteAnswerError();
+    if (noAiDomains.length === 0) return;
+    const noAi = hidden.some((m) => subjectIsPrivate(decodeEncodedWords(headerOf(m.headers, "Subject"))));
+    if (noAi || messages.some((m) => m.texts.some((t) => bodyIsPrivate(t.text)))) throw new IncompleteAnswerError();
   }
 
   // ── what the programs ask for ───────────────────────────────────────────────────────────────────
@@ -489,7 +413,7 @@ export class McpMailbox {
     for (let page = 0; page === 0 || (pageToken && out.length < max); page++) {
       if (page === pages) throw new Error("Google's list did not come to an end; nothing is shown. Try a narrower search.");
       const r = await this.#o.client.call("search_threads", {
-        ...(query || this.#o.within ? { query: query ? this.#query(query) : this.#o.within } : {}),
+        ...(query ? { query } : {}),
         pageSize: Math.min(50, max),
         view: "THREAD_VIEW_METADATA_ONLY",
         ...(/\bin:(?:trash|anywhere)\b/.test(query) ? { includeTrash: true } : {}),

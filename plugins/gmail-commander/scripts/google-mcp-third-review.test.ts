@@ -7,13 +7,12 @@ import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 
 import { getTokensDir } from "./gmail-cli/lib/config.ts";
-import { GOOGLE_MCP_URL, McpClient } from "./gmail-cli/lib/google-mcp-client.ts";
-import { McpMailbox, PLACES, type SearchFinds } from "./gmail-cli/lib/google-mcp.ts";
+import { McpClient } from "./gmail-cli/lib/google-mcp-client.ts";
+import { McpMailbox } from "./gmail-cli/lib/google-mcp.ts";
 import { parsePrivateAddresses, screenThreads } from "./gmail-cli/lib/private-addresses.ts";
 import { ROUTES_ENV, routeOf } from "./gmail-cli/lib/route.ts";
 import { limitWithoutWaiting } from "./testing/fake-google-mcp.ts";
 import { startFakeGmail, type Msg } from "./testing/fake-gmail.ts";
-import { liveCheck } from "./testing/google-mcp-live-check.ts";
 
 const BOSS = "boss@example.com";
 const g = startFakeGmail({ subject: "Lunch", date: Date.parse("2026-12-20T12:00:00Z") });
@@ -24,16 +23,14 @@ afterAll(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-const ALL: SearchFinds = { plain: PLACES, plus: PLACES, dots: PLACES, domain: PLACES, namesHitsOnly: true };
 const toFake = ((_url: string, init?: RequestInit) => fetch(`${g.base}/mcp/v1`, init)) as typeof fetch;
-const verdicts = async (lines: string, threads: string[], finds?: SearchFinds) => {
+const verdicts = async (lines: string, threads: string[]) => {
   const list = parsePrivateAddresses(lines);
   const client = new McpClient({ token: async () => "made-up", day: { add: () => {} }, minute: limitWithoutWaiting(), fetch: toFake });
-  const mailbox = new McpMailbox({ client, list, ...(finds ? { finds } : {}) });
+  const mailbox = new McpMailbox({ client, list });
   const s = await screenThreads(mailbox.source, threads.map((threadId) => ({ threadId })), list);
   return threads.map((t) => (s.private.has(t) ? "private" : s.unchecked.has(t) ? "unchecked" : "clear"));
 };
-const file = { filename: "plan.pdf", type: "application/pdf", content: "%PDF" };
 
 for (const program of ["gmail draft-update", "gmail-draft.ts --replace"]) {
   for (const place of ["a thread of its own", "the thread it answers"]) {
@@ -65,19 +62,6 @@ for (const program of ["gmail draft-update", "gmail-draft.ts --replace"]) {
     });
   }
 }
-
-test("2: the live check makes, lists and reads no draft", async () => {
-  const mine: Msg = { id: "d", thread: "elsewhere", from: "me@example.net", body: "My own words." };
-  g.drafts = [{ id: "r1", msg: { ...mine } }];
-  const seen: string[] = [];
-  const network = (async (url: string, init?: RequestInit) => {
-    seen.push(`${url} ${init?.body ?? ""}`);
-    return fetch(String(url).startsWith(GOOGLE_MCP_URL) ? `${g.base}/mcp/v1` : String(url).replace("https://gmail.googleapis.com", g.base), init);
-  }) as typeof fetch;
-  await liveCheck("me@example.net", "made-up", network, () => {}, 1, limitWithoutWaiting());
-  expect(seen.filter((s) => /_draft|me\/drafts/.test(s))).toEqual([]);
-  expect(g.drafts).toEqual([{ id: "r1", msg: mine }]);
-});
 
 test("3: an old answer does not vouch for another answer to the same message", async () => {
   const answer = (id: string, thread: string, date: number): Msg => ({ id, thread, date, refs: "<p@mail.example.net>" });
@@ -133,14 +117,14 @@ test("3: of two copies with one Message-ID, each has to be an hour old, and the 
 
 test("3: an old answer does not vouch for a draft that answers the same missing message", async () => {
   g.msgs = [copy("a")];
-  expect(await verdicts(BOSS, ["t1"], ALL)).toEqual(["clear"]);
+  expect(await verdicts(BOSS, ["t1"])).toEqual(["clear"]);
   g.drafts = [{ id: "r1", msg: copy("d", { more: {} }) }]; // an old draft, too
-  expect(await verdicts(BOSS, ["t1"], ALL)).toEqual(["unchecked"]);
+  expect(await verdicts(BOSS, ["t1"])).toEqual(["unchecked"]);
   g.mcp.change = (tool, a) => (tool === "search_threads" && a.query === "rfc822msgid:d@mail.example.net" ? { threads: [{ id: "t1", messages: [{ id: "d" }] }] } : undefined);
-  expect(await verdicts(BOSS, ["t1"], ALL)).toEqual(["unchecked"]); // not even when a search names the draft
+  expect(await verdicts(BOSS, ["t1"])).toEqual(["unchecked"]); // not even when a search names the draft
   delete g.mcp.change;
   g.msgs.push({ id: "p", thread: "o" }); // once the message it answers is found, the draft hides nothing
-  expect(await verdicts(BOSS, ["t1"], ALL)).toEqual(["clear"]);
+  expect(await verdicts(BOSS, ["t1"])).toEqual(["clear"]);
 });
 
 test("3: another copy of the answered message is looked for, although one copy is at hand", async () => {
@@ -152,27 +136,6 @@ test("3: another copy of the answered message is looked for, although one copy i
   // Braces group words in a search, so a search for such an id proves nothing.
   g.msgs = mail("<{same}@mail.example.net>");
   expect(await verdicts(BOSS, ["t1"])).toEqual(["unchecked"]);
-});
-
-const OWNERS_KIND = `${BOSS} before 2026-12-01T00:00:00Z\nno-ai-domain corp.example`;
-const before = { id: "p", thread: "o", from: BOSS, date: Date.parse("2026-11-20T12:00:00Z") };
-const pdf = (over: Partial<Msg>): Msg => ({ id: "f", files: [file], more: { "Delivered-To": "me@example.net", References: "<p@mail.example.net>" }, ...over });
-test("4: with only a cut-off address and a no-ai domain, a current answer with a file to a private message is not shown", async () => {
-  g.msgs = [{ id: "a", subject: "Lunch" }, pdf({ subject: "Re: Lunch" }), before];
-  expect(await verdicts(OWNERS_KIND, ["t"])).toEqual(["unchecked"]);
-  g.mcp.phraseInHeaders = true; // nor when every header place is proved: the search says nothing about what a message answers
-  expect(await verdicts(OWNERS_KIND, ["t"], ALL)).toEqual(["unchecked"]);
-  g.msgs = [pdf({ subject: "The plan" })];
-  expect(await verdicts(OWNERS_KIND, ["t"])).toEqual(["unchecked"]);
-  expect(await verdicts(OWNERS_KIND, ["t"], ALL)).toEqual(["clear"]);
-  expect(await verdicts(OWNERS_KIND, ["t"], { ...ALL, plus: [], domain: [] })).toEqual(["unchecked"]); // a proof with a hole, though the address no longer counts for this message
-});
-test("4: nor with a no-ai domain alone, and a conversation without files is shown as before", async () => {
-  g.mcp.phraseInHeaders = true;
-  g.msgs = [pdf({ subject: "The plan" })];
-  expect(await verdicts("no-ai-domain corp.example", ["t"])).toEqual(["unchecked"]);
-  g.msgs = [{ id: "a" }];
-  expect(await verdicts(OWNERS_KIND, ["t"])).toEqual(["clear"]);
 });
 
 test("5: only an account on Google's route needs a plain name; any other is as before", () => {

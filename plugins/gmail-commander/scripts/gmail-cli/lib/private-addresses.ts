@@ -592,11 +592,8 @@ export interface MessageRef {
 export interface ThreadSource {
   /** Each message's screened headers, fetched with format=metadata and no snippet. */
   headers(threadId: string): Promise<Map<string, Header[]>>;
-  /**
-   * Only for a connection that hides headers of some messages: whether what it hides names a listed
-   * address. Called when the headers it does show passed; throws when that cannot be known.
-   */
-  unseen?(threadId: string): Promise<boolean>;
+  /** Only for a connection that hides headers of some messages: called when those it shows passed; throws when a hidden one could make the thread private. */
+  unseen?(threadId: string): Promise<void>;
   /** Only for a connection that cannot give a whole thread at once: the last step before `clear`; throws when the thread changed during the check. */
   unchanged?(threadId: string): Promise<void>;
   /** Each message's snippet; called only after the headers passed. */
@@ -796,7 +793,7 @@ async function linksVerdict(src: ThreadSource, threadId: string, messages: Map<s
     try {
       const h = other === threadId ? withAll(messages, ids) : await headersWith(src, other, ids, send);
       if ([...h.values()].some((m) => headersArePrivate(m, list))) return hiddenBy("links");
-      if (src.unseen && other !== threadId && (await send(() => src.unseen!(other)))) return hiddenBy("links");
+      if (src.unseen && other !== threadId) await send(() => src.unseen!(other));
     } catch (e) {
       failed.push(e);
     }
@@ -841,7 +838,7 @@ async function threadChecks(src: ThreadSource, threadId: string, asked: Iterable
     const messages = await headersWith(src, threadId, asked, send);
     const all = [...messages.values()];
     if (all.some((h) => headersArePrivate(h, list))) return hiddenBy(rule);
-    if (src.unseen && (await send(() => src.unseen!(threadId)))) return hiddenBy(rule);
+    if (src.unseen) await send(() => src.unseen!(threadId));
     // Reply links before snippets, so no snippet of a reply to private mail is fetched.
     const links = await linksVerdict(src, threadId, messages, list, send);
     if (links.state !== "clear") return links;

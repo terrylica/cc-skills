@@ -67,12 +67,8 @@ export interface McpBehaviour {
   change?: (tool: string, args: Record<string, any>, result: Record<string, any>, id: number) => unknown;
   /** Ids of messages Google holds back: counted, not returned. */
   heldBack?: string[];
-  /** The search also finds owner+tag@ and, at gmail.com, any dots. */
-  findsForms?: boolean;
-  /** The phrase search also looks at headers. The live check asks whether Google's does. */
-  phraseInHeaders?: boolean;
-  /** Whether a message is in the index that an operator (`from`, `rfc822msgid`, ...) or the `phrase` uses; new mail may not be yet. */
-  indexed?: (m: Msg, kind: string) => boolean;
+  /** Whether the search knows a message; new mail may not be known yet. */
+  indexed?: (m: Msg) => boolean;
   /** A reply draft names the message it answers. The live run could not confirm that it does. */
   replyLink?: boolean;
   /** The mailbox's own address, which every draft is made from. */
@@ -135,23 +131,6 @@ export function startFakeGmail(defaults: { subject: string; date: number }) {
   const all = () => [...g.msgs, ...g.drafts.map((d) => d.msg).filter((m) => !g.msgs.includes(m))];
 
   const answer = async (req: Request, kind: string, id: string | undefined, rest: string[], format: string, rfc: string | undefined): Promise<Json | null> => {
-    if (req.method === "POST" && rest[0] === "trash") {
-      const m = all().find((x) => x.id === id);
-      if (!m) return null;
-      m.labels = [...(m.labels ?? []), "TRASH"];
-      return { id };
-    }
-    if (req.method === "POST" && kind === "messages") {
-      const { raw, threadId } = (await req.json()) as Json;
-      const payload = mimePayload(Buffer.from(raw, "base64url").toString("utf-8"));
-      const n = `i${g.msgs.length}`;
-      const isFile = (p: Json) => p.headers.some((h: Json) => /^attachment/.test(h.value));
-      const textOf = (p: Json) => Buffer.from(p.body.data ?? "", "base64url").toString();
-      const parts: Json[] = payload.parts ?? [payload];
-      g.msgs.push({ id: n, thread: threadId ?? n, labels: [], payload, body: parts.filter((p) => !isFile(p)).map(textOf).join(""), files: parts.filter(isFile).map((p) => ({ filename: "f", type: p.mimeType, content: textOf(p) })) });
-      return { id: n, threadId: threadId ?? n };
-    }
-    if (kind === "profile") return { emailAddress: g.mcp.mailbox ?? "me@example.net" };
     if (req.method === "POST") {
       const message = ((await req.json()) as Json).message;
       const n = `${g.requests.length}`.padStart(13, "9");

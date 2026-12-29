@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { DAY_STOP, DayCount, McpClient, MinuteLimit, TOOLS, parseReply, type Tool } from "./gmail-cli/lib/google-mcp-client.ts";
-import { McpMailbox, PLACES, SEARCH_FINDS, type SearchFinds } from "./gmail-cli/lib/google-mcp.ts";
+import { McpMailbox } from "./gmail-cli/lib/google-mcp.ts";
 import { headerOf, readMime } from "./gmail-cli/lib/mime.ts";
 import { IncompleteAnswerError, REPLY_LINES, RunStoppedError, UncheckedThreadError, assertMessageNotPrivate, parsePrivateAddresses, screenThreads } from "./gmail-cli/lib/private-addresses.ts";
 import { ROUTES_ENV, RouteConfigError, anyGoogleMcp, routeOf } from "./gmail-cli/lib/route.ts";
@@ -27,12 +27,10 @@ afterAll(() => {
 
 const toFake = ((_url: string, init?: RequestInit) => fetch(`${g.base}/mcp/v1`, init)) as typeof fetch;
 let units = 0;
-/** As if the live check had proved this much; the real SEARCH_FINDS is empty. */
-const PROVED: SearchFinds = { plain: PLACES, plus: [], dots: [], domain: PLACES, namesHitsOnly: true };
-const open = (lines = BOSS, more: { finds?: SearchFinds } = {}) => {
+const open = (lines = BOSS) => {
   units = 0;
   const client = new McpClient({ token: async () => "made-up", day: { add: (n) => void (units += n) }, minute: limitWithoutWaiting(), fetch: toFake });
-  return new McpMailbox({ client, list: parsePrivateAddresses(lines), finds: PROVED, ...more });
+  return new McpMailbox({ client, list: parsePrivateAddresses(lines) });
 };
 /** The verdict of the shared rules on one thread. */
 const verdict = async (lines = BOSS, thread = "t", mailbox = open(lines)) => {
@@ -161,169 +159,124 @@ describe("the shared rules over Google's connection", () => {
   });
 });
 
-describe("messages with attachments: Google's search answers for the hidden headers", () => {
-  beforeEach(() => void (g.mcp.phraseInHeaders = true));
+describe("messages with attachments: new ones are shown, older ones stay hidden", () => {
+  // The owner's kind of list: one address with a cut-off, one company domain.
+  const CUT = Date.parse("2026-12-01T00:00:00Z");
+  const OWNER = `${BOSS} before 2026-12-01T00:00:00Z\nno-ai-domain corp.example`;
+  const day = 86_400_000;
+  const pdf = (over: Partial<Msg> = {}) => withFile({ date: CUT + 9 * day, ...over });
 
-  test("nothing is proved yet, so none is shown, and no search is spent on it", async () => {
-    expect([SEARCH_FINDS.plain, SEARCH_FINDS.plus, SEARCH_FINDS.dots, SEARCH_FINDS.domain, SEARCH_FINDS.namesHitsOnly]).toEqual([[], [], [], [], false]);
-    g.msgs = [withFile()];
-    expect(await verdict(BOSS, "t", open(BOSS, { finds: SEARCH_FINDS }))).toBe("unchecked");
+  test("a thread that is all newer than the cut-off is shown, Re: included, and no file is fetched", async () => {
+    g.msgs = [{ id: "a", date: CUT + day }, pdf({ subject: "Re: Lunch", more: { References: "<gone@mail.example.net>" } }), { id: "b", date: CUT + 10 * day }];
+    const mailbox = open(OWNER);
+    expect(await verdict(OWNER, "t", mailbox)).toBe("clear");
+    expect(JSON.stringify(await mailbox.getMessage("f"))).toContain("plan.pdf");
     expect(asked("search_threads")).toBe(0);
+    expect(g.requests.filter((r) => /attachment/i.test(r))).toEqual([]);
+    g.msgs = [pdf()];
+    expect(await verdict(OWNER)).toBe("clear");
   });
 
-  test("one header place that is not proved is enough to hide it", async () => {
-    g.msgs = [withFile()];
-    for (const place of PLACES) {
-      const others = PLACES.filter((p) => p !== place);
-      expect([place, await verdict(BOSS, "t", open(BOSS, { finds: { ...PROVED, plain: others, domain: others } }))]).toEqual([place, "unchecked"]);
-    }
-    expect(PLACES).toEqual(expect.arrayContaining(["From", "To", "Cc", "Bcc", "Delivered-To", "Reply-To", "Sender", "X-Forwarded-To", "X-Forwarded-For", "List-Id"]));
+  test("one older message hides the thread, whichever it is", async () => {
+    g.msgs = [pdf({ date: CUT - day })];
+    expect(await verdict(OWNER)).toBe("unchecked");
+    g.msgs = [{ id: "a", date: CUT - day }, pdf()];
+    expect(await verdict(OWNER)).toBe("unchecked");
+    g.msgs = [pdf(), { id: "b", date: CUT - day }];
+    expect(await verdict(OWNER)).toBe("unchecked");
+    g.msgs = [{ id: "a", date: CUT - day }]; // without a file: as ever
+    expect(await verdict(OWNER)).toBe("clear");
   });
 
-  test("an address in any header place is found, whichever it is", async () => {
-    for (const place of PLACES) {
-      g.msgs = [withFile({ more: { "Delivered-To": "me@example.net", [place]: BOSS } })];
-      expect([place, await verdict()]).toEqual([place, "private"]);
-    }
-  });
-
-  test("the phrase search has to know this very message, by an address that only its headers hold", async () => {
-    g.msgs = [withFile()];
-    g.mcp.indexed = (_m, kind) => kind !== "phrase"; // every other operator works
-    expect(await verdict()).toBe("unchecked");
-    delete g.mcp.indexed;
-    g.msgs = [withFile({ body: "from ann@example.net to me@example.net" })];
-    expect(await verdict()).toBe("unchecked");
-    // Another message of the thread is no proof, unless a search names only what it found.
-    g.msgs = [withFile(), { id: "b" }];
-    expect(await verdict(BOSS, "t", open(BOSS, { finds: { ...PROVED, namesHitsOnly: false } }))).toBe("unchecked");
-  });
-
-  test("a draft with a file is not shown: no search is proved for drafts", async () => {
-    g.msgs = [{ id: "a" }];
-    g.drafts = [{ id: "r1", msg: { id: "d", files: [file], more: { "Reply-To": BOSS } } }];
-    expect(await verdict()).toBe("unchecked");
-    // Not even when a search does name the draft.
-    g.drafts[0]!.msg.thread = "u";
-    g.mcp.change = (tool, a) => (tool === "search_threads" && a.query.includes("ann@example.net") ? { threads: [{ id: "u", messages: [{ id: "d" }] }] } : undefined);
-    expect(await verdict(BOSS, "u")).toBe("unchecked");
-  });
-
-  test("an ordinary one is shown, and no file is fetched", async () => {
-    g.msgs = [withFile(), { id: "b" }];
-    expect(await verdict()).toBe("clear");
-    expect(asked("get_message FULL_CONTENT")).toBe(1);
-  });
-
-  test("the message must be found by its own search first", async () => {
-    g.msgs = [withFile()];
-    g.mcp.change = (tool, a, r) => (tool === "search_threads" && a.query.includes("ann@example.net") ? {} : r);
-    expect(await verdict()).toBe("unchecked");
-    g.mcp.change = (tool, a, r) => (tool === "search_threads" && a.query.includes("ann@example.net") ? { threads: [{ id: "t", messages: [{ id: "another" }] }] } : r);
-    expect(await verdict()).toBe("unchecked");
-  });
-
-  test("a delivery or list address that only the search knows makes it private", async () => {
-    for (const more of [{ "Delivered-To": BOSS }, { "List-Id": `<${BOSS}>` }]) {
-      g.msgs = [withFile({ more })];
-      expect(await verdict()).toBe("private");
+  test("the boundary second itself is not later", async () => {
+    for (const [ms, want] of [[-1, "unchecked"], [0, "unchecked"], [999, "unchecked"], [1000, "clear"]] as const) {
+      g.msgs = [pdf({ date: CUT + ms })];
+      expect([ms, await verdict(OWNER)]).toEqual([ms, want]);
     }
   });
 
-  test("every role and the phrase are asked, for every listed address", async () => {
-    const queries: string[] = [];
-    g.msgs = [withFile()];
-    g.mcp.change = (tool, a) => void (tool === "search_threads" && queries.push(a.query));
-    await verdict(`${BOSS}\nsecond@example.com`);
-    const q = queries.find((x) => x.includes(`from:${BOSS}`)) ?? "";
-    for (const a of [BOSS, "second@example.com"]) for (const term of [`from:${a}`, `to:${a}`, `cc:${a}`, `bcc:${a}`, `deliveredto:${a}`, `list:${a}`, `"${a}"`]) expect(q).toContain(term);
-    expect(q).toEndWith("after:2026/12/19 before:2026/12/22");
-  });
-
-  test("everything visible still goes through our own rules", async () => {
-    for (const over of [{ from: BOSS }, { cc: "boss+x@example.com" }, { body: `see b&#111;ss@example.com` }, { subject: `Fwd: ${BOSS}` }]) {
-      g.msgs = [withFile(over)];
-      g.mcp.change = (tool, a, r) => (tool === "search_threads" && a.query.includes(BOSS) ? {} : r);
-      expect(await verdict()).toBe(over.body ? "unchecked" : "private"); // the text names the domain, so the search stops it first
-    }
-    g.msgs = [withFile({ from: "x@corp.example", subject: "NO AI" })];
-    expect(await verdict("no-ai-domain corp.example")).toBe("private");
-    g.msgs = [withFile({ from: "x@corp.example", body: REPLY_LINES[0]! })];
-    expect(await verdict("no-ai-domain corp.example")).not.toBe("clear");
-  });
-
-  test("NO AI or the reply line where a hidden header could name the company: not checked", async () => {
-    for (const over of [{ subject: "NO AI" }, { body: REPLY_LINES[0]! }]) {
-      g.msgs = [withFile(over)];
-      expect(await verdict("no-ai-domain corp.example")).toBe("unchecked");
+  test("the latest of several cut-offs counts", async () => {
+    g.msgs = [pdf()];
+    for (const [second, want] of [["2026-12-05T00:00:00Z", "clear"], ["2026-12-15T00:00:00Z", "unchecked"]]) {
+      expect(await verdict(`old@example.com before ${second}\n${OWNER}`)).toBe(want!);
     }
   });
 
-  test("a form the search cannot match counts as not checked, until that is proved", async () => {
-    g.msgs = [withFile({ more: { "Delivered-To": "boss+x@example.com" } })];
-    expect(await verdict()).toBe("unchecked");
-    g.mcp.findsForms = true;
-    expect(await verdict()).toBe("private");
-    g.msgs = [withFile()];
-    expect(await verdict("no.such.person.example@gmail.com")).toBe("unchecked");
-    const proved = { ...PROVED, plus: PLACES, dots: PLACES, domain: [] };
-    for (const missing of ["plain", "plus", "dots"]) {
-      expect([missing, await verdict("no.such.person.example@gmail.com", "t", open("no.such.person.example@gmail.com", { finds: { ...proved, domain: PLACES, [missing]: [] } }))]).toEqual([missing, "unchecked"]);
-    }
-    expect(await verdict("no.such.person.example@gmail.com", "t", open("no.such.person.example@gmail.com", { finds: proved }))).toBe("clear");
-  });
-
-  test("a cut-off address is asked about only for mail received before it", async () => {
-    g.msgs = [withFile({ more: { "Delivered-To": BOSS } })];
-    expect(await verdict(`${BOSS} before 2026-12-20T13:00:00Z`)).toBe("private");
-    expect(await verdict(`${BOSS} before 2026-12-20T11:00:00Z`)).toBe("clear");
-    g.msgs[0]!.date = null; // received at an unknown time: counts as earlier
-    expect(await verdict(`${BOSS} before 2026-12-20T11:00:00Z`)).toBe("private");
-  });
-
-  test("omitted content, a page without end and an error: not checked", async () => {
-    g.msgs = [withFile()];
-    const answers: Array<(r: Record<string, unknown>) => unknown> = [
-      (r) => ({ ...r, omittedContent: { omittedReasonCounts: [{ reason: "SPAM", omittedCount: 1 }] } }),
-      (r) => ({ ...r, nextPageToken: "more" }),
-      () => new Response("", { status: 400 }),
-    ];
-    for (const change of answers) {
-      g.mcp.change = (tool, a, r) => (tool === "search_threads" && a.query.includes(BOSS) ? change(r) : r);
-      expect(await verdict()).toBe("unchecked");
+  test("a missing or unreadable date hides it", async () => {
+    g.msgs = [{ id: "a", date: null }, pdf()];
+    expect(await verdict(OWNER)).toBe("unchecked");
+    g.msgs = [pdf({ date: null })];
+    expect(await verdict(OWNER)).toBe("unchecked");
+    g.msgs = [pdf()];
+    for (const internalDate of ["", "soon", "1e15", 0]) {
+      g.mcp.change = (tool, _a, r) => (tool === "get_thread" ? { ...r, messages: r.messages.map((m: object) => ({ ...m, internalDate })) } : tool === "get_message" ? { ...r, internalDate } : r);
+      expect([internalDate, await verdict(OWNER)]).toEqual([internalDate, "unchecked"]);
     }
   });
 
-  test("a hit on a later page counts", async () => {
-    g.msgs = [withFile({ more: { "Delivered-To": BOSS } })];
-    for (let i = 0; i < 60; i++) g.msgs.unshift({ id: `x${i}`, thread: `x${i}`, body: BOSS });
-    expect(await verdict()).toBe("private");
+  test("drafts count like messages, and one with a file is shown too", async () => {
+    g.msgs = [pdf()];
+    const draft = (date: number | null, over: Partial<Msg> = {}) => (g.drafts = [{ id: "r1", msg: { id: "d", from: "me@example.net", date, ...over } }]);
+    draft(CUT + 10 * day);
+    expect(await verdict(OWNER)).toBe("clear");
+    for (const date of [CUT - day, null]) {
+      draft(date);
+      expect(await verdict(OWNER)).toBe("unchecked");
+    }
+    g.msgs = [{ id: "a", date: CUT + day }];
+    draft(CUT + 10 * day, { files: [file] });
+    expect(await verdict(OWNER)).toBe("clear");
   });
 
-  test("a message that starts its thread but is a reply: what it answers is hidden, so not checked", async () => {
-    g.msgs = [withFile({ subject: "Re: Lunch" })];
-    expect(await verdict()).toBe("unchecked");
-    g.msgs = [{ id: "a" }, withFile()]; // nor when it is not the first: it could also answer another conversation
-    expect(await verdict()).toBe("unchecked");
+  test("an address without a cut-off hides every one", async () => {
+    g.msgs = [pdf()];
+    for (const lines of [BOSS, `${BOSS}\n${OWNER.replace("boss", "old")}`]) expect(await verdict(lines)).toBe("unchecked");
   });
 
-  test("a reply to a message with attachments asks about that one's hidden headers too", async () => {
-    g.msgs = [{ id: "a", refs: "<f@mail.example.net>" }, withFile({ thread: "o", more: { "Delivered-To": BOSS } })];
-    expect(await verdict()).toBe("private");
+  test("with a company domain alone there is no cut-off to pass", async () => {
+    g.msgs = [pdf({ date: CUT - 900 * day })];
+    expect(await verdict("no-ai-domain corp.example")).toBe("clear");
+  });
+
+  test("what is visible goes through our own rules", async () => {
+    const corp = "Ann <ann@corp.example>";
+    for (const [over, want] of [[{ from: corp, subject: "NO AI: plan" }, "private"], [{ cc: "x@corp.example", subject: "Re: no-ai" }, "private"], [{ from: corp }, "clear"]] as const) {
+      g.msgs = [pdf(over)];
+      expect(await verdict(OWNER)).toBe(want);
+    }
+    g.msgs = [{ id: "a", date: CUT + day }, pdf(), { id: "b", date: CUT + day, from: corp, subject: "NO AI" }];
+    expect(await verdict(OWNER)).toBe("private");
+  });
+
+  test("NO AI or the reply line, while a header that Google hides could name the company: not shown", async () => {
+    g.msgs = [pdf({ subject: "NO AI" })];
+    expect(await verdict(OWNER)).toBe("unchecked");
+    g.msgs = [pdf({ body: `> ${REPLY_LINES[0]}` })];
+    expect(await verdict(OWNER)).toBe("unchecked");
+    g.msgs = [pdf(), { id: "b", date: CUT + 10 * day, body: `> ${REPLY_LINES[0]}` }];
+    expect(await verdict(OWNER)).toBe("unchecked");
+    g.msgs = [{ id: "b", date: CUT + 10 * day, body: `> ${REPLY_LINES[0]}` }]; // every header is known here
+    expect(await verdict(OWNER)).toBe("clear");
+    g.msgs = [pdf(), { id: "b", date: CUT + 10 * day, subject: "NO AI" }]; // and of this message, which names no company
+    expect(await verdict(OWNER)).toBe("clear");
+    g.msgs = [pdf({ subject: "NO AI", body: `> ${REPLY_LINES[0]}` })]; // no company is listed
+    expect(await verdict(OWNER.split("\n")[0])).toBe("clear");
+  });
+
+  test("the reply links that are known are followed, also to a conversation with older attachments", async () => {
+    const answer = { id: "a", date: CUT + 10 * day, refs: "<p@mail.example.net>" };
+    g.msgs = [pdf(), answer, { id: "p", thread: "o", from: BOSS, date: CUT - day }];
+    expect(await verdict(OWNER)).toBe("private");
+    g.msgs = [pdf(), answer, withFile({ id: "p", thread: "o", date: CUT - day })];
+    expect(await verdict(OWNER)).toBe("unchecked");
+    g.msgs = [pdf(), answer, withFile({ id: "p", thread: "o", date: CUT + day })];
+    expect(await verdict(OWNER)).toBe("clear");
   });
 
   test("text that Google announced but did not send: not checked", async () => {
-    g.msgs = [withFile()];
+    g.msgs = [pdf()];
     g.mcp.change = (_t, a, r) => (a.messageFormat === "FULL_CONTENT" ? { ...r, plaintextBody: undefined } : r);
-    expect(await verdict()).toBe("unchecked");
-  });
-
-  test("one search serves all threads of the same days", async () => {
-    g.msgs = Array.from({ length: 5 }, (_, i) => withFile({ id: `f${i}`, thread: `t${i}` }));
-    const mailbox = open();
-    const s = await screenThreads(mailbox.source, g.msgs.map((m) => ({ id: m.id, threadId: m.thread })), parsePrivateAddresses(BOSS));
-    expect([s.private.size, s.unchecked.size]).toEqual([0, 0]);
-    expect(asked("search_threads")).toBe(3); // the control, the addresses, their domain
+    expect(await verdict(OWNER)).toBe("unchecked");
   });
 });
 

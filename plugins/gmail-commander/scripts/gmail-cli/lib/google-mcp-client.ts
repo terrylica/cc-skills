@@ -118,7 +118,7 @@ export interface McpOptions {
   token: () => Promise<string>;
   day: Pick<DayCount, "add">;
   minute?: MinuteLimit;
-  /** For the live check, which puts its own gate in front. */
+  /** For the tests. */
   fetch?: typeof fetch;
 }
 

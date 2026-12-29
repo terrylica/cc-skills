@@ -5,8 +5,7 @@
  * headers a call must carry, the answer in `structuredContent`, RAW as the whole message in base64url, RAW
  * refused for mail with files, drafts left out of get_thread but counted in messageCount, an empty object for
  * no result, and a reply draft that lands in the right thread without a reply link that could be read back.
- * NOT yet seen live, and asked by the live check: how the address operators match other written forms, whether
- * internalDate is always there, how soon new mail is found, and what a refused call says about its reason.
+ * A search is only as good here as the route needs it: Message-IDs, labels, and everything else matches.
  */
 import { MinuteLimit } from "../gmail-cli/lib/google-mcp-client.ts";
 import type { FakeGmail, Msg } from "./fake-gmail.ts";
@@ -72,32 +71,11 @@ export async function answerMcp(g: FakeGmail, defaults: { subject: string; date:
   };
 
   // ── search ──────────────────────────────────────────────────────────────────────────────────────
-  const sameAddress = (asked: string, written: string): boolean => {
-    if (asked === written || asked === written.split("@")[1]) return true;
-    if (!g.mcp.findsForms) return false;
-    const base = (a: string) => {
-      const [local = "", domain = ""] = a.split("@");
-      return `${domain === "gmail.com" ? local.split("+")[0]!.replaceAll(".", "") : local.split("+")[0]}@${domain}`;
-    };
-    return base(asked) === base(written);
-  };
   const matches = (m: Msg, term: string): boolean => {
-    const h = headersOf(m);
     const [, op, value = ""] = /^([a-z0-9]+):"?([^"]*)"?$/.exec(term) ?? [];
-    const at = m.date ?? defaults.date;
-    if (g.mcp.indexed && !g.mcp.indexed(m, op ?? "phrase")) return false;
-    const roles: Record<string, string> = { from: "From", to: "To", cc: "Cc", bcc: "Bcc", deliveredto: "Delivered-To", list: "List-Id" };
-    if (op && roles[op]) return addressesOf(h[roles[op]!]).some((a) => sameAddress(value.toLowerCase(), a));
-    if (op === "rfc822msgid") return h["Message-ID"] === `<${value}>`;
-    if (op === "after") return at >= Date.parse(`${value.replaceAll("/", "-")}T00:00:00Z`);
-    if (op === "before") return at < Date.parse(`${value.replaceAll("/", "-")}T00:00:00Z`);
-    if (op === "in" || op === "is") return (m.labels ?? ["INBOX"]).includes(value.toUpperCase());
-    if (op === "subject") return h.Subject.toLowerCase().includes(value.toLowerCase());
-    if (op) return true;
-    const word = term.replaceAll('"', "").toLowerCase();
-    if (!term.startsWith('"')) return true;
-    if (g.mcp.phraseInHeaders && Object.values(h).some((v) => addressesOf(String(v)).some((a) => sameAddress(word, a)))) return true;
-    return `${text(m) ?? ""} ${m.html ?? ""}`.toLowerCase().includes(word);
+    if (g.mcp.indexed && !g.mcp.indexed(m)) return false;
+    if (op === "rfc822msgid") return headersOf(m)["Message-ID"] === `<${value}>`;
+    return op === "in" || op === "is" ? (m.labels ?? ["INBOX"]).includes(value.toUpperCase()) : true;
   };
   const find = (q: string, mail: Msg[]) => {
     const any = [...q.matchAll(/\{([^}]*)\}/g)].map((x) => x[1]!.match(/[a-z0-9]+:"[^"]*"|"[^"]*"|\S+/g) ?? []);

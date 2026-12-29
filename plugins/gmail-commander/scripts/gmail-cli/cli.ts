@@ -179,9 +179,10 @@ TWO ROUTES:
   message asks for another one, the draft is made and the output says that the
   owner must choose the sender in Gmail. draft-update makes a new draft and leaves
   the old one: the owner deletes it in Gmail.
-  A search finds conversations and lists up to five messages of each. While a
-  private address or a no-ai-domain is listed, a thread or draft with attachments
-  is not shown: Google hides most of its headers, and its search is not proved.
+  A search finds conversations and lists up to five messages of each. Google hides
+  most headers of a message with attachments. So a thread with one is shown only
+  when every listed private address has a cut-off time and everything in the thread
+  came after the latest one; files are named, never opened.
   Google allows 5,000 requests a day; the CLI stops before that and says so.
 
 EXIT CODES:
