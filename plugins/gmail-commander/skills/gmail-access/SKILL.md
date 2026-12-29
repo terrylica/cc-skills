@@ -271,7 +271,7 @@ An account can name senders and recipients whose single messages are left out, n
 
 ## Folder limit
 
-An account can be limited to folders in `~/.claude/tools/gmail-routes.json`: `{ "my-work-account": { "route": "direct", "folders": ["~/projects/office"] } }`. Every program then works for it only when it is started inside one of them, links followed on both sides. Anywhere else it exits 1, says so without naming a folder, and asks Gmail nothing. Do not change the folder to get around it: tell the person that the account is not meant for this place. Folders are written in full or with `~/`; one that does not exist opens nothing. It is a rule about where a program is started, not a lock.
+An account can be limited to folders in `~/.claude/tools/gmail-routes.json`: `{ "my-work-account": { "route": "direct", "folders": ["~/projects/office"] } }`. Every program then works for it only when it is started inside one of them, links followed on both sides. Anywhere else it exits 1, says so without naming a folder, and asks Gmail nothing. Do not change the folder to get around it: tell the person that the account is not meant for this place. Folders are written in full or with `~/`, without `..`, and each has to exist: while one is missing, the account is not used at all. It is a rule about where a program is started, not a lock.
 
 ## Private addresses: mail only the owner reads
 

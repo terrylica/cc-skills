@@ -8,15 +8,15 @@
  * reached the mailbox only through a delivery header, such as Delivered-To, is not recognised, on either route.
  */
 import { headerOf, recipientsOf } from "./mime.ts";
-import { isListed, parsePrivateAddresses, type Header, type PrivateAddresses } from "./private-addresses.ts";
+import { isListed, listOf, type Header, type PrivateAddresses } from "./private-addresses.ts";
 
 export interface DropSetting {
   from: readonly string[];
   to: readonly string[];
 }
-/** The headers a request has to ask for, so that the rules can judge its answer. */
-export const DROP_HEADERS = ["From", "To", "Cc", "Bcc"];
 const RECIPIENTS = ["To", "Cc", "Bcc"];
+/** The headers a request asks for: with drop rules also those that they need to judge its answer, without any no other. */
+export const withDropHeaders = (headers: string[], drops: DropRules | undefined): string[] => (drops ? [...new Set([...headers, "From", ...RECIPIENTS])] : headers);
 
 export interface LeftOut {
   dropped: number;
@@ -31,8 +31,8 @@ export class DropRules {
   dropped = 0;
   unchecked = 0;
   constructor(rules: DropSetting) {
-    this.#from = parsePrivateAddresses(rules.from.join("\n"));
-    this.#to = parsePrivateAddresses(rules.to.join("\n"));
+    this.#from = listOf(rules.from);
+    this.#to = listOf(rules.to);
   }
 
   judge(message: { payload?: { headers?: unknown } | null | undefined } | null | undefined): "shown" | "dropped" | "unchecked" {

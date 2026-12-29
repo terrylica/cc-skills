@@ -22,6 +22,7 @@ mkdirSync(tools, { recursive: true });
 symlinkSync(at("work", "deep"), at("way-in"));
 symlinkSync(at("second"), at("work", "way-out"));
 symlinkSync(at("work"), at("named-by-link"));
+symlinkSync(at("nowhere"), at("dangling"));
 writeFileSync(at("body.md"), "Hello there.\n");
 beforeEach(() => {
   g.reset();
@@ -58,14 +59,27 @@ describe("an account that is limited to folders", () => {
       expect([cwd, r.code, r.stdout.includes("ordinary answer"), g.requests.length > 0]).toEqual([cwd, code, code === 0, code === 0]);
     }
   });
-  test("names its folders by a link, by ~/, or several of them; one that does not exist opens nothing", async () => {
-    for (const folders of [[at("named-by-link")], ["~/work"], [at("second"), at("work")], [at("gone"), at("work")], [`${at("work")}/`]]) {
+  test("names its folders by a link, by ~/, or several of them", async () => {
+    for (const folders of [[at("named-by-link")], ["~/work"], [at("second"), at("work")], [`${at("work")}/`]]) {
       limited(folders);
       expect([folders, (await run(at("work", "deep"))).code]).toEqual([folders, 0]);
       expect([folders, (await run(at("work-not"))).code]).toEqual([folders, 1]);
     }
-    limited([at("gone")]);
-    expect((await run(dir)).code).toBe(1);
+  });
+  test("each folder has to exist: with one that is gone, a file or a link to nothing the account is not used at all", async () => {
+    for (const bad of ["gone", "body.md", "dangling"]) {
+      for (const folders of [[at(bad)], [at("work"), at(bad)]]) {
+        limited(folders);
+        for (const cwd of [dir, at("work")]) {
+          const r = await run(cwd);
+          expect([folders, r.code, r.stderr.includes("does not exist"), r.stderr.includes(at(bad))]).toEqual([folders, 1, true, false]);
+        }
+      }
+    }
+    // It concerns only this account.
+    standard({ home: "direct", office: { route: "direct", folders: [at("gone")] } });
+    expect((await run(dir)).code).toBe(0);
+    expect(g.requests.length).toBeGreaterThan(0);
   });
   test("every program refuses, says why without naming a folder, and asks nothing; a variable changes nothing", async () => {
     limited([at("work")]);
@@ -101,7 +115,7 @@ describe("an account that is limited to folders", () => {
     expect((await run(at("second"), undefined, { GMAIL_OP_UUID: "OFFICE" })).code).toBe(1); // the same sign-in
   });
   test("anything else in its place stops every program", async () => {
-    for (const bad of [[], "~/work", ["work"], ["./work"], [""], [1], null, ["~other/work"]]) {
+    for (const bad of [[], "~/work", ["work"], ["./work"], [""], [1], null, ["~other/work"], ["~/way-in/.."], [`${dir}/way-in/..`], ["~/gone/.."], ["~/.."], ["~/work/../work"]]) {
       limited(bad);
       expect([bad, (await run(at("work"))).code]).toEqual([bad, 1]);
     }

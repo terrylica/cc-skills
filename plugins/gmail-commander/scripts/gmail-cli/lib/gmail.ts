@@ -19,7 +19,7 @@ import { writeFile } from "node:fs/promises";
 import { gmail } from "../vendor/googleapis-gmail.js";
 import type { gmail_v1 } from "@googleapis/gmail";
 import { ClosedLabels } from "./closed-labels.ts";
-import { DROP_HEADERS, DropRules } from "./drop-rules.ts";
+import { DropRules, withDropHeaders } from "./drop-rules.ts";
 import { getAuthClient } from "./auth.ts";
 import { getOpUuid } from "./config.ts";
 import { RouteCannotError, mailboxOf, openMcpMailbox } from "./google-mcp.ts";
@@ -195,7 +195,7 @@ export function noteGaps(client: object, left: { unchecked: number; unseen: numb
 }
 /** Why the lists of this run cannot be called complete, or nothing. Mail that a rule leaves out is no reason: that is counted and said. */
 export function incompleteOf(client: object): string | undefined {
-  const gaps = (GAPS.get(client) ?? 0) + (DROPS.get(client)?.unchecked ?? 0);
+  const gaps = (GAPS.get(client) ?? 0) + (threadSourceOf(client as gmail_v1.Gmail).drops?.unchecked ?? 0);
   const why = [...(gaps > 0 ? [`${gaps} item${gaps === 1 ? "" : "s"} could not be checked and ${gaps === 1 ? "is" : "are"} missing here, so this is not complete.`] : []), ...[mailboxOf(client)?.incomplete() ?? []].flat()];
   return why.length > 0 ? why.join(" ") : undefined;
 }
@@ -375,13 +375,14 @@ async function fetchMessages(
   messageIds: string[],
   includeBody = false
 ): Promise<gmail_v1.Schema$Message[]> {
+  const metadataHeaders = withDropHeaders(["From", "To", "Cc", "Subject", "Date"], threadSourceOf(client).drops);
   return Promise.all(
     messageIds.map(async (id) => {
       const res = await client.users.messages.get({
         userId: "me",
         id,
         format: includeBody ? "full" : "metadata",
-        metadataHeaders: [...DROP_HEADERS, "Subject", "Date"],
+        metadataHeaders,
       });
       return res.data;
     })

@@ -117,11 +117,11 @@
  * and still run with bare `bun`.
  */
 
-import { lstatSync, readFileSync, statSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import type { ClosedLabels, Labelled } from "./closed-labels.ts";
 import type { DropRules } from "./drop-rules.ts";
 import { entity } from "./html-entities.ts";
-import { standardFile } from "./standard-folder.ts";
+import { nothingAt, standardFile } from "./standard-folder.ts";
 
 /** Exit code of a direct read (or reply) refused because the message is private. */
 export const PRIVATE_EXIT = 5;
@@ -308,6 +308,13 @@ function normalize(address: string): string {
   return `${local}@${domain}`;
 }
 
+const listed = (address: string): Listed => {
+  const norm = normalize(address);
+  return { norm, tagged: norm.slice(0, norm.lastIndexOf("@")).includes("+") };
+};
+/** A list of these addresses and nothing else: no line of it is a comment or a rule. */
+export const listOf = (addresses: readonly string[]): PrivateAddresses => ({ path: "", entries: addresses.map(listed) });
+
 /** Parse the file's text. Throws PrivateListError naming the line number (never the line). */
 export function parsePrivateAddresses(text: string, path = "(text)"): PrivateAddresses {
   const entries: Listed[] = [];
@@ -337,8 +344,7 @@ export function parsePrivateAddresses(text: string, path = "(text)"): PrivateAdd
     if (!BARE_ADDRESS.test(address)) {
       throw new PrivateListError(`${path}: line ${i + 1} is not one bare email address${visible ? " after visible-address" : ""}; every read refuses until it is fixed`);
     }
-    const norm = normalize(address);
-    entries.push({ norm, tagged: norm.slice(0, norm.lastIndexOf("@")).includes("+"), ...(before !== undefined ? { before } : {}), ...(visible ? { visible: true as const } : {}) });
+    entries.push({ ...listed(address), ...(before !== undefined ? { before } : {}), ...(visible ? { visible: true as const } : {}) });
   });
   return { path, entries, noAiDomains };
 }
@@ -358,9 +364,8 @@ function loadRequiredLines(path: string): Array<{ line: string; at: number }> | 
   const file = `${path}${REQUIRED_SUFFIX}`;
   let text: string;
   try {
-    lstatSync(file); // not statSync: a dangling link is a file that is there and cannot be read
+    if (nothingAt(file)) return null;
   } catch (e) {
-    if (errorCode(e) === "ENOENT") return null;
     throw new PrivateListError(`${file}: cannot be checked (${errorCode(e)}); every read refuses`);
   }
   try {
@@ -391,13 +396,13 @@ export function loadPrivateAddresses(path?: string): PrivateAddresses | null {
 function loadList(path: string): PrivateAddresses | null {
   const required = loadRequiredLines(path);
   try {
-    statSync(path);
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "ENOENT") {
+    if (nothingAt(path)) {
       if (!required) return null;
       throw new PrivateListError(`${path}: does not exist, but ${path}${REQUIRED_SUFFIX} says it must; every read refuses until it is back`);
     }
-    throw new PrivateListError(`${path}: cannot be checked (${(e as NodeJS.ErrnoException).code ?? "error"}); every read refuses`);
+  } catch (e) {
+    if (e instanceof PrivateListError) throw e;
+    throw new PrivateListError(`${path}: cannot be checked (${errorCode(e)}); every read refuses`);
   }
   let text: string;
   try {

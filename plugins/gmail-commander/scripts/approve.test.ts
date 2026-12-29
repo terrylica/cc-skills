@@ -8,6 +8,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { completeOn } from "./gmail-cli/lib/route.ts";
 import { startFakeGmail, type Msg } from "./testing/fake-gmail.ts";
 
 setDefaultTimeout(30_000); // a test here starts many programs, and this computer can be busy
@@ -125,6 +126,7 @@ describe("at a terminal, with a person", () => {
     expect(r.screen).not.toContain("\u001b[2J");
     expect(r.screen).toContain("Allow gmail-commander to use search_threads?");
     NAMES.forEach((name, i) => expect(r.screen).toContain(`${i + 1}) ${name}`));
+    ENUM.forEach((value, i) => expect(r.screen).toMatch(new RegExp(`${i + 1}\\) [^\\n]*\\n[^\\n]*${value}\\b`)));
     expect(answers).toEqual([{ tool: "search_threads", response: accepted("ALLOW_ONCE") }]);
     expect(r.screen).toContain("No lasting choice was confirmed");
     expect(r.screen).not.toContain("ordinary answer"); // it shows no mail itself
@@ -149,12 +151,44 @@ describe("at a terminal, with a person", () => {
   test("a lasting choice that Google does not keep is not called confirmed", async () => {
     asks(["search_threads"], { keeps: false });
     const r = await atTerminal(pick(2));
-    expect([r.code, /search_threads: NOT confirmed/.test(r.screen), r.screen.includes("No lasting choice was confirmed")]).toEqual([0, true, true]);
+    expect([r.code, /search_threads: NOT confirmed/.test(r.screen), r.screen.includes("No lasting choice was confirmed"), /STAYS IN FORCE[^]*search_threads: [^\n]*sent, but not confirmed/.test(r.screen)]).toEqual([0, true, true, true]);
   });
 
   test("an end date is given only when Google names one", async () => {
     asks(["search_threads"], { meta: { "google.com/approval": { expireTime: "2027-03-29T00:00:00Z" } } });
     expect((await atTerminal(pick(3))).screen).toMatch(/search_threads: confirmed .*until 2027-03-29T00:00:00Z/);
+  });
+
+  test("a label that says something else than its value is seen: the value stands beside it, with plain words where it is known", async () => {
+    asks(["search_threads"], { schema: { type: "object", properties: { approval_choice: { type: "string", title: "?", enum: ["ALLOW_TOOL_ALWAYS", "SOMETHING_NEW", "DENY_ONCE"], enumNames: ["Deny once", "Allow once"] } } } });
+    const r = await atTerminal(() => "q\n");
+    expect(r.screen).toMatch(/1\) Deny once\n[^\n]*ALLOW_TOOL_ALWAYS[^\n]*for good/);
+    expect(r.screen).toMatch(/2\) Allow once\n[^\n]*SOMETHING_NEW[^\n]*does not know/);
+    expect(r.screen).toMatch(/3\) DENY_ONCE\n[^\n]*not allowed/);
+  });
+
+  describe("a run that ends after a lasting choice says what stays in force, and where to take it back", () => {
+    const says = (screen: string) => [/search_threads: "Always allow this tool" \(ALLOW_TOOL_ALWAYS\)\n/.test(screen.slice(screen.indexOf("STAYS IN FORCE"))), screen.includes("https://studio.workspace.google.com/settings")];
+    const thenAt = (second: string | undefined) => (letters: string, n: number) => (n === 0 ? `3 ${letters}\n` : second);
+    test.each<[string, string, number]>([["no answer", "q\n", 0], ["Ctrl-C", "\u0003", 130], ["the end of the input", "\u0004", 0]])("at a later question: %s", async (_name, typed, code) => {
+      asks(["search_threads", "get_thread"]);
+      const r = await atTerminal(thenAt(typed));
+      expect([r.code, ...says(r.screen)]).toEqual([code, true, true]);
+    });
+    test("by a fault or an administrator's block later on", async () => {
+      asks(["search_threads"]);
+      const before = g.mcp.change!;
+      for (const [answer, code] of [[(id: number) => Response.json({ jsonrpc: "2.0", id, result: { isError: true, _meta: { "google.com/error": { code: 400, details: [{ reason: "AdminPolicyBlock" }] } } } }), 7], [() => new Response("x", { status: 500 }), 1]] as const) {
+        saved = new Set();
+        g.mcp.change = (tool, args, r, id, params) => (tool === "get_thread" ? answer(id) : before(tool, args, r, id, params));
+        const r = await atTerminal(pick(3));
+        expect([r.code, ...says(r.screen)]).toEqual([code, true, true]);
+      }
+    });
+    test("and nothing of the kind when no lasting choice was given", async () => {
+      asks(["search_threads", "get_thread"]);
+      for (const typed of ["q\n", "\u0003"]) expect((await atTerminal((letters, n) => (n === 0 ? `1 ${letters}\n` : typed))).screen).not.toContain("STAYS IN FORCE");
+    });
   });
 
   test("the person can say no or leave a question open: nothing is allowed, and that is said", async () => {
@@ -239,13 +273,24 @@ describe("the date that a person writes, until which lists of a Workspace accoun
     return { code: r.code, complete: Array.isArray(said), why: String(said?.why ?? "") };
   };
   test("counts up to and with that day, and at most the 90 days that Google keeps a permission", async () => {
-    for (const [days, code] of [[0, 0], [30, 0], [89, 0], [-1, 8], [-400, 8], [92, 8], [4000, 8]] as const) {
+    for (const [days, code] of [[0, 0], [30, 0], [89, 0], [90, 8], [-1, 8], [-400, 8], [92, 8], [4000, 8]] as const) {
       setting({ ...WORKSPACE, lists_complete_until: date(days) });
       const r = await list();
       expect([days, r.code, r.complete, r.why.includes("lists_complete_until")]).toEqual([days, code, code === 0, code === 8]);
     }
     setting(WORKSPACE);
     expect((await list()).code).toBe(8);
+  });
+  test("never reaches past 90 full days from now, at any hour of the day", () => {
+    const at = (now: string, until: string) => completeOn(until, Date.parse(now));
+    expect([
+      at("2026-12-29T00:00:00.000Z", "2027-03-28"),
+      at("2026-12-29T00:00:00.000Z", "2027-03-29"),
+      at("2026-12-29T09:30:00Z", "2027-03-29"),
+      at("2026-12-29T23:59:59.999Z", "2027-03-28"),
+      at("2026-12-29T23:59:59.999Z", "2026-12-29"),
+      at("2026-12-30T00:00:00.000Z", "2026-12-29"),
+    ]).toEqual(["yes", "too far", "too far", "yes", "yes", "over"]);
   });
   test("never hides what Google itself says", async () => {
     setting({ ...WORKSPACE, lists_complete_until: date(30) });

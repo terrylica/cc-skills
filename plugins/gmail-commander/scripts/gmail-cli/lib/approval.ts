@@ -25,6 +25,25 @@ import { PERMISSION_DAYS, dayLimitOf, routeOf } from "./route.ts";
 
 type Json = Record<string, unknown>;
 
+/** What the choices do, in our words. Google's label can say anything; the value beside it is what is sent. */
+const MEANING: Record<string, string> = {
+  ALLOW_ONCE: "allows this one call",
+  DENY_ONCE: "not allowed, this one call",
+  ALLOW_TOOL_ALWAYS: "allows every such call of this agent for good, until it ends or you take it back",
+  ALLOW_RESOURCE_ALWAYS: "allows calls about these items for good, until it ends or you take it back",
+  ALLOW_AUDIENCE_ALWAYS: "allows calls to these recipients for good, until it ends or you take it back",
+  ALLOW_OWNER_ALWAYS: "allows calls about mail of these owners for good, until it ends or you take it back",
+};
+const lasts = (c: Choice) => /_ALWAYS$/.test(c.value);
+const named = (c: Choice) => `"${visible(c.label)}" (${visible(c.value)})`;
+/** Where a user takes a permission back (mcp-elicitation guide, read 2026-12-29). */
+const PERMISSIONS_PAGE = "https://studio.workspace.google.com/settings";
+
+interface Given {
+  what: string;
+  confirmed: boolean;
+}
+
 /** What agents set in the shells they start; a terminal that a person opened has none of them. */
 const AGENT_SHELL = ["CLAUDECODE", "AI_AGENT"];
 const TRIES = 5;
@@ -74,7 +93,7 @@ class Keyboard {
   /** Shows the question and waits for a choice; undefined when the person gives none. */
   async choose(q: Question): Promise<Choice | undefined> {
     say(`\n${"─".repeat(60)}\nGoogle asks, for the call ${q.tool}:\n\n${visible(q.message)}\n\n${visible(q.title)}\n`);
-    q.choices.forEach((c, i) => say(`  ${i + 1}) ${visible(c.label)}`));
+    q.choices.forEach((c, i) => say(`  ${i + 1}) ${visible(c.label)}\n     sends ${visible(c.value)}: ${Object.hasOwn(MEANING, c.value) ? MEANING[c.value] : "this tool does not know what that does"}`));
     say("");
     for (let i = 0; i < TRIES; i++) {
       const now = letters();
@@ -110,14 +129,28 @@ const idsOf = (list: unknown): string[] => (Array.isArray(list) ? list : []).fla
 /** `query`: a search that finds the mail to ask about; the newest mail when it is empty. */
 export async function approve(query: string): Promise<void> {
   const keyboard = new Keyboard();
+  /** Every lasting choice that was sent, however the run ends, and whether Google confirmed it. */
+  const given: Given[] = [];
+  const inForce = () => {
+    if (given.length === 0) return;
+    say("\nWHAT STAYS IN FORCE at Google, also after this run:");
+    for (const { what, confirmed } of given) say(`  ${what}${confirmed ? "" : " - sent, but not confirmed; the page below shows whether it is in force"}`);
+    say(`You can take each back at ${PERMISSIONS_PAGE} (Permissions, tab for non-Google agents).`);
+  };
+  process.on("SIGINT", () => {
+    say("\nStopped.");
+    inForce();
+    process.exit(130);
+  });
   try {
-    await askGoogle(keyboard, query);
+    await askGoogle(keyboard, query, given);
   } finally {
+    inForce();
     keyboard.close();
   }
 }
 
-async function askGoogle(keyboard: Keyboard, query: string): Promise<void> {
+async function askGoogle(keyboard: Keyboard, query: string, given: Given[]): Promise<void> {
   const account = getOpUuid();
   if (routeOf(account) !== "google-mcp") throw new Error(`${account} reaches Gmail directly, where Google asks for no approval.`);
   const auth = await getAuthClient();
@@ -130,7 +163,9 @@ async function askGoogle(keyboard: Keyboard, query: string): Promise<void> {
     ...shared,
     ask: async (q) => {
       asked = true;
-      return (choice = await keyboard.choose(q))?.value;
+      choice = await keyboard.choose(q);
+      if (choice && lasts(choice)) given.push({ what: `${q.tool}: ${named(choice)}`, confirmed: false });
+      return choice?.value;
     },
     meta: (m) => void (endDate = endDateIn(m) ?? endDate),
   });
@@ -138,7 +173,7 @@ async function askGoogle(keyboard: Keyboard, query: string): Promise<void> {
 
   const result: string[] = [];
   let confirmed = 0;
-  let named = 0;
+  let dated = 0;
   /** Makes the call for each of `each` until Google asks about one, and notes how that ended. Returns the last answer. */
   const tryOut = async (tool: Tool, each: Json[]): Promise<Json> => {
     let answer: Json = {};
@@ -154,17 +189,18 @@ async function askGoogle(keyboard: Keyboard, query: string): Promise<void> {
         continue; // such as the raw form of a mail with files: try the next one
       }
       if (!asked) continue;
-      const label = visible(choice?.label ?? "");
-      if (!choice?.value.endsWith("_ALWAYS")) return result.push(`${tool}: allowed for this one call only ("${label}"). The usual commands will be refused again.`), answer;
+      const label = choice ? named(choice) : "";
+      if (!choice || !lasts(choice)) return result.push(`${tool}: allowed for this one call only, ${label}. The usual commands will be refused again.`), answer;
       try {
         await usual.call(tool, args);
       } catch (e) {
         if (!(e instanceof ApprovalNeededError)) throw e;
-        return result.push(`${tool}: NOT confirmed. You chose "${label}", but Google still refuses the same call of a usual command.`), answer;
+        return result.push(`${tool}: NOT confirmed. You chose ${label}, but Google still refuses the same call of a usual command.`), answer;
       }
       confirmed++;
-      if (endDate) named++;
-      return result.push(`${tool}: confirmed by Google, "${label}"${endDate ? `, until ${endDate}` : ""}.`), answer;
+      given.at(-1)!.confirmed = true;
+      if (endDate) dated++;
+      return result.push(`${tool}: confirmed by Google, ${label}${endDate ? `, until ${endDate}` : ""}.`), answer;
     }
     result.push(each.length > 0 ? `${tool}: Google did not ask.` : `${tool}: not tried, because nothing was found to read.`);
     return answer;
@@ -182,6 +218,6 @@ async function askGoogle(keyboard: Keyboard, query: string): Promise<void> {
   say(`\n${"─".repeat(60)}\nRESULT for ${account}`);
   for (const line of result) say(`  ${line}`);
   if (confirmed === 0) say("No lasting choice was confirmed.");
-  else if (named < confirmed) say(`Google named no end date${named > 0 ? " for the others" : ""}. Its guide says that a saved permission ends by itself after ${PERMISSION_DAYS} days, and that you can remove it in the settings of Workspace Studio.`);
+  else if (dated < confirmed) say(`Google named no end date${dated > 0 ? " for the others" : ""}. Its guide says that a saved permission ends by itself after ${PERMISSION_DAYS} days.`);
   say("Whether a later list of a Workspace account is complete is not known from this, so it still ends with exit 8. When a test with real mail has shown that it is, the owner can write \"lists_complete_until\" with a date into gmail-routes.json (docs/google-mcp-route.md).");
 }

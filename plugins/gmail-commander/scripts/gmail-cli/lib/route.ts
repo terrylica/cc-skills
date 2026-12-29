@@ -41,13 +41,13 @@
  *
  * Imports no package, like private-addresses.ts, for the scripts that run with bare `bun`.
  */
-import { readFileSync, realpathSync } from "node:fs";
+import { readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { getTokenPath } from "./config.ts";
 import type { DropSetting } from "./drop-rules.ts";
 import { BARE_ADDRESS } from "./private-addresses.ts";
-import { standardFile } from "./standard-folder.ts";
+import { nothingAt, standardFile } from "./standard-folder.ts";
 
 export const ROUTES = ["direct", "google-mcp"] as const;
 export type Route = (typeof ROUTES)[number];
@@ -96,21 +96,22 @@ function sameSignIn(a: string, b: string): boolean {
 
 const isDay = (v: unknown): v is string => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) && new Date(`${v}T00:00:00Z`).toJSON()?.slice(0, 10) === v;
 const isFilled = (v: unknown): v is string[] => Array.isArray(v) && v.length > 0 && v.every((s) => typeof s === "string" && s.trim() !== "");
-const isFolder = (f: string) => isAbsolute(f) || f.startsWith("~/");
+/** In full or with `~/`, and without `..`: that would be worked out before links are followed, and lead beside the folder that was meant. */
+const isFolder = (f: string) => (isAbsolute(f) || f.startsWith("~/")) && !f.split(/[\\/]/).includes("..");
 
-/** Whether this program was started inside one of the folders. Links are followed on both sides; a folder that is not there holds nothing. */
-function startedInside(folders: readonly string[]): boolean {
-  const real = (path: string) => {
+/** Whether this program was started inside one of the folders, by real paths only. Throws unless each of them is a folder that exists. */
+function startedInside(account: string, folders: readonly string[]): boolean {
+  const real = folders.map((f) => {
     try {
-      return realpathSync(path);
+      const folder = realpathSync(f.startsWith("~/") ? join(homedir(), f.slice(2)) : f);
+      if (statSync(folder).isDirectory()) return folder;
     } catch {
-      return undefined;
+      // Named below.
     }
-  };
-  const here = real(".");
-  return folders.some((f) => {
-    const folder = real(f.startsWith("~/") ? join(homedir(), f.slice(2)) : f);
-    if (!here || !folder) return false;
+    throw new RouteConfigError(`${account} is not used: a folder that gmail-routes.json limits the account to does not exist, or cannot be looked into`);
+  });
+  const here = realpathSync(".");
+  return real.some((folder) => {
     const way = relative(folder, here);
     return way !== ".." && !way.startsWith(`..${sep}`) && !isAbsolute(way);
   });
@@ -143,9 +144,9 @@ type Routes = Record<string, Setting>;
 function readFile(path: string, set: boolean): Routes {
   let text: string;
   try {
+    if (!set && nothingAt(path)) return {};
     text = readFileSync(path, "utf-8");
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "ENOENT" && !set) return {};
+  } catch {
     throw new RouteConfigError(`${path}: the account routes cannot be read; nothing is sent to Gmail until this is fixed`);
   }
   let routes: unknown;
@@ -190,7 +191,7 @@ function settingFor(account: string): Setting | undefined {
   const always = settingIn(standard, account);
   const first = named && settingIn(named, account);
   for (const s of [always, first]) {
-    if (s?.folders && !startedInside(s.folders)) throw new RouteConfigError(`${account} is not used here: this program was started outside the folders that gmail-routes.json limits the account to`);
+    if (s?.folders && !startedInside(account, s.folders)) throw new RouteConfigError(`${account} is not used here: this program was started outside the folders that gmail-routes.json limits the account to`);
   }
   if (!first || !always) return first ?? always;
   // What the mailbox is decides whether a list may be called complete, so the owner's own file says it.
@@ -209,15 +210,18 @@ export const dropsOf = (account: string): DropSetting | undefined => settingFor(
 /** What kind of mailbox this account says it is; undefined when it does not say it. */
 export const mailboxKindOf = (account: string): MailboxKind | undefined => settingFor(account)?.kind;
 
+type ByDate = "yes" | "over" | "too far";
 /**
- * Whether the lists of this account count as complete today by what a person wrote. Not after that day, and not when it
- * is further away than Google keeps a permission: then nobody can have seen that it holds so long.
+ * Whether the lists count as complete by a day that a person wrote. Not once that day is over in UTC, and not while its
+ * end is more than 90 full days away: Google keeps no permission longer. So the furthest day that counts is 89 days ahead.
  */
-export function completeByDate(account: string): "yes" | "over" | "too far" | undefined {
+export function completeOn(until: string, now = Date.now()): ByDate {
+  const left = Date.parse(until) + DAY_MS - now;
+  return left <= 0 ? "over" : left > PERMISSION_DAYS * DAY_MS ? "too far" : "yes";
+}
+export function completeByDate(account: string): ByDate | undefined {
   const until = settingFor(account)?.completeUntil;
-  if (!until) return undefined;
-  const left = Date.parse(until) + DAY_MS - Date.now();
-  return left <= 0 ? "over" : left > (PERMISSION_DAYS + 1) * DAY_MS ? "too far" : "yes";
+  return until ? completeOn(until) : undefined;
 }
 
 /** Whether any account uses Google's MCP server or has settings that close something: a tool that was not told the account must then ask for it. */

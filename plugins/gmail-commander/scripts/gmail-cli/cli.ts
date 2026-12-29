@@ -248,6 +248,7 @@ FOLDER LIMIT:
   { "<GMAIL_OP_UUID>": { "route": "direct", "folders": ["~/projects/office"] } }
   The account works only when the program is started inside one of these folders,
   compared by the real path. Anywhere else it exits 1 and asks Gmail nothing.
+  Write each folder in full or with ~/, without ".."; each has to exist.
 
 EXIT CODES:
   0 ok · 1 error · 2 usage (exists) · 5 refused: private message, or on the drop list · 6 private-address list unreadable

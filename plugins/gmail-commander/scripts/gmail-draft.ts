@@ -165,7 +165,7 @@ import {
 import { getTokenPath } from "./gmail-cli/lib/config.ts";
 import { RouteCannotError, oldDraftStays, openMcpMailbox, type McpMailbox } from "./gmail-cli/lib/google-mcp.ts";
 import { ClosedLabels } from "./gmail-cli/lib/closed-labels.ts";
-import { DROP_HEADERS, DropRules } from "./gmail-cli/lib/drop-rules.ts";
+import { DropRules, withDropHeaders } from "./gmail-cli/lib/drop-rules.ts";
 import { RouteConfigError, closedLabelsOf, dropsOf, routeOf } from "./gmail-cli/lib/route.ts";
 import { GITHUB_LOGIN, GITHUB_REPO_SLUG, prepareGithubLinks } from "./github-links.ts";
 import { bodyBlockLines, findBulletedGreetings, findListProblems, isQuoteBlock, listItemFlags, QUOTE_LINE_PATTERN } from "./body-lists.ts";
@@ -1603,7 +1603,7 @@ if (import.meta.main) {
     };
     await assertMessageNotPrivate(source, args.replyTo, privateList, checks).catch(refused);
     const m = await call(
-      `messages/${args.replyTo}?format=metadata&metadataHeaders=Message-ID&metadataHeaders=References&metadataHeaders=Subject&metadataHeaders=Reply-To&${DROP_HEADERS.map((h) => `metadataHeaders=${h}`).join("&")}`,
+      `messages/${args.replyTo}?format=metadata&${withDropHeaders(["Message-ID", "References", "Subject", "From", "Reply-To"], source.drops).map((h) => `metadataHeaders=${h}`).join("&")}`,
     );
     const hs = Object.fromEntries(((m.payload as { headers: Array<{ name: string; value: string }> }).headers ?? []).map((h) => [h.name.toLowerCase(), h.value]));
     await assertStillOpen(source, m, privateList).catch(refused);

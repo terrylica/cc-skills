@@ -170,11 +170,65 @@ test("what counts as the address", () => {
     [{ From: "news@example.com.example.net" }, "shown"],
     [{ From: `"${NEWS} via List" <list@example.net>` }, "shown"],
     [{ From: "me@example.net", Subject: TEAM }, "shown"],
+    // Marks around an address are none of it.
+    [{ From: "'news@example.com' <'news@example.com'>" }, "dropped"],
+    [{ From: "'news@example.com'" }, "dropped"],
     [{}, "unchecked"],
     // Named limit: an address that stands only in a delivery header.
     [{ From: "me@example.net", "Delivered-To": TEAM }, "shown"],
   ];
   for (const [h, said] of cases) expect([h, verdict(h)]).toEqual([h, said]);
+});
+
+test("an address with an apostrophe, or one that begins with #, is an address like any other", () => {
+  const judge = (rule: string, From: string) => new DropRules({ from: [rule], to: [] }).judge({ payload: { headers: [{ name: "From", value: From }] } });
+  for (const from of ["o'neil@example.com", "O'Neil <o'neil@example.com>", `"O'Neil, Ann" <O'NEIL@example.com>`, "'o'neil@example.com'"]) expect([from, judge("o'neil@example.com", from), judge("neil@example.com", from)]).toEqual([from, "dropped", "shown"]);
+  expect([judge("#news@example.com", "<#news@example.com>"), judge("#news@example.com", NEWS)]).toEqual(["dropped", "shown"]);
+});
+
+test("on Google's route a draft goes to the whole address, apostrophe included", async () => {
+  account("google-mcp");
+  const r = await run([CLI, "draft", "--to", "Ann O'Neil <o'neil@example.net>", "--subject", "s", "--body", "b"]);
+  expect([r.code, r.stdout.includes("recipients, the subject and the text as asked"), JSON.stringify(g.drafts[0]!.msg.payload)]).toEqual([0, true, expect.stringContaining(`"o'neil@example.net"`)]);
+});
+
+test("a draft that Google shows without sender, recipients, date and subject could not be checked: exit 8 on its route too", async () => {
+  account("google-mcp");
+  g.drafts = [{ id: "r1", msg: { ...a, id: "d", thread: "D", files: [{ filename: "a.pdf", type: "application/pdf", content: "%PDF" }] } }];
+  g.mcp.change = (tool, args, r) => {
+    if (tool !== "get_draft" || args.messageFormat !== "FULL_CONTENT") return r;
+    const { sender: _s, toRecipients: _t, date: _d, subject: _j, ...rest } = r;
+    return rest;
+  };
+  const r = await run([CLI, "drafts", "--json"]);
+  expect([r.code, JSON.parse(r.stdout)]).toMatchObject([8, { complete: false, left_out: { dropped: 0, unchecked: 1 }, results: [] }]);
+  // The draft checks stop, as they do for any draft that they cannot check.
+  const audit = await run(["gmail-drafts-audit.ts", "--account", "home"]);
+  expect([audit.code, audit.stdout, audit.stderr.includes("could not be checked for this account's drop list")]).toEqual([2, "", true]);
+});
+
+test("the headers that a request names: more only for an account with drop rules, else exactly as in 36.8.0", async () => {
+  const TO = ["--to", "Ann <ann@example.net>", "--subject", "s", "--from", "Me <me@example.net>"];
+  const ways = [[CLI, "list"], [CLI, "draft", ...TO, "--body", "b", "--reply-to", "a"], ["gmail-draft.ts", "--account", "home", "--body", join(dir, "body.md"), "--from", "Me <me@example.net>", "--reply-to", "a"]];
+  const named = async () => {
+    const out: string[] = [];
+    for (const args of ways) {
+      g.msgs = [a];
+      g.drafts = [];
+      let first = "";
+      g.change = (what, answer, url) => {
+        if (what === "message") first ||= url.searchParams.getAll("metadataHeaders").join(" ");
+        return answer;
+      };
+      await run(args);
+      out.push(first);
+    }
+    return out;
+  };
+  setting("direct");
+  expect(await named()).toEqual(["From To Cc Subject Date", "Message-ID References To Cc Delivered-To", "Message-ID References Subject From Reply-To"]);
+  account("direct");
+  for (const headers of await named()) for (const h of ["From", "To", "Cc", "Bcc"]) expect(headers.split(" ")).toContain(h);
 });
 
 test("the setting is a list of bare addresses for from, to or both", async () => {

@@ -3,7 +3,7 @@
 //
 // Run: bun test plugins/gmail-commander/scripts/settings-files.test.ts
 import { afterAll, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -134,5 +134,50 @@ describe("the standard private-address list always counts", () => {
     rmSync(join(tools, "gmail-private-addresses.txt"));
     expect(await codes(env)).toEqual([6, 6]);
     expect(g.requests).toEqual([]);
+  });
+});
+
+describe("a settings file that is there and cannot be followed is not a missing one", () => {
+  const gone = join(dir, "gone");
+  const file = (name: string) => join(tools, name);
+  const both = async (env: Record<string, string> = {}) => {
+    g.msgs = [a];
+    g.forget();
+    const out = await codes(env);
+    return [...out, g.requests.length];
+  };
+  test("a link to nothing: routes, address list and required lines, standard and extra", async () => {
+    expect(await both()).toEqual([0, 0, expect.any(Number)]); // nothing by that name
+    for (const [name, code] of [["gmail-routes.json", 1], ["gmail-private-addresses.txt", 6], ["gmail-private-addresses.txt.required", 6]] as const) {
+      symlinkSync(gone, file(name));
+      expect([name, await both()]).toEqual([name, [code, code, 0]]);
+      rmSync(file(name));
+    }
+    symlinkSync(gone, other);
+    expect(await both({ GMAIL_ROUTES_FILE: other })).toEqual([1, 1, 0]);
+    symlinkSync(gone, otherList);
+    expect(await both({ GMAIL_PRIVATE_ADDRESSES_FILE: otherList })).toEqual([6, 6, 0]);
+  });
+  test("the folder of the settings is a link to nothing, or a file, or closed", async () => {
+    for (const [make, undo] of [
+      [() => symlinkSync(gone, tools), () => rmSync(tools)],
+      [() => writeFileSync(tools, "x"), () => rmSync(tools)],
+      [() => mkdirSync(tools, { mode: 0o000 }), () => (chmodSync(tools, 0o700), rmSync(tools, { recursive: true }))],
+    ] as const) {
+      rmSync(tools, { recursive: true, force: true });
+      make();
+      const got = await both();
+      undo();
+      expect([got[0]! > 0, got[1]! > 0, got[2]]).toEqual([true, true, 0]);
+    }
+  });
+  test("a link to a real file works, and no folder at all is nothing by that name", async () => {
+    writeFileSync(other, JSON.stringify({ office: { route: "direct", closed_labels: ["Owner only"] } }));
+    symlinkSync(other, file("gmail-routes.json"));
+    g.msgs = [{ ...a, labels: ["L1"] }];
+    expect(await codes({})).toEqual([5, 5]);
+    rmSync(join(dir, ".claude"), { recursive: true, force: true });
+    g.msgs = [a];
+    expect(await codes({})).toEqual([0, 0]);
   });
 });

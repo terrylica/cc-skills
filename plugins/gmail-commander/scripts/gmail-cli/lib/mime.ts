@@ -107,8 +107,8 @@ export function readMime(raw: unknown): MimeMessage {
   return out;
 }
 
-/** Every address in a header value, lowercased. */
-export const plainAddresses = (v: string): string[] => (v.match(/[^\s<>,;:"'()[\]]+@[^\s<>,;:"'()[\]]+/g) ?? []).map((a) => a.toLowerCase());
+/** Every address in a header value, lowercased. An apostrophe is part of one (o'neil@example.com), except as a mark around it. */
+export const plainAddresses = (v: string): string[] => (v.match(/[^\s<>,;:"'()[\]][^\s<>,;:"()[\]]*@[^\s<>,;:"'()[\]]+/g) ?? []).map((a) => a.toLowerCase());
 /** The addresses of a sender or recipient header, without any that only a display name mentions. */
 export const recipientsOf = (v: string): string[] =>
   v.replace(/"(?:[^"\\]|\\.)*"/g, "").split(",").flatMap((one) => plainAddresses(/<([^<>]+)>/.exec(one)?.[1] ?? one));

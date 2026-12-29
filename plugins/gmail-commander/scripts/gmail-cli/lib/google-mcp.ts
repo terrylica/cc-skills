@@ -821,7 +821,7 @@ export class McpMailbox {
       ...(this.#omitted === undefined ? [] : [`Google left out ${this.#omitted > 0 ? `at least ${this.#omitted} more conversation${this.#omitted === 1 ? "" : "s"}` : "conversations"} by its own filters.`]),
       ...(this.#o.kind === "workspace" && this.#o.byDate !== "yes" ? ["On a Workspace account Google can leave out mail from outside the organisation without saying so, so it is not certain that this is complete."] : []),
       ...(this.#o.byDate === "over" ? ["The date in lists_complete_until is over."] : []),
-      ...(this.#o.byDate === "too far" ? [`The date in lists_complete_until does not count, because it is more than ${PERMISSION_DAYS} days away, longer than Google keeps a permission.`] : []),
+      ...(this.#o.byDate === "too far" ? [`The date in lists_complete_until does not count, because it ends more than ${PERMISSION_DAYS} full days from now, longer than Google keeps a permission.`] : []),
       ...(this.#o.kind === undefined ? ['This account does not say what it is, so it is not certain that this is complete. The owner has to add "mailbox": "personal" or "mailbox": "workspace" to it in gmail-routes.json.'] : []),
     ];
     return why.length > 0 ? why.join(" ") : undefined;
