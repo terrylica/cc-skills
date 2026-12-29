@@ -35,7 +35,7 @@
  */
 import type { gmail_v1 } from "@googleapis/gmail";
 import { DayCount, McpClient, ToolRefusedError, type Tool } from "./google-mcp-client.ts";
-import { headerOf, readMime, type MimeFile } from "./mime.ts";
+import { headerOf, readMime, type MimeFile, type MimeMessage } from "./mime.ts";
 import {
   GmailHttpError,
   IncompleteAnswerError,
@@ -496,41 +496,16 @@ export class McpMailbox {
     if (!draftId) throw new Error("Google did not name the draft it made; look in the Drafts folder before trying again");
 
     this.notes.length = 0;
-    const stored = await this.#content(draftId, true).catch(() => undefined); // said in the notes: the draft exists whatever happened here
-    if (stored && screening(this.#o.list) && headersArePrivate(this.#screened(stored), this.#o.list)) this.notes.push("The stored draft involves a private address, so nothing of it is shown. The owner must check it in Gmail before it is sent.");
-    else if (stored) this.#judgeDraft(stored, mime.headers, answered, mime.files.length);
-    else this.notes.push("The draft was made, but it could not be read back. Check sender, recipients and text in Gmail before it is sent.");
-    return { id: draftId, message: { id: stored?.id ?? "", threadId: stored?.threadId ?? text(made.threadId) } };
+    const stored = await this.#content(draftId, true).catch(() => undefined);
+    this.notes.push(...draftNotes(stored, text(made.threadId), mime, answered));
+    // The ids are those of the answer that made the draft. What was read back is judged and never passed on.
+    return { id: draftId, message: { id: "", threadId: text(made.threadId) } };
   }
 
   /** The message a reply answers, by Gmail's id: its Message-ID can be hidden, so the MIME message cannot say it. */
   #answering = "";
   answering(messageId: string): void {
     this.#answering = messageId;
-  }
-
-  #judgeDraft(stored: Message, sent: Header[], answered: Message | undefined, files: number): void {
-    const say = (s: string) => void this.notes.push(s);
-    const [from] = plainAddresses(headerOf(stored.headers, "From")).slice(-1);
-    const [wanted] = plainAddresses(headerOf(sent, "From")).slice(-1);
-    const sentTo = answered ? ["To", "Cc", "Delivered-To"].flatMap((h) => plainAddresses(headerOf(answered.headers, h))) : [];
-    const choose = "Google's connection cannot choose it: the owner must choose the sender in Gmail before sending.";
-    if (!from) say(`The draft's sender could not be read back. ${choose}`);
-    else if (wanted && wanted !== from) say(`The draft's sender is ${from}, not ${wanted}. ${choose}`);
-    else if (!wanted && answered && !sentTo.includes(from) && !plainAddresses(headerOf(answered.headers, "From")).includes(from)) {
-      say(`The draft's sender is ${from}, but the message it answers was sent to another address. ${choose}`);
-    }
-    const all = (headers: Header[]) => ["To", "Cc", "Bcc"].flatMap((h) => recipientsOf(headerOf(headers, h)).map((a) => `${h}: ${a}`)).sort();
-    const [asked, kept] = [all(sent), all(stored.headers)];
-    if (asked.join() !== kept.join()) say(`The stored draft goes to other recipients than asked for (${kept.join(", ") || "nobody"}). The owner must correct them in Gmail before sending.`);
-    if (answered) {
-      const parentId = headerOf(answered.headers, "Message-ID");
-      const links = `${headerOf(stored.headers, "In-Reply-To")} ${headerOf(stored.headers, "References")}`;
-      if (stored.threadId !== answered.threadId) say("The draft is NOT in the conversation it answers. Do not send it as a reply.");
-      else if (parentId && links.includes(parentId)) say("Reply link confirmed: the stored draft names the message it answers.");
-      else say("The draft is in the right conversation, but its reply link could not be confirmed. The recipient's mail program may show it as a new conversation.");
-    }
-    if (files > 0) say(`Google does not show a draft's attachments, so the ${files === 1 ? "file was" : `${files} files were`} sent but not verified. The owner should open ${files === 1 ? "it" : "them"} in Gmail before sending.`);
   }
 
   // ── the seams ───────────────────────────────────────────────────────────────────────────────────
@@ -598,6 +573,35 @@ function heldBy(threadId: string, t: Json, drafts: Json[]): string {
   const ids = [...objects(t.messages).map((m) => [text(m.id)]), ...drafts.map((d) => [text(d.id), text(d.messageId)])];
   if (t.id !== threadId || ids.length === 0 || Number(t.messageCount) !== ids.length || ids.some(([id]) => !id)) throw new IncompleteAnswerError();
   return ids.map((i) => i.join(" ")).sort().join("\n");
+}
+
+/**
+ * What the owner has to know about a new draft. Fixed words only: somebody can change the draft before it is read
+ * back, so nothing that stands in it, no address, subject or id, is ever repeated here.
+ */
+function draftNotes(stored: Message | undefined, madeIn: string, sent: MimeMessage, answered: Message | undefined): string[] {
+  const addressesIn = (headers: Header[], ...names: string[]) => names.flatMap((n) => plainAddresses(headerOf(headers, n)));
+  const recipients = (headers: Header[]) => ["To", "Cc", "Bcc"].flatMap((n) => recipientsOf(headerOf(headers, n)).map((a) => `${n} ${a}`)).sort().join();
+  const subject = (headers: Header[]) => flat(decodeEncodedWords(headerOf(headers, "Subject")));
+  // Google puts the answered message below the text and may break its lines, so ours has to stand in it.
+  const words = (m: { texts: Message["texts"] }) => m.texts.filter((t) => t.type === "text/plain").map((t) => t.text).join("\n").normalize("NFKC").replace(/\s+/g, "");
+  const asAsked = stored !== undefined && words(stored).includes(words(sent)) && stored.threadId === madeIn && recipients(stored.headers) === recipients(sent.headers) && subject(stored.headers) === subject(sent.headers);
+  const notes = [asAsked ? "The stored draft has the recipients, the subject and the text as asked." : "The stored draft is not as asked, could not be read back, or was changed since. The owner must look at it in Gmail before it is sent."];
+  const choose = "Google's connection cannot choose it: the owner must choose the sender in Gmail before sending.";
+  const [from] = addressesIn(stored?.headers ?? [], "From").slice(-1);
+  const [wanted] = addressesIn(sent.headers, "From").slice(-1);
+  if (stored && (wanted ? wanted !== from : answered && !addressesIn(answered.headers, "To", "Cc", "Delivered-To", "From").includes(from ?? ""))) {
+    notes.push(`The draft's sender is not the one that ${wanted ? "was asked for" : "the answered message was sent to"}. ${choose}`);
+  }
+  if (answered) {
+    const parentId = headerOf(answered.headers, "Message-ID");
+    const links = stored ? `${headerOf(stored.headers, "In-Reply-To")} ${headerOf(stored.headers, "References")}` : "";
+    if (madeIn !== answered.threadId) notes.push("The draft is NOT in the conversation it answers. Do not send it as a reply.");
+    else if (parentId && links.includes(parentId)) notes.push("Reply link confirmed: the stored draft names the message it answers.");
+    else notes.push("The draft is in the right conversation, but its reply link could not be confirmed. The recipient's mail program may show it as a new conversation.");
+  }
+  if (sent.files.length > 0) notes.push("Google does not show a draft's attachments, so the attached files were sent but not verified. The owner should open them in Gmail before sending.");
+  return notes;
 }
 
 /** A message's own Message-ID without its brackets; empty when Google hides it. */

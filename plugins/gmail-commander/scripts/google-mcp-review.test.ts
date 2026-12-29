@@ -87,11 +87,25 @@ test("9: a list of empty pages ends", async () => {
   expect(page).toBeLessThan(10);
 });
 
-test("7: what is stored of a new draft is not shown when it involves a private address", async () => {
-  g.mcp.change = (tool) => void (tool === "create_draft" && Object.assign(g.drafts[0]!.msg, { payload: { headers: [{ name: "From", value: "me@example.net" }, { name: "Cc", value: BOSS }] } }));
+test("7: nothing of a new draft that somebody changed at once is said, whatever they changed", async () => {
+  const as = (...more: Array<[string, string]>) => ({ payload: { headers: [["From", "me@example.net"], ["To", "ann@example.net"], ["Subject", "New"], ...more].map(([name, value]) => ({ name, value })) } });
+  const changes: Array<Partial<Msg>> = [as(["Cc", BOSS]), as(["Cc", "carol@example.net"]), as(["Bcc", "carol@example.net"]), { ...as(), payload: { headers: [{ name: "From", value: "carol@example.net" }, { name: "To", value: "dave@example.net" }, { name: "Subject", value: "Quiet matter" }] } }, { payload: { headers: [["From", "me@example.net"], ["To", "ann@example.net"], ["Subject", "Quiet matter"]].map(([name, value]) => ({ name, value })) } }, { thread: "quiet-thread" }, { body: "Quiet words", html: "" }];
+  for (const change of [undefined, ...changes]) {
+    g.reset();
+    g.mcp.change = (tool) => void (tool === "create_draft" && change && Object.assign(g.drafts[0]!.msg, change));
+    const mailbox = open();
+    const made = await mailbox.writeDraft({ raw: Buffer.from("From: me@example.net\r\nTo: ann@example.net\r\nSubject: New\r\nContent-Type: text/plain\r\n\r\nNew text.").toString("base64url") });
+    const said = JSON.stringify([made, mailbox.notes]);
+    expect(said).not.toMatch(/@|quiet/i);
+    expect([change, said.includes("text as asked"), said.includes("changed since")]).toEqual([change, !change, !!change]);
+  }
+});
+
+test("7: nor what a failed read-back leaves open", async () => {
+  g.mcp.change = (tool) => (tool === "get_draft" ? new Response("", { status: 403 }) : undefined);
   const mailbox = open();
   await mailbox.writeDraft({ raw: Buffer.from("From: me@example.net\r\nTo: ann@example.net\r\nSubject: New\r\nContent-Type: text/plain\r\n\r\nNew text.").toString("base64url") });
-  expect(mailbox.notes).toEqual([expect.stringContaining("nothing of it is shown")]);
+  expect(mailbox.notes).toEqual([expect.stringContaining("changed since")]);
 });
 
 test("12: a stored subject that differs is not printed", async () => {
@@ -114,7 +128,7 @@ test("12: a stored subject that differs is not printed", async () => {
 
 test("14: two programs that count at the same moment stay under the day's limit", () => {
   const usage = join(dir, "usage");
-  const now = new Date();
+  const now = () => new Date();
   const [a, b] = [new DayCount("home", now, usage), new DayCount("home", now, usage)];
   a.add(DAY_STOP - 10);
   let accepted = 0;

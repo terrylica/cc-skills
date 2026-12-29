@@ -358,8 +358,11 @@ const UNREAD_SUBJECT = /=\?[^?\s]+\?[bq]\?|\uFFFD/iu;
  */
 export function subjectIsPrivate(subject: unknown): boolean {
   if (typeof subject !== "string") return true;
-  const s = readable(subject).normalize("NFKC");
-  return UNREAD_SUBJECT.test(s) || NO_AI.test(s);
+  // As written and as decoded: decoding can add a letter that hides the words (`NO AI%50`), or show them (`NO&#32;AI`).
+  return [subject, decoded(subject)].some((form) => {
+    const s = form.normalize("NFKC").replace(/\p{Cf}/gu, "");
+    return UNREAD_SUBJECT.test(s) || NO_AI.test(s);
+  });
 }
 
 /** Message-IDs named in In-Reply-To and References, without angle brackets, deduplicated. */
@@ -413,19 +416,41 @@ export function decodeEncodedWords(value: string): string {
   });
 }
 
-const NAMED_ENTITIES: Record<string, string> = { lt: "<", gt: ">", quot: '"', apos: "'", amp: "&", nbsp: " ", ensp: " ", emsp: " ", thinsp: " ", commat: "@", period: ".", plus: "+" };
+const NAMED_ENTITIES: Record<string, string> = { lt: "<", gt: ">", quot: '"', apos: "'", amp: "&", nbsp: " ", commat: "@", period: ".", plus: "+" };
+
+/** `&#64;`, `&#x40;` or either with more zeros or without the semicolon, as browsers read them. No character: a space. */
+const withoutNumbers = (text: string): string =>
+  text.replace(/&#(?:x([0-9a-f]+)|(\d+));?/gi, (_whole, hex?: string, dec?: string) => {
+    const code = hex ? parseInt(hex, 16) : Number(dec);
+    return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : " ";
+  });
 
 /**
- * A text as a reader sees it: `&#64;` and `%40` are an at sign, `&#32;` is a space, and invisible characters are
- * gone. Every rule that looks for words or addresses reads through this one function.
+ * A text for the rules that look for words: numbers and `%20` decoded, and every named entity a space, whatever
+ * its name, because no spelling of a space may matter. Again until nothing changes, for `&amp;nbsp;`.
  */
+function decoded(text: string): string {
+  let now = text;
+  for (let round = 0, last = ""; now !== last && round < 5; round++) {
+    last = now;
+    now = withoutNumbers(now)
+      .replace(/(?:%[0-9a-f]{2})+/gi, (run) => {
+        try {
+          return decodeURIComponent(run);
+        } catch {
+          return " ";
+        }
+      })
+      .replace(/&amp;/gi, "&")
+      .replace(/&(?:[a-z][a-z0-9]*;|nbsp|shy)/gi, " ");
+  }
+  return now;
+}
+
+/** A text as a reader sees it, for the search for addresses: `&#64;` and `%40` are an at sign, and invisible characters are gone. */
 function readable(text: string): string {
-  return text
-    .replace(/&(?:#x([0-9a-f]{1,6});?|#(\d{1,7});?|([a-z]{2,6});)/gi, (whole, hex?: string, dec?: string, name?: string) => {
-      if (name) return NAMED_ENTITIES[name.toLowerCase()] ?? whole;
-      const code = hex ? parseInt(hex, 16) : Number(dec);
-      return code <= 0x10ffff ? String.fromCodePoint(code) : whole;
-    })
+  return withoutNumbers(text)
+    .replace(/&([a-z]{2,6});/gi, (whole, name: string) => NAMED_ENTITIES[name.toLowerCase()] ?? whole)
     .replace(/%([2-7][0-9a-f])/gi, (_m, h: string) => String.fromCharCode(parseInt(h, 16)))
     .replace(/\p{Cf}/gu, "");
 }
@@ -469,14 +494,16 @@ export const REPLY_LINES = [
   "请保留邮件主题中的 NO AI",
   "請保留郵件主旨中的 NO AI",
 ];
-const squash = (s: string) => s.normalize("NFKC").replace(/\p{Cf}/gu, "").replace(/(^|\n)[\s>]+/g, "\n").replace(/\s+/g, "").toLowerCase();
-const LINE_KEYS = REPLY_LINES.map(squash);
+/** Letters and digits alone, of every script: no space, sign, quote mark or invisible character can break the line. */
+const lettersOf = (s: string) => s.normalize("NFKC").replace(/\p{Default_Ignorable_Code_Point}|[^\p{L}\p{N}]/gu, "").toLowerCase();
+const LINE_KEYS = REPLY_LINES.map(lettersOf);
 
 /** Whether a message text (plain, or HTML) quotes the reply line. Decided in this process; nothing is printed. */
 export function bodyIsPrivate(text: string | undefined | null): boolean {
   if (!text) return false;
-  const flat = squash(readable(text.replace(/<br\s*\/?>|<\/(p|div|blockquote|li)>/gi, "\n").replace(/<[^<>]+>/g, " ")));
-  return LINE_KEYS.some((k) => flat.includes(k));
+  // With and without what looks like a tag, because a plain text can hold the line in angle brackets.
+  const forms = [text, text.replace(/<[^<>]+>/g, " ")].flatMap((form) => [form, decoded(form)]).map(lettersOf);
+  return LINE_KEYS.some((k) => forms.some((form) => form.includes(k)));
 }
 
 export interface Header {

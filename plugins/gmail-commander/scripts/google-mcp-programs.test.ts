@@ -184,7 +184,7 @@ describe("drafts", () => {
   test("another sender than the mailbox: the draft is made and the owner is told to choose", async () => {
     g.msgs = [{ ...a, to: "alias@example.net" }];
     const asked = await gmail("draft", ...TO, "--subject", "s", "--body", "b", "--from", "Me <alias@example.net>");
-    expect(asked.stdout).toContain("sender is me@example.net, not alias@example.net");
+    expect(asked.stdout).toContain("sender is not the one that was asked for");
     const inherited = await gmail("draft", ...TO, "--subject", "s", "--body", "b", "--reply-to", "a");
     for (const r of [asked, inherited]) {
       expect(r.code).toBe(0);
@@ -196,7 +196,7 @@ describe("drafts", () => {
 
   test("an address in a display name is not a recipient", async () => {
     const r = await gmail("draft", "--to", '"via carol@example.net" <ann@example.net>, bob@example.net', "--subject", "s", "--body", "b");
-    expect(r.stdout).not.toContain("other recipients");
+    expect(r.stdout).toContain("as asked");
     expect((g.drafts[0]!.msg.payload!.headers as Array<{ name: string; value: string }>).find((h) => h.name === "To")!.value).toBe("ann@example.net, bob@example.net");
   });
 

@@ -9,6 +9,7 @@ import { join } from "node:path";
 
 import { DAY_STOP, DayCount, McpClient, MinuteLimit, TOOLS, parseReply, type Tool } from "./gmail-cli/lib/google-mcp-client.ts";
 import { McpMailbox } from "./gmail-cli/lib/google-mcp.ts";
+import { accessToken } from "./gmail-draft.ts";
 import { headerOf, readMime } from "./gmail-cli/lib/mime.ts";
 import { IncompleteAnswerError, REPLY_LINES, RunStoppedError, UncheckedThreadError, assertMessageNotPrivate, parsePrivateAddresses, screenThreads } from "./gmail-cli/lib/private-addresses.ts";
 import { ROUTES_ENV, RouteConfigError, anyGoogleMcp, routeOf } from "./gmail-cli/lib/route.ts";
@@ -342,16 +343,41 @@ describe("speed and limits", () => {
 
   test("the day's count is shared by all programs, starts anew each Pacific day and stops before Google does", () => {
     const usage = join(dir, "usage");
-    const evening = new Date("2026-12-28T07:59:00Z"); // 23:59 on the 27th in California
+    const evening = () => new Date("2026-12-28T07:59:00Z"); // 23:59 on the 27th in California
     const a = new DayCount("home", evening, usage);
     a.add(10);
     new DayCount("home", evening, usage).add(DAY_STOP - 10);
     expect(a.used).toBe(DAY_STOP);
     expect(() => a.add(1)).toThrow(RunStoppedError);
     expect(() => a.add(1)).toThrow("midnight Pacific time");
-    new DayCount("other", evening, usage).add(1);
-    expect(new DayCount("home", new Date("2026-12-28T08:01:00Z"), usage).used).toBe(0);
-    expect(readdirSync(usage)).toEqual(["other.2026-12-27"]);
+    for (const other of ["other", "home.1", "home.2026-12-01"]) new DayCount(other, evening, usage).add(1);
+    expect(new DayCount("home", () => new Date("2026-12-28T08:01:00Z"), usage).used).toBe(0);
+    expect(readdirSync(usage).sort()).toEqual(["home.1.2026-12-27", "home.2026-12-01.2026-12-27", "other.2026-12-27"]);
+  });
+
+  test("a run over midnight counts for the day of each request", () => {
+    const usage = join(dir, "usage-night");
+    let now = new Date("2026-12-28T07:59:00Z");
+    const count = new DayCount("home", () => now, usage);
+    count.add(DAY_STOP);
+    expect(() => count.add(1)).toThrow(RunStoppedError);
+    now = new Date("2026-12-28T08:01:00Z");
+    count.add(3);
+    expect([count.used, readdirSync(usage).sort()]).toEqual([3, ["home.2026-12-27", "home.2026-12-28"]]);
+  });
+
+  test("a sign-in that Google does not answer ends", async () => {
+    const [file, network] = [Bun.file, globalThis.fetch];
+    const signIn = { client_id: "made-up", client_secret: "made-up", refresh_token: "made-up" };
+    try {
+      Object.assign(Bun, { file: () => ({ json: () => Promise.resolve(signIn) }) });
+      globalThis.fetch = ((_url: string, init?: RequestInit) => new Promise((_resolve, reject) => init?.signal?.addEventListener("abort", () => reject(init.signal!.reason)))) as typeof fetch;
+      const ended = await Promise.race([accessToken("home", 20).then(() => "", (e: Error) => e.message), Bun.sleep(1000).then(() => "still waiting")]);
+      expect(ended).toContain("no answer");
+    } finally {
+      Object.assign(Bun, { file });
+      globalThis.fetch = network;
+    }
   });
 
   test("a used-up day ends the run in its own words instead of hiding threads", async () => {

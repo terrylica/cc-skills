@@ -347,7 +347,7 @@ export async function loadDraftParts(
 
 const TOKENS_DIR = `${process.env.HOME}/.claude/tools/gmail-tokens`;
 
-export async function accessToken(account: string): Promise<string> {
+export async function accessToken(account: string, waitMs = 15_000): Promise<string> {
   const tok = await Bun.file(getTokenPath(account)).json();
   const app = await Bun.file(`${TOKENS_DIR}/${account}.app-credentials.json`).json().catch(() => ({}));
   const clientId = tok.client_id ?? app.client_id;
@@ -357,6 +357,9 @@ export async function accessToken(account: string): Promise<string> {
     method: "POST",
     headers: { "content-type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({ client_id: clientId, client_secret: clientSecret, refresh_token: tok.refresh_token, grant_type: "refresh_token" }),
+    signal: AbortSignal.timeout(waitMs),
+  }).catch((e: Error) => {
+    throw e.name === "TimeoutError" ? new Error(`the sign-in: no answer from Google within ${waitMs / 1000} seconds; try again`) : e;
   });
   if (!res.ok) throw new Error(`token refresh failed (${res.status}): ${(await res.text()).slice(0, 200)}`);
   return ((await res.json()) as { access_token: string }).access_token;

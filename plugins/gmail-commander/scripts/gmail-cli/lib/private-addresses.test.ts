@@ -611,6 +611,12 @@ describe("the NO AI subject", () => {
   for (const s of yes) test(`private: ${JSON.stringify(s)}`, () => expect(subjectIsPrivate(s)).toBe(true));
   const no = ["noair", "piano aid", "Casino AI", "snow ai", "No aid needed", "nonai", "Lunch", "NO A I", "", "piano&nbsp;aid", "Q&A NO. 5"];
   for (const s of no) test(`ordinary: ${JSON.stringify(s)}`, () => expect(subjectIsPrivate(s)).toBe(false));
+  test("either reading hides: as written, and with everything decoded", () => {
+    for (const s of ["NO AI%50", "NO AI&#65;", "%41NO AI", "&#97;NO AI", "NO AI&copy;", "NO&#00000032;AI", "NO&#x000020;AI", "NO&Tab;AI", "NO&hairsp;AI", "NO%C2%A0AI", "&#0078;O AI"]) {
+      expect([s, subjectIsPrivate(s)]).toEqual([s, true]);
+    }
+    for (const s of ["piano%20aid", "NO&Tab;AIM", "R&D: no aid; plan", "50% no-aim"]) expect([s, subjectIsPrivate(s)]).toEqual([s, false]);
+  });
   test("an unreadable subject counts as NO AI", () => {
     expect(subjectIsPrivate("=?x-unknown?B?AAAA?=")).toBe(true);
     expect(subjectIsPrivate("broken \ufffd text")).toBe(true);
@@ -851,6 +857,29 @@ describe("an address with a cut-off time", () => {
 // ── the reply line ───────────────────────────────────────────────────────────────────────────────
 
 describe("the reply line", () => {
+  // Anything that is no letter and no digit may stand anywhere in the line, however it is written.
+  const spaces = ["&Tab;", "&hairsp;", "&NewLine;", "&ZeroWidthSpace;", "&madeup;", "&nbsp", "&shy;", "&#00000032;", "&#x0000000020;", "&#32", "&#9;", "&#8203;", "&#99999999999;", "&#0;", "&amp;nbsp;", "&amp;#32;", "%20", "%C2%A0", "%E2%80%89", " ", "\t", "\u00a0", "\u2009", "\u200b", "\u2060", "\u2800", "\u3164", "-", "_", " \u2013 ", "*", "\u201d", "\r\n> > ", "<b></b>", "<br>", "</p><p class=\"x\">", "&lt;br&gt;".replace("br", "")];
+  test.each(spaces)("%p in place of every space quotes it", (gap) => {
+    for (const line of REPLY_LINES) {
+      expect(bodyIsPrivate(`Hello.${gap}${line.replaceAll(" ", gap)}${gap}Thanks.`)).toBe(true);
+      expect(bodyIsPrivate(`<${line.replaceAll(" ", gap)}>`)).toBe(true);
+    }
+  });
+  test("ordinary sentences still do not match", () => {
+    for (const s of [
+      "Please keep the subject line as it is, and say NO to AI in the text.",
+      "Please keep No. 1 in the subject line",
+      "Please keep NO AIM in the subject line",
+      "Please keep no paid ads in the subject line",
+      "There is NO AI in the subject line of this mail",
+      "Please keep NO AI out of the subject line",
+      "Please do not keep AI in the subject line",
+      "请保留邮件主题",
+      "邮件主题中的 NO AI 是什么意思？",
+      "50% off &amp; free shipping &copy; 2026",
+      "%ZZ & %",
+    ]) expect([s, bodyIsPrivate(s)]).toEqual([s, false]);
+  });
   test.each([
     `${REPLY_LINES[0]} when you reply.`,
     "> Please keep NO AI in the subject\n> line when you reply.",

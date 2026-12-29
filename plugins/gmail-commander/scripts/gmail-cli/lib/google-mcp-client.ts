@@ -67,13 +67,26 @@ export function parseReply(text: string, contentType: string, id: number): Json 
  * day starts at midnight Pacific time.
  */
 export class DayCount {
-  readonly #file: string;
-  constructor(account: string, now = new Date(), dir = join(homedir(), ".claude", "tools", "gmail-mcp-usage")) {
-    const day = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Los_Angeles" }).format(now);
-    const name = `${encodeURIComponent(account)}.`;
+  readonly #name: string;
+  constructor(
+    account: string,
+    private readonly now: () => Date = () => new Date(),
+    private readonly dir = join(homedir(), ".claude", "tools", "gmail-mcp-usage"),
+  ) {
+    this.#name = `${encodeURIComponent(account)}.`;
     mkdirSync(dir, { recursive: true, mode: 0o700 });
-    for (const old of readdirSync(dir)) if (old.startsWith(name) && old < `${name}${day}`) rmSync(join(dir, old), { force: true });
-    this.#file = join(dir, `${name}${day}`);
+    // The counts of earlier days, of exactly this account: home.1 is another one.
+    for (const old of readdirSync(dir)) {
+      const day = old.startsWith(this.#name) ? old.slice(this.#name.length) : "";
+      if (/^\d{4}-\d{2}-\d{2}$/.test(day) && day < this.#day()) rmSync(join(dir, old), { force: true });
+    }
+  }
+  #day(): string {
+    return new Intl.DateTimeFormat("en-CA", { timeZone: "America/Los_Angeles" }).format(this.now());
+  }
+  /** Named by the day of this very moment, so a run over midnight counts for both days. */
+  get #file(): string {
+    return join(this.dir, this.#name + this.#day());
   }
   get used(): number {
     return statSync(this.#file, { throwIfNoEntry: false })?.size ?? 0;
