@@ -10,7 +10,7 @@
  * A search is only as good here as the route needs it: Message-IDs, labels, and everything else matches.
  */
 import { MinuteLimit } from "../gmail-cli/lib/google-mcp-client.ts";
-import type { FakeGmail, Msg } from "./fake-gmail.ts";
+import { labelIdsOf, type FakeGmail, type Msg } from "./fake-gmail.ts";
 
 type Json = Record<string, any>;
 class Refused extends Error {}
@@ -61,7 +61,7 @@ export async function answerMcp(g: FakeGmail, defaults: { subject: string; date:
       ...Object.fromEntries(Object.entries(lists).filter(([, v]) => v.length > 0)),
       date: new Date(at).toISOString().replace(/\.\d+Z$/, "Z"),
       ...(m.date === null ? {} : { internalDate: String(at) }),
-      labelIds: m.labels ?? ["INBOX"],
+      ...labelIdsOf(m, g.drafts),
       ...(format === "METADATA_ONLY" ? {} : { subject: h.Subject, snippet: (text(m) ?? "see below").slice(0, 60) }),
       ...(format === "FULL_CONTENT"
         ? {
@@ -93,7 +93,7 @@ export async function answerMcp(g: FakeGmail, defaults: { subject: string; date:
   /** Google counts drafts although it leaves them out. */
   const count = (t: string) => [...received(), ...drafts()].filter((m) => threadOf(m) === t).length;
   const visible = () => received().filter((m) => !g.mcp.heldBack?.includes(m.id));
-  // Google's schema of a draft has no internalDate and no list of its files.
+  // Google's schema of a draft has no internalDate and no list of its files, and its list of drafts names no labels.
   const draft = (d: { id: string; msg: Msg }, format: string) => {
     const { internalDate: _date, attachments: _files, ...shown } = show(d.msg, format);
     return { ...shown, id: d.id, messageId: d.msg.id };
@@ -147,13 +147,13 @@ export async function answerMcp(g: FakeGmail, defaults: { subject: string; date:
       if (!m) throw new Refused("NOT_FOUND");
       return show(m, args.messageFormat);
     },
-    list_drafts: () => (g.drafts.length ? { drafts: g.drafts.map((d) => draft(d, "METADATA_ONLY")) } : {}),
+    list_drafts: () => (g.drafts.length ? { drafts: g.drafts.map((d) => (({ labelIds: _labels, ...listed }) => listed)(draft(d, "METADATA_ONLY") as Json)) } : {}),
     get_draft: () => {
       const d = g.drafts.find((x) => x.id === args.draftId);
       if (!d) throw new Refused("NOT_FOUND");
       return draft(d, args.messageFormat);
     },
-    list_labels: () => ({ labels: [{ labelId: "Label_7", name: "Board Prep" }] }),
+    list_labels: () => ({ labels: g.labels.map(({ id: labelId, name }) => ({ labelId, name })) }),
     create_draft: () => {
       const parent = received().find((m) => m.id === args.replyToMessageId);
       const msg = written(parent);

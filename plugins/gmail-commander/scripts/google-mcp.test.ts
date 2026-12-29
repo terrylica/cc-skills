@@ -12,7 +12,7 @@ import { McpMailbox } from "./gmail-cli/lib/google-mcp.ts";
 import { accessToken } from "./gmail-draft.ts";
 import { headerOf, readMime } from "./gmail-cli/lib/mime.ts";
 import { IncompleteAnswerError, REPLY_LINES, RunStoppedError, UncheckedThreadError, assertMessageNotPrivate, parsePrivateAddresses, screenThreads } from "./gmail-cli/lib/private-addresses.ts";
-import { ROUTES_ENV, RouteConfigError, anyGoogleMcp, routeOf } from "./gmail-cli/lib/route.ts";
+import { ROUTES_ENV, RouteConfigError, anySpecialAccount, routeOf } from "./gmail-cli/lib/route.ts";
 import { limitWithoutWaiting } from "./testing/fake-google-mcp.ts";
 import { startFakeGmail, type Msg } from "./testing/fake-gmail.ts";
 
@@ -52,7 +52,7 @@ describe("the route setting", () => {
   test("an account goes where the file says, and any other keeps the direct route", () => {
     set('{"home":"google-mcp","office":"direct"}');
     expect(["home", "office", "other", "toString"].map(routeOf)).toEqual(["google-mcp", "direct", "direct", "direct"]);
-    expect(anyGoogleMcp()).toBe(true);
+    expect(anySpecialAccount()).toBe(true);
   });
   test("a file that cannot be understood stops everything instead of choosing", () => {
     for (const bad of ["{", "[]", "null", '{"home":"mcp"}', '{"home":"google-mcp","office":1}']) {

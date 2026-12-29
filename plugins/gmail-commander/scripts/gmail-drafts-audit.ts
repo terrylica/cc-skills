@@ -115,7 +115,7 @@ if (import.meta.main) {
     process.exit(2);
   }
   const { withheld } = found;
-  if (withheld > 0) console.error(withheldLine(withheld, "draft"));
+  if (withheld > 0) console.error(withheldLine(withheld, "draft", !!source.closed));
   const flagged = [...found.superseded.map((s) => s.draft), ...found.outOfPlay];
   const pruned: string[] = [];
   let lingering = flagged;

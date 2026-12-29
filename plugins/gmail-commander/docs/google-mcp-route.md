@@ -20,6 +20,8 @@ An account on `google-mcp` can carry the limit that Google allows its Cloud proj
 
 The number is Google's limit, a whole number from 1,000 up; the programs stop 2 % below it. It changes nothing at Google: set it only after the project has the higher limit. **Condition: one Google Cloud project for each mailbox.** Google counts for each project, the programs count for each account, so two mailboxes in one project would share a limit that neither count sees. A version before this one refuses a file with such an entry, for all accounts, so update every machine first.
 
+Either route can also carry `closed_labels`, the names of labels that close a conversation: [closed-labels.md](./closed-labels.md).
+
 An account on `google-mcp` needs a sign-in from an OAuth client marked "Use this client for an AI-powered agent"; Google answers any other with HTTP 401. The [personal setup page](https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=desktop&isAgent=true) creates one. The scopes stay `gmail.readonly` and `gmail.compose`.
 
 ## How it fits
@@ -27,6 +29,7 @@ An account on `google-mcp` needs a sign-in from an OAuth client marked "Use this
 | File in `scripts/gmail-cli/lib/` | Job |
 | --- | --- |
 | `route.ts` | reads the setting |
+| `closed-labels.ts` | what the labels in an answer mean, for accounts with `closed_labels` |
 | `google-mcp-client.ts` | one tool call, the day's count, the minute's limit |
 | `mime.ts` | reads raw messages |
 | `verdict-store.ts`, `rules-version.ts` | what earlier checks found, and for which version of the rules |
@@ -165,7 +168,7 @@ Workspace accounts keep the direct route, so its code stays. What goes is everyt
 | **Settings:** personal token commands passed to `attribution-parse.ts --token-cmd` | `--account` |
 | **Settings:** any hourly refresher, digest or bot deployment that reads a personal account through `restThreadSource` or the REST API | the CLI with a routes file, or `openMcpMailbox` |
 | **Functions:** `attribution-parse.ts --token-cmd` with its own `fetch`, once no caller is left | `connect()` in `gmail-draft.ts` |
-| **Functions:** `anyGoogleMcp()` in `route.ts`, which exists only for `--token-cmd` | nothing |
+| **Functions:** `anySpecialAccount()` in `route.ts`, which exists only for `--token-cmd` | nothing |
 | **Functions:** `privateThreads()` in `private-addresses.ts`, once the outside digest uses `screenThreads` | `screenThreads()` |
 | **Documents:** the consumer-account and "Testing" mode parts of `skills/gmail-access/references/gmail-api-setup.md`, and the personal examples in `skills/gmail-access/references/env-setup.md` and `skills/gmail-access/SKILL.md` | the section "Choosing the route" above |
 | **Trial:** the folder `trials/google-mcp/`, which was never committed | this route |

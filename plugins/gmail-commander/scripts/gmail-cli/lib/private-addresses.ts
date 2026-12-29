@@ -98,6 +98,12 @@
  *   missing: a blank 200, no text for a part that has a size, or other messages than the first answer
  *   named (every step is matched by message id). Then the thread is unchecked.
  *
+ * CLOSED LABELS (closed-labels.ts, one setting for each account in gmail-routes.json)
+ *   A ThreadSource with `closed` reads the labels in every answer about a thread, and throws ClosedLabelError when a
+ *   message of it carries a closed one: the thread is private by the rule "labels", also for a thread that links to
+ *   it. This counts beside all rules above, also without a list. Labels that cannot be read, or a name that the
+ *   mailbox does not have, end the run (ClosedLabelsError, exit 7).
+ *
  * This file imports only Node built-ins, so `gmail-draft.ts` and `lingering-drafts.ts` can import it
  * and still run with bare `bun`.
  */
@@ -105,6 +111,7 @@
 import { lstatSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import type { ClosedLabels, Labelled } from "./closed-labels.ts";
 
 /** Exit code of a direct read (or reply) refused because the message is private. */
 export const PRIVATE_EXIT = 5;
@@ -164,7 +171,7 @@ export class PrivateListError extends Error {
 }
 
 /** The check that decided about a thread, in the order they run. */
-export type ThreadRule = "headers" | "links" | "snippets" | "text" | "reply line";
+export type ThreadRule = "labels" | "headers" | "links" | "snippets" | "text" | "reply line";
 
 export class PrivateMessageError extends Error {
   readonly exitCode = PRIVATE_EXIT;
@@ -173,13 +180,28 @@ export class PrivateMessageError extends Error {
     /** The kind of rule that decided, for tests and callers; never printed. */
     readonly rule: ThreadRule,
   ) {
-    super(`Refused: message ${messageId} is in a thread with a private address; only the owner reads it.`);
+    super(`Refused: message ${messageId} is in a ${rule === "labels" ? "conversation that only the owner reads" : "thread with a private address; only the owner reads it"}.`);
     this.name = "PrivateMessageError";
   }
 }
 
 /** A fault of the whole run (a day's limit is used up), not a verdict about a thread: it ends the program with its own words. */
 export class RunStoppedError extends Error {}
+
+/** One conversation carries a closed label. */
+export class ClosedLabelError extends Error {}
+
+/** The closed labels of the account cannot be judged, so nothing of it is shown. Names the entry of the setting by its number only. */
+export class ClosedLabelsError extends RunStoppedError {
+  readonly exitCode = UNCHECKED_EXIT;
+  constructor(entry?: number) {
+    super(
+      `Nothing of this account is shown: its closed labels could not be checked, because ${entry ? `the mailbox has no label with the name in entry ${entry} of closed_labels in gmail-routes.json` : "Gmail did not give the labels in a form that can be read"}. ` +
+        (entry ? "The owner must correct the entry, or the label in Gmail." : "Try again in a minute; if it stays, tell the owner."),
+    );
+    this.name = "ClosedLabelsError";
+  }
+}
 
 /** The thread could not be checked, so it is not shown. Says only the HTTP status, never what was asked. */
 export class UncheckedThreadError extends Error {
@@ -208,7 +230,15 @@ export interface PrivateAddresses {
   entries: Listed[];
   /** Company domains for the NO AI rule, lowercased, without a leading dot. */
   noAiDomains?: string[];
+  /** The names of the account's closed labels; from gmail-routes.json, not from this file. */
+  closedLabels?: readonly string[];
 }
+
+/** The list with the closed labels of an account added; without any, the list as it is. */
+export const withClosedLabels = (list: PrivateAddresses | null | undefined, closedLabels: readonly string[] = []): PrivateAddresses | null =>
+  closedLabels.length === 0 ? (list ?? null) : { ...(list ?? { path: "", entries: [] }), closedLabels };
+/** The rules in force for what a source reads: a source with closed labels brings them itself, so no caller can forget them. */
+export const rulesFor = (src: ThreadSource, list: PrivateAddresses | null | undefined) => withClosedLabels(list, src.closed?.names);
 
 const GMAIL_DOMAINS = new Set(["gmail.com", "googlemail.com"]);
 const BARE_ADDRESS = /^[^\s@<>(),;:"[\]]+@[^\s@<>(),;:"[\]]+\.[^\s@<>(),;:"[\]]+$/;
@@ -338,9 +368,9 @@ export function loadPrivateAddresses(path = privateAddressesPath()): PrivateAddr
   return list;
 }
 
-/** Whether a list is in force and holds at least one address. */
+/** Whether a list is in force and holds at least one address, domain or closed label. */
 export const screening = (list: PrivateAddresses | null | undefined): list is PrivateAddresses =>
-  !!list && (list.entries.length > 0 || (list.noAiDomains?.length ?? 0) > 0);
+  !!list && (list.entries.length > 0 || (list.noAiDomains?.length ?? 0) > 0 || (list.closedLabels?.length ?? 0) > 0);
 
 // The NO AI subject rule. Kept identical to the copy in the sibling private tool that applies the same rule.
 const N = "[nΝν]",
@@ -628,6 +658,8 @@ export interface MessageRef {
 export interface ThreadSource {
   /** How many steps of a check may run at the same time, for a connection that limits its requests itself; MAX_SCREEN_REQUESTS when not set. */
   slots?: number;
+  /** Set when the account has closed labels. Then every answer about a thread is judged by them and throws ClosedLabelError. */
+  closed?: ClosedLabels | undefined;
   /** Each message's screened headers, fetched with format=metadata and no snippet. */
   headers(threadId: string): Promise<Map<string, Header[]>>;
   /** Only for a connection that hides headers of some messages: called when those it shows passed; throws when a hidden one could make the thread private. */
@@ -804,6 +836,8 @@ export type ThreadVerdict = { state: "clear" } | { state: "hidden" } | { state: 
 
 const CLEAR: ThreadVerdict = { state: "clear" };
 const hiddenBy = (rule: ThreadRule): ThreadVerdict => ({ state: "private", rule });
+/** What a failed step means: a closed label is an answer, anything else is none. */
+const failedBy = (rule: ThreadRule, cause: unknown): ThreadVerdict => (cause instanceof ClosedLabelError ? hiddenBy("labels") : { state: "unchecked", rule, cause });
 
 /** A later answer, when it is about exactly the messages of the first one. */
 function sameMessages<T>(first: Map<string, unknown>, later: Map<string, T>): Map<string, T> {
@@ -851,7 +885,7 @@ async function linksVerdict(src: ThreadSource, threadId: string, messages: Map<s
       failed.push(e);
     }
   }
-  return failed.length > 0 ? { state: "unchecked", rule: "links", cause: failed[0] } : CLEAR;
+  return failed.length > 0 ? failedBy("links", failed.find((e) => e instanceof ClosedLabelError) ?? failed[0]) : CLEAR;
 }
 
 /** A message's whole text. Throws when a part of it did not arrive. */
@@ -875,12 +909,15 @@ async function messageText(src: ThreadSource, id: string, payload: unknown, send
 async function threadVerdict(src: ThreadSource, threadId: string, asked: Iterable<string>, list: PrivateAddresses, send: Send): Promise<ThreadVerdict> {
   let from = src;
   let changed = false;
+  let closed = false;
   if (src.recall) {
     const known = await send(() => src.recall!(threadId, asked)).catch((e: unknown) => {
       if (e instanceof RunStoppedError) throw e;
       changed = e instanceof ChangedError;
+      closed = e instanceof ClosedLabelError;
       return undefined; // what cannot be confirmed is checked in full
     });
+    if (closed) return hiddenBy("labels");
     if (known) return { state: known };
   }
   let v: ThreadVerdict | undefined;
@@ -903,7 +940,7 @@ async function wholeCheck(src: ThreadSource, threadId: string, asked: Iterable<s
     try {
       await send(() => src.unchanged!(threadId));
     } catch (cause) {
-      v = { state: "unchecked", rule: "headers", cause };
+      v = failedBy("headers", cause);
     }
   }
   if (v.state === "unchecked" && v.cause instanceof RunStoppedError) throw v.cause;
@@ -944,7 +981,7 @@ async function threadChecks(src: ThreadSource, threadId: string, asked: Iterable
     if (texts.some((t) => textIsPrivate(t, list))) return hiddenBy(rule);
     return replyLine && texts.some(bodyIsPrivate) ? hiddenBy("reply line") : CLEAR;
   } catch (cause) {
-    return { state: "unchecked", rule, cause };
+    return failedBy(rule, cause);
   }
 }
 
@@ -957,12 +994,30 @@ export interface ScreenedThreads {
   hidden: Set<string>;
 }
 
+/** Finds the closed labels once, before anything else is asked: without them nothing of the account is shown. */
+async function closedLabelsKnown(src: ThreadSource, send: Send): Promise<void> {
+  if (!src.closed) return;
+  try {
+    await send(() => src.closed!.ids());
+  } catch (e) {
+    throw e instanceof RunStoppedError ? e : new ClosedLabelsError();
+  }
+}
+
+/** For a route that asks for a message again to show it: that answer must carry no closed label either. */
+export async function assertStillOpen(src: ThreadSource, message: (Labelled & { id?: string | null | undefined }) | null | undefined): Promise<void> {
+  if (await src.closed?.holds([message ?? {}])) throw new PrivateMessageError(message?.id ?? "", "labels");
+}
+
 /** Screen the threads of these messages, each once. A thread in neither result may be shown. */
-export async function screenThreads(src: ThreadSource, refs: Iterable<MessageRef>, list: PrivateAddresses | null | undefined, send: Send = screeningRun(src.slots)): Promise<ScreenedThreads> {
+export async function screenThreads(src: ThreadSource, refs: Iterable<MessageRef>, addresses: PrivateAddresses | null | undefined, send: Send = screeningRun(src.slots)): Promise<ScreenedThreads> {
+  const list = rulesFor(src, addresses);
   const out: ScreenedThreads = { private: new Map(), unchecked: new Map(), hidden: new Set() };
   if (!screening(list)) return out;
+  const threads = byThread(refs);
+  if (threads.size > 0) await closedLabelsKnown(src, send);
   await Promise.all(
-    [...byThread(refs)].map(async ([t, asked]) => {
+    [...threads].map(async ([t, asked]) => {
       const v = await threadVerdict(src, t, asked, list, send);
       if (v.state === "private") out.private.set(t, v.rule);
       else if (v.state === "unchecked") out.unchecked.set(t, v);
@@ -973,8 +1028,12 @@ export async function screenThreads(src: ThreadSource, refs: Iterable<MessageRef
   return out;
 }
 
-/** The items of a list that may be shown, and how many were left out for each reason. Without a list: all, and no request. */
-export async function screenItems<T>(src: ThreadSource, items: T[], refOf: (item: T) => MessageRef, list: PrivateAddresses | null | undefined): Promise<{ shown: T[]; withheld: number; unchecked: number; hidden: number }> {
+/**
+ * The items of a list that may be shown, and how many were left out for each reason. Without a list: all, and no request.
+ * With closed labels `withheld` counts conversations, else items.
+ */
+export async function screenItems<T>(src: ThreadSource, items: T[], refOf: (item: T) => MessageRef, addresses: PrivateAddresses | null | undefined): Promise<{ shown: T[]; withheld: number; unchecked: number; hidden: number }> {
+  const list = rulesFor(src, addresses);
   const out = { shown: [] as T[], withheld: 0, unchecked: 0, hidden: 0 };
   if (!screening(list)) return { ...out, shown: items };
   const s = await screenThreads(src, items.map(refOf), list);
@@ -985,12 +1044,13 @@ export async function screenItems<T>(src: ThreadSource, items: T[], refOf: (item
     else if (s.hidden.has(threadId)) out.hidden++;
     else out.shown.push(item);
   }
+  if (src.closed) out.withheld = s.private.size;
   return out;
 }
 
 /** The private threads among those of these messages, for a tool that compares or deletes: one that could not be checked stops it. */
 export async function privateThreadsOrThrow(src: ThreadSource, refs: MessageRef[], list: PrivateAddresses | null | undefined, send?: Send): Promise<Set<string>> {
-  if (!screening(list)) return new Set();
+  if (!screening(rulesFor(src, list))) return new Set();
   const s = await screenThreads(src, refs, list, send);
   const open = s.unchecked.size + s.hidden.size + refs.filter((r) => !r.id || !r.threadId).length;
   if (open > 0) throw new Error(uncheckedLine(open, "draft thread"));
@@ -1020,8 +1080,10 @@ export async function privateThreads(
  * Refuse a direct read of `messageId` unless its thread is clear. Returns the thread id. Throws
  * PrivateMessageError when the thread is private and UncheckedThreadError when that is not known.
  */
-export async function assertMessageNotPrivate(src: ThreadSource, messageId: string, list: PrivateAddresses | null | undefined, send: Send = screeningRun()): Promise<string | undefined> {
+export async function assertMessageNotPrivate(src: ThreadSource, messageId: string, addresses: PrivateAddresses | null | undefined, send: Send = screeningRun()): Promise<string | undefined> {
+  const list = rulesFor(src, addresses);
   if (!screening(list)) return undefined;
+  await closedLabelsKnown(src, send);
   let threadId: string;
   try {
     threadId = await send(() => src.threadOf(messageId));
@@ -1044,7 +1106,9 @@ export function uncheckedLine(count: number, noun = "message"): string {
 }
 
 /** The one line a list or search prints about what it left out: a count, never a subject or sender. */
-export function withheldLine(count: number, noun = "message"): string {
+export function withheldLine(count: number, noun = "message", closed = false): string {
+  // With closed labels the line does not say which rule decided.
+  if (closed) return `${count} ${noun}${count === 1 ? "" : "s"} left out: only the owner reads ${count === 1 ? "it" : "them"}.`;
   return `${count} ${noun}${count === 1 ? "" : "s"} left out: in a conversation that involves a private address (only the owner reads them).`;
 }
 
@@ -1085,12 +1149,19 @@ async function linkedMessages(src: ThreadSource, rfcId: string, threadId: string
   throw new IncompleteAnswerError();
 }
 
-/** A ThreadSource over Gmail's REST API; `get` takes a path under /gmail/v1/users/me/. */
-export function restThreadSource(get: RestGet): ThreadSource {
+/** The messages of a thread answer, when none of them carries a closed label. */
+export async function openMessages<T extends Labelled>(closed: ClosedLabels | undefined, messages: T[] | null | undefined): Promise<T[] | null | undefined> {
+  if (closed && Array.isArray(messages) && (await closed.holds(messages))) throw new ClosedLabelError();
+  return messages;
+}
+
+/** A ThreadSource over Gmail's REST API; `get` takes a path under /gmail/v1/users/me/. `closed`: the closed labels of the account. */
+export function restThreadSource(get: RestGet, closed?: ClosedLabels): ThreadSource {
   const headerParams = SCREEN_HEADERS.map((h) => `metadataHeaders=${encodeURIComponent(h)}`).join("&");
   const thread = async (threadId: string, query: string, fields: string) =>
-    (await get(`threads/${threadId}?${query}&fields=${encodeURIComponent(`messages(${fields})`)}`)).messages as RawMessage[] | undefined;
+    openMessages(closed, (await get(`threads/${threadId}?${query}&fields=${encodeURIComponent(`messages(${closed ? "labelIds," : ""}${fields})`)}`)).messages as Array<RawMessage & Labelled> | undefined);
   return {
+    closed,
     headers: async (threadId) => byMessage(await thread(threadId, `format=metadata&${headerParams}`, "id,internalDate,payload/headers"), headersOf),
     snippets: async (threadId) => byMessage(await thread(threadId, "format=minimal", "id,snippet"), (m) => m.snippet ?? ""),
     payloads: async (threadId) => byMessage(await thread(threadId, "format=full", "id,payload"), (m) => m.payload),

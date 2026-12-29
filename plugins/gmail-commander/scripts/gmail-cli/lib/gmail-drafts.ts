@@ -17,12 +17,14 @@ import { basename } from "node:path";
 import { splitInlineQuotes } from "./inline-quotes.ts";
 import {
   assertMessageNotPrivate,
+  assertStillOpen,
   loadPrivateAddresses,
+  rulesFor,
   screenItems,
   screening,
 } from "./private-addresses.ts";
 import { mailboxOf, oldDraftStays } from "./google-mcp.ts";
-import { threadSourceOf, reportWithheld } from "./gmail.ts";
+import { threadSourceOf, reportWithheld, stillOpen } from "./gmail.ts";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // MIME builder (private helpers used by createDraft / updateDraft)
@@ -366,7 +368,7 @@ export interface DraftSummary {
 export async function listDrafts(
   client: gmail_v1.Gmail,
   maxResults: number = 20,
-  onWithheld: (count: number, unchecked: number) => void = (n, unchecked) => reportWithheld(n, unchecked, "draft"),
+  onWithheld?: (count: number, unchecked: number) => void,
 ): Promise<DraftSummary[]> {
   const list = loadPrivateAddresses();
   const res = await client.users.drafts.list({
@@ -376,17 +378,23 @@ export async function listDrafts(
 
   const listed = (res.data.drafts ?? []).filter((d) => d.id);
   // Private addresses: a draft in a private thread is left out before its metadata is fetched.
-  const screened = await screenItems(threadSourceOf(client), listed, (d) => d.message ?? {}, list);
+  const src = threadSourceOf(client);
+  const screened = await screenItems(src, listed, (d) => d.message ?? {}, list);
 
-  const details = await Promise.all(
+  const read = await Promise.all(
     screened.shown.map(async (d) => {
       const detail = await client.users.drafts.get({
         userId: "me",
         id: d.id!,
         format: "metadata",
       });
+      return { d, detail };
+    })
+  );
+  const details = (await stillOpen(src, read, (r) => r.detail.data.message, screened)).map(
+    ({ d, detail }) => {
       // A draft keeps its id when it is edited, but its message gets a new one: only the version checked is shown.
-      if (screening(list) && detail.data.message?.id !== d.message?.id) return null;
+      if (screening(rulesFor(src, list)) && detail.data.message?.id !== d.message?.id) return null;
       const headers = detail.data.message?.payload?.headers ?? [];
       const getH = (name: string) =>
         headers.find((h) => h.name?.toLowerCase() === name.toLowerCase())?.value ?? "";
@@ -401,10 +409,12 @@ export async function listDrafts(
         snippet: detail.data.message?.snippet ?? "",
         date: getH("Date"),
       };
-    })
+    }
   );
   const shown = details.filter((d): d is DraftSummary => d !== null);
-  onWithheld(screened.withheld, screened.unchecked + details.length - shown.length);
+  const unchecked = screened.unchecked + details.length - shown.length;
+  if (onWithheld) onWithheld(screened.withheld, unchecked);
+  else reportWithheld(screened.withheld, unchecked, "draft", 0, !!src.closed);
   return shown;
 }
 
@@ -467,13 +477,15 @@ export async function createDraft(
   // and recipient headers
   if (options.replyToMessageId) {
     // Private addresses: refuse to reply into a private thread before its headers are read.
-    await assertMessageNotPrivate(threadSourceOf(client), options.replyToMessageId, loadPrivateAddresses());
+    const src = threadSourceOf(client);
+    await assertMessageNotPrivate(src, options.replyToMessageId, loadPrivateAddresses());
     const original = await client.users.messages.get({
       userId: "me",
       id: options.replyToMessageId,
       format: "metadata",
       metadataHeaders: ["Message-ID", "References", "To", "Cc", "Delivered-To"],
     });
+    await assertStillOpen(src, original.data);
     threadId = original.data.threadId ?? undefined;
     mailbox?.answering(options.replyToMessageId);
     const msgIdHeader = original.data.payload?.headers?.find(

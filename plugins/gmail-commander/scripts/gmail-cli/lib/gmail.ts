@@ -18,26 +18,32 @@ import { writeFile } from "node:fs/promises";
 
 import { gmail } from "../vendor/googleapis-gmail.js";
 import type { gmail_v1 } from "@googleapis/gmail";
+import { ClosedLabels } from "./closed-labels.ts";
 import { getAuthClient } from "./auth.ts";
 import { getOpUuid } from "./config.ts";
 import { RouteCannotError, mailboxOf, openMcpMailbox } from "./google-mcp.ts";
-import { routeOf } from "./route.ts";
+import { closedLabelsOf, routeOf } from "./route.ts";
 import {
   IncompleteAnswerError,
   LINK_FIELDS,
   NO_SUCH_MESSAGE,
+  PrivateMessageError,
   SCREEN_HEADERS,
   UncheckedThreadError,
   assertMessageNotPrivate,
+  assertStillOpen,
   byMessage,
   headersOf,
   loadPrivateAddresses,
+  openMessages,
   probeMessageId,
+  rulesFor,
   screenItems,
   screening,
   uncheckedLine,
   hiddenLine,
   withheldLine,
+  type PrivateAddresses,
   type ThreadSource,
 } from "./private-addresses.ts";
 import type { Attachment, Email, InlineImage, ListOptions, SearchOptions, ExportOptions } from "./types.ts";
@@ -45,15 +51,30 @@ import type { Attachment, Email, InlineImage, ListOptions, SearchOptions, Export
 /** The client's own retries are off for the screen: private-addresses.ts retries, by one rule for every path. */
 const ONE_TRY = { retry: false };
 
+/** The closed labels of an account on the direct route, by its client; one for a run, so that the labels are asked for once. */
+const CLOSED = new WeakMap<object, ClosedLabels>();
+export function closeLabels(client: gmail_v1.Gmail, names: readonly string[]): gmail_v1.Gmail {
+  if (names.length === 0) return client;
+  const all = async () => ((await client.users.labels.list({ userId: "me", fields: "labels(id,name)" }, ONE_TRY)).data.labels ?? []).map(({ id, name }) => ({ id, name }));
+  const sent = async () => {
+    const [m] = (await client.users.messages.list({ userId: "me", labelIds: ["SENT"], includeSpamTrash: true, maxResults: 1, fields: "messages(id)" }, ONE_TRY)).data.messages ?? [];
+    return m?.id ? [(await client.users.messages.get({ userId: "me", id: m.id, format: "minimal", fields: "id,labelIds" }, ONE_TRY)).data] : [];
+  };
+  CLOSED.set(client, new ClosedLabels(names, { all, sent }));
+  return client;
+}
+
 /**
  * A ThreadSource over the googleapis client, for the private-address screen. The header call asks
  * for format=metadata with only the screened headers and, through `fields`, no snippet, so a
  * private message's snippet never reaches this process.
  */
 export function clientThreadSource(client: gmail_v1.Gmail): ThreadSource {
+  const closed = CLOSED.get(client);
   const thread = async (id: string, format: string, fields: string, more: { metadataHeaders?: string[] } = {}) =>
-    (await client.users.threads.get({ userId: "me", id, format, fields: `messages(${fields})`, ...more }, ONE_TRY)).data.messages;
+    openMessages(closed, (await client.users.threads.get({ userId: "me", id, format, fields: `messages(${closed ? "labelIds," : ""}${fields})`, ...more }, ONE_TRY)).data.messages);
   return {
+    closed,
     headers: async (id) => byMessage(await thread(id, "metadata", "id,internalDate,payload/headers", { metadataHeaders: SCREEN_HEADERS }), headersOf),
     snippets: async (id) => byMessage(await thread(id, "minimal", "id,snippet"), (m) => m.snippet ?? ""),
     payloads: async (id) => byMessage(await thread(id, "full", "id,payload"), (m) => m.payload),
@@ -125,14 +146,32 @@ export async function messageExists(client: gmail_v1.Gmail, rawId: string, allow
 }
 
 /** Default report of what a list left out: one count line on stderr per reason, never a subject or sender. */
-export function reportWithheld(count: number, unchecked = 0, noun = "message", hidden = 0): void {
-  if (count > 0) console.error(withheldLine(count, noun));
+export function reportWithheld(count: number, unchecked = 0, noun = "message", hidden = 0, closed = false): void {
+  if (count > 0) console.error(withheldLine(count, closed ? "conversation" : noun, closed));
   if (unchecked > 0) console.error(uncheckedLine(unchecked, noun));
   if (hidden > 0) console.error(hiddenLine(hidden, noun));
 }
 
-const report = (options: Pick<ListOptions, "onWithheld">, s: { withheld: number; unchecked: number; hidden: number }) =>
-  options.onWithheld ? options.onWithheld(s.withheld, s.unchecked, s.hidden) : reportWithheld(s.withheld, s.unchecked, "message", s.hidden);
+const report = (options: Pick<ListOptions, "onWithheld">, s: { withheld: number; unchecked: number; hidden: number }, src: ThreadSource) =>
+  options.onWithheld ? options.onWithheld(s.withheld, s.unchecked, s.hidden) : reportWithheld(s.withheld, s.unchecked, "message", s.hidden, !!src.closed);
+
+/**
+ * The parts of a list that were asked for after the check, without the conversations in which one of them came with a
+ * closed label by then. `left` is told how many conversations those are.
+ */
+export async function stillOpen<T>(src: ThreadSource, items: T[], messageOf: (item: T) => gmail_v1.Schema$Message | null | undefined, left: { withheld: number }): Promise<T[]> {
+  if (!src.closed) return items;
+  const closed = new Set<unknown>();
+  for (const item of items) {
+    const m = messageOf(item);
+    await assertStillOpen(src, m).catch((e: unknown) => {
+      if (!(e instanceof PrivateMessageError)) throw e;
+      closed.add(m?.threadId);
+    });
+  }
+  left.withheld += closed.size;
+  return items.filter((item) => !closed.has(messageOf(item)?.threadId));
+}
 
 /** The messages a list names. */
 const listed = (messages: gmail_v1.Schema$Message[] | undefined) => (messages ?? []).filter((m) => m.id);
@@ -146,7 +185,7 @@ export async function createGmailClient(): Promise<gmail_v1.Gmail> {
     const token = async () => (await auth.getAccessToken()).token ?? "";
     return openMcpMailbox(account, token, loadPrivateAddresses()).client();
   }
-  return gmail({ version: "v1", auth });
+  return closeLabels(gmail({ version: "v1", auth }), closedLabelsOf(account));
 }
 
 /**
@@ -305,7 +344,7 @@ async function fetchMessages(
   client: gmail_v1.Gmail,
   messageIds: string[],
   includeBody = false
-): Promise<Email[]> {
+): Promise<gmail_v1.Schema$Message[]> {
   return Promise.all(
     messageIds.map(async (id) => {
       const res = await client.users.messages.get({
@@ -314,9 +353,18 @@ async function fetchMessages(
         format: includeBody ? "full" : "metadata",
         metadataHeaders: ["From", "To", "Cc", "Subject", "Date"],
       });
-      return formatMessage(res.data, includeBody);
+      return res.data;
     })
   );
+}
+
+/** The messages of a list that may be shown, and the report of what was left out. */
+async function shownEmails(client: gmail_v1.Gmail, messages: gmail_v1.Schema$Message[], options: Pick<ListOptions, "onWithheld">, list: PrivateAddresses | null): Promise<Email[]> {
+  const src = threadSourceOf(client);
+  const screened = await screenItems(src, messages, (m) => m, list);
+  const read = await stillOpen(src, await fetchMessages(client, screened.shown.map((m) => m.id!)), (m) => m, screened);
+  report(options, screened, src);
+  return read.map((m) => formatMessage(m));
 }
 
 /**
@@ -330,9 +378,7 @@ export async function listEmails(client: gmail_v1.Gmail, options: ListOptions): 
     ...(options.labelIds ? { labelIds: options.labelIds } : {}),
   });
 
-  const screened = await screenItems(threadSourceOf(client), listed(res.data.messages), (m) => m, list);
-  report(options, screened);
-  return fetchMessages(client, screened.shown.map((m) => m.id!));
+  return shownEmails(client, listed(res.data.messages), options, list);
 }
 
 /**
@@ -346,9 +392,7 @@ export async function searchEmails(client: gmail_v1.Gmail, options: SearchOption
     maxResults: options.maxResults,
   });
 
-  const screened = await screenItems(threadSourceOf(client), listed(res.data.messages), (m) => m, list);
-  report(options, screened);
-  return fetchMessages(client, screened.shown.map((m) => m.id!));
+  return shownEmails(client, listed(res.data.messages), options, list);
 }
 
 /**
@@ -364,13 +408,15 @@ export async function readEmail(client: gmail_v1.Gmail, messageId: string): Prom
   // Private addresses: the thread is checked before the message is fetched for display. Throws
   // PrivateMessageError, or UncheckedThreadError when the thread could not be checked.
   const list = loadPrivateAddresses();
-  await assertMessageNotPrivate(threadSourceOf(client), messageId, list);
+  const src = threadSourceOf(client);
+  await assertMessageNotPrivate(src, messageId, list);
   const res = await client.users.messages.get({
     userId: "me",
     id: messageId,
     format: "full",
   });
-  if (screening(list) && (!res.data.payload || res.data.id !== messageId)) throw new UncheckedThreadError(messageId, new IncompleteAnswerError());
+  if (screening(rulesFor(src, list)) && (!res.data.payload || res.data.id !== messageId)) throw new UncheckedThreadError(messageId, new IncompleteAnswerError());
+  await assertStillOpen(src, res.data);
   return formatMessage(res.data, true);
 }
 
@@ -398,9 +444,10 @@ export async function exportEmails(
     maxResults: options.maxResults,
   });
 
-  const screened = await screenItems(threadSourceOf(client), listed(res.data.messages), (m) => m, list);
+  const src = threadSourceOf(client);
+  const screened = await screenItems(src, listed(res.data.messages), (m) => m, list);
   const messageIds = screened.shown.map((m) => m.id!);
-  const emails: Email[] = [];
+  const read: gmail_v1.Schema$Message[] = [];
 
   for (let i = 0; i < messageIds.length; i++) {
     const messageId = messageIds[i];
@@ -411,9 +458,10 @@ export async function exportEmails(
       format: "full",
     });
     onProgress?.(i + 1, messageIds.length);
-    emails.push(formatMessage(msg.data, true));
+    read.push(msg.data);
   }
-  report(options, screened);
+  const emails = (await stillOpen(src, read, (m) => m, screened)).map((m) => formatMessage(m, true));
+  report(options, screened, src);
 
   await writeFile(options.outputPath, JSON.stringify(emails, null, 2), "utf-8");
 
