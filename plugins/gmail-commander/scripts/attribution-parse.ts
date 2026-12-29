@@ -53,7 +53,7 @@ import {
 import { ArgumentError, atMost, readArguments } from "./gmail-cli/lib/arguments.ts"
 import { anySpecialAccount } from "./gmail-cli/lib/route.ts"
 import { SignInError } from "./gmail-cli/lib/sign-in-error.ts"
-import { ALL_BUT_THE_SIGN_IN, assertNothingPrints, startProgram } from "./gmail-cli/lib/start-program.ts"
+import { ALL_BUT_THE_SIGN_IN, assertSafeStart, startProgram } from "./gmail-cli/lib/start-program.ts"
 import { connect, type Connection } from "./gmail-draft.ts"
 
 type Seg = {
@@ -127,7 +127,7 @@ const MARKER_RE = new RegExp(
 )
 
 async function sh(cmd: string): Promise<string> {
-  assertNothingPrints()
+  assertSafeStart()
   const p = startProgram(["/usr/bin/env", "bash", "-c", cmd], { needs: ALL_BUT_THE_SIGN_IN, stdin: "ignore", stdout: "pipe", stderr: "ignore" })
   const out = await new Response(p.stdout).text()
   await p.exited

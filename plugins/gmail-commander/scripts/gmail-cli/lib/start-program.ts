@@ -1,8 +1,8 @@
 /**
  * What stands around a program of this plugin: the variables that it was started with, and those that it hands on.
  *
- * - `assertNothingPrints` stops a program that would print its requests, and with them the sign-in. Every way to a sign-in
- *   calls it first.
+ * - `assertSafeStart` stops a program that would print its requests, and with them the sign-in, or that would hand the
+ *   sign-in to anybody who poses as Google. Every way to a sign-in calls it first.
  * - `startProgram` is the only place that starts another program (vault-sign-in.test.ts looks for others). It hands on a
  *   named list of variables, never all of ours: one of them can hold the sign-in, and others change what a program does or
  *   prints, such as SHELLOPTS=xtrace for a shell.
@@ -11,17 +11,20 @@
  */
 import { SignInError } from "./sign-in-error.ts";
 
-/** What makes a program show what it holds: Bun's documents name the first, the Google client brings the second. */
-const PRINTS: Array<readonly [name: string, does: (value: string) => boolean]> = [
-  ["BUN_CONFIG_VERBOSE_FETCH", (v) => v !== ""],
-  ["GOOGLE_SDK_NODE_LOGGING", (v) => v !== ""],
-  ["BUN_OPTIONS", (v) => /--heap-prof/.test(v)], // writes the memory to a file
+const SHOWS = "makes this program show the sign-in, in what it prints or in a file";
+/** Bun's documents name all but the second, which the Google client brings. */
+const UNSAFE: Array<readonly [name: string, is: (value: string) => boolean, why: string]> = [
+  ["BUN_CONFIG_VERBOSE_FETCH", (v) => v !== "", SHOWS],
+  ["GOOGLE_SDK_NODE_LOGGING", (v) => v !== "", SHOWS],
+  ["BUN_OPTIONS", (v) => /--heap-prof/.test(v), SHOWS], // writes the memory to a file
+  // Only "0" does it (measured with Bun 1.5.0). The ID token's signature is not checked, because TLS proves that it is Google's.
+  ["NODE_TLS_REJECT_UNAUTHORIZED", (v) => v === "0", "switches off the check that it is really Google that gets the sign-in"],
 ];
 
 /** Before a sign-in is read. Bun also takes variables from a `.env` file in the folder; they stand in process.env as well. */
-export function assertNothingPrints(): void {
-  const name = PRINTS.find(([n, does]) => does(process.env[n] ?? ""))?.[0];
-  if (name) throw new SignInError(`Not signed in: the variable ${name} makes this program show the sign-in, in what it prints or in a file. Start it without that variable.`);
+export function assertSafeStart(): void {
+  const found = UNSAFE.find(([name, is]) => is(process.env[name] ?? ""));
+  if (found) throw new SignInError(`Not signed in: the variable ${found[0]} ${found[2]}. Start it without that variable.`);
 }
 
 /** Variables that every program may have. A name that ends with * stands for all that begin so. */

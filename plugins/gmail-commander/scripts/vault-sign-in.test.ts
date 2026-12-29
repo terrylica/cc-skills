@@ -169,8 +169,8 @@ console.log(await ask("home"), await ask("bot"), await ask("stranger"), ...(awai
 
 describe("no value reaches the output or another program", () => {
   const SIGN_INS: Record<string, string[]> = { ...PROGRAMS, "gmail auth": [CLI, "auth"], "gmail-accounts": ["gmail-accounts.ts", "--account", "home"], "attribution-parse with a command": ["attribution-parse.ts", "--id", "a", "--token-cmd", `echo made-up-own-47 | tee ${at("token-cmd")}`] };
-  test.each(Object.entries(SIGN_INS))("%s does not run while a variable makes it print its requests or its memory", async (_name, args) => {
-    for (const [name, value] of [["BUN_CONFIG_VERBOSE_FETCH", "curl"], ["BUN_CONFIG_VERBOSE_FETCH", "true"], ["GOOGLE_SDK_NODE_LOGGING", "*"], ["BUN_OPTIONS", "--heap-prof"]] as const) {
+  test.each(Object.entries(SIGN_INS))("%s does not run while a variable shows the sign-in or switches off the check of Google's certificate", async (_name, args) => {
+    for (const [name, value] of [["BUN_CONFIG_VERBOSE_FETCH", "curl"], ["BUN_CONFIG_VERBOSE_FETCH", "true"], ["GOOGLE_SDK_NODE_LOGGING", "*"], ["BUN_OPTIONS", "--heap-prof"], ["NODE_TLS_REJECT_UNAUTHORIZED", "0"]] as const) {
       for (const entry of [ENTRY, { route: "google-mcp", mailbox: "personal" }, "direct"]) {
         routes(args.includes("--token-cmd") ? {} : { home: entry });
         const r = await run(args, { [name]: value });
@@ -185,6 +185,15 @@ describe("no value reaches the output or another program", () => {
     writeFileSync(join(root, ".env"), "VAULT_DATA_DIR=/nowhere\nVAULT_BROKER_SSH=/nowhere\n");
     expect([(await run([CLI, "read", "a"])).code, calls()]).toEqual([0, "run"]);
     expect(Object.keys(notes("calls")[0].env).filter((k) => /^VAULT_(?:DATA|BROKER)/.test(k))).toEqual([]);
+  });
+  test("further certificates, and a check that stays on, stop nothing", async () => {
+    writeFileSync(join(root, "more.pem"), "");
+    for (const entry of [ENTRY, "direct"]) {
+      routes({ home: entry });
+      for (const more of [{ NODE_TLS_REJECT_UNAUTHORIZED: "1" }, { NODE_TLS_REJECT_UNAUTHORIZED: "" }, { NODE_EXTRA_CA_CERTS: join(root, "more.pem"), SSL_CERT_FILE: join(root, "more.pem") }] as Record<string, string>[]) {
+        expect([entry, more, (await run([CLI, "read", "a"], more)).code]).toEqual([entry, more, 0]);
+      }
+    }
   });
   test("the usual words for more output show no value", async () => {
     for (const entry of [ENTRY, "direct"]) {

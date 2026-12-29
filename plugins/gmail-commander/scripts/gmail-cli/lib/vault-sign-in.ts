@@ -21,7 +21,7 @@ import { dirname, join } from "node:path";
 import { getTokenPath } from "./config.ts";
 import { signInOf, vaultOf, type VaultSetting } from "./route.ts";
 import { SignInError } from "./sign-in-error.ts";
-import { assertNothingPrints, startProgram } from "./start-program.ts";
+import { assertSafeStart, startProgram } from "./start-program.ts";
 
 export const VAULT_NAMES = ["GMAIL_OAUTH_CLIENT_ID", "GMAIL_OAUTH_CLIENT_SECRET", "GMAIL_OAUTH_REFRESH_TOKEN"] as const;
 /** The code with which the vault's storm breaker refuses. */
@@ -45,7 +45,7 @@ const isThere = (path: string) => lstatSync(path, { throwIfNoEntry: false }) !==
 
 /** Before the vault is asked: it is here, and no older sign-in lies on the disk, where nobody would notice it. */
 export function assertVaultOnly(account: string): void {
-  assertNothingPrints();
+  assertSafeStart();
   const file = getTokenPath(signInOf(account));
   const left = [file, join(dirname(file), `${signInOf(account)}.app-credentials.json`)].find(isThere);
   if (left) throw new SignInError(`Not signed in: this account takes its sign-in from the vault, but an older one lies on the disk. The owner must remove this file: ${left}`);

@@ -54,7 +54,7 @@ The scope holds three values by fixed names: `GMAIL_OAUTH_CLIENT_ID`, `GMAIL_OAU
 
 **What other programs get.** One function starts them all (`scripts/gmail-cli/lib/start-program.ts`), and none gets a `GMAIL_OAUTH_*` variable. The vault, the program that opens the browser and 1Password's `op` get a named list of variables; `gh` and a person's own `--token-cmd` get all the others. The one exception is the bot, which starts the `gmail` program itself. The vault gets the few that it needs and those that say who asks, so that an agent never counts as a person. It is started in the folder `/`, so that no `.env` file adds more. What the vault writes to its error output is not shown, because nobody can say what is in it. When it takes longer than three seconds, one line says that it may be asking for a touch or an approval.
 
-**No program that prints its requests.** `BUN_CONFIG_VERBOSE_FETCH` makes Bun print every request with the access token, `GOOGLE_SDK_NODE_LOGGING` does the same in Google's client, and `--heap-prof` in `BUN_OPTIONS` writes the memory to a file. While one of them is set, also in a `.env` file of the folder, every program of this plugin that signs in stops before it reads the sign-in. This holds for accounts with a sign-in file too.
+**Variables that stop a program.** `BUN_CONFIG_VERBOSE_FETCH` makes Bun print every request with the access token, `GOOGLE_SDK_NODE_LOGGING` does the same in Google's client, and `--heap-prof` in `BUN_OPTIONS` writes the memory to a file. `NODE_TLS_REJECT_UNAUTHORIZED=0` switches off the check of Google's certificate, so that anybody on the way could pose as Google and get the sign-in. While one of them is set so, also in a `.env` file of the folder, every program of this plugin that signs in stops before it reads the sign-in. This holds for accounts with a sign-in file too. `NODE_EXTRA_CA_CERTS` and `SSL_CERT_FILE` stop nothing: they name further certificates to trust, and the check itself stays on.
 
 **Nothing falls back.** Each of these ends the run with one sentence before any mail is asked for:
 
@@ -64,7 +64,7 @@ The scope holds three values by fixed names: `GMAIL_OAUTH_CLIENT_ID`, `GMAIL_OAU
 | A sign-in file of the account lies on the disk. The sentence names it. The program does not delete it, the owner does | 1    |
 | The scope does not exist, lacks a value, or the vault fails                                                           | 1    |
 | The vault was asked too often (its storm breaker). Do not try again; tell the owner                                   | 75   |
-| A variable makes the program print its requests or write its memory. The sentence names it                            | 1    |
+| A variable shows the sign-in or switches off the check of Google's certificate. It is named                            | 1    |
 | Google refuses the sign-in: the owner runs `gmail auth` again                                                         | 1    |
 | Google cannot be reached or has a fault. This says nothing about the sign-in                                          | 1    |
 | The sign-in belongs to another address, or does not say to which                                                      | 1    |

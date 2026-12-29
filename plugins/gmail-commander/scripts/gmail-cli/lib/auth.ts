@@ -40,7 +40,7 @@ import {
 } from "./config.ts";
 import { readsOf, vaultOf } from "./route.ts";
 import { SignInError } from "./sign-in-error.ts";
-import { assertNothingPrints, NETWORK, startProgram } from "./start-program.ts";
+import { assertSafeStart, NETWORK, startProgram } from "./start-program.ts";
 import { addressIn, askGoogle, assertVaultOnly, readVault, sameAddress, scopeExists, signInAs, vaultSignIn, writeVault } from "./vault-sign-in.ts";
 
 // Use OAuth2 client from @googleapis/gmail for type compatibility
@@ -374,7 +374,7 @@ export interface AuthClientOptions {
  * An account whose sign-in is in the vault takes it from there or throws: it never reads a file, and never asks for consent.
  */
 export async function getAuthClient(options: AuthClientOptions = {}): Promise<OAuth2Client> {
-  assertNothingPrints();
+  assertSafeStart();
   const fromVault = await vaultSignIn(options.account ?? getOpUuid());
   if (fromVault) {
     const client = new auth.OAuth2(fromVault.id, fromVault.secret);
