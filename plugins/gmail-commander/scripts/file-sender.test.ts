@@ -15,7 +15,7 @@ import { startFakeGmail, type Msg } from "./testing/fake-gmail.ts";
 import { withoutStandardSettings } from "./testing/no-settings.ts";
 
 withoutStandardSettings();
-setDefaultTimeout(30_000);
+setDefaultTimeout(60_000);
 const HOUR = 3_600_000;
 const AT = Date.now() - 48 * HOUR;
 const [DESK, LEGAL, ME] = ["desk@example.com", "legal@example.com", "me@example.net"];

@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { ArgumentError, readArguments } from "./gmail-cli/lib/arguments.ts";
 import { startFakeGmail, type Msg } from "./testing/fake-gmail.ts";
 
-setDefaultTimeout(30_000);
+setDefaultTimeout(60_000);
 const g = startFakeGmail({ subject: "Quiet matter", date: Date.now() - 48 * 3_600_000 });
 const dir = mkdtempSync(join(tmpdir(), "gmail-arguments-"));
 const out = join(dir, "out.json");

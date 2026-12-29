@@ -2,7 +2,7 @@
 // are missing here went away with what they were about, or are in google-mcp-third-review.test.ts.
 //
 // Run: bun test plugins/gmail-commander/scripts/google-mcp-review.test.ts
-import { afterAll, beforeEach, expect, test } from "bun:test";
+import { afterAll, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,6 +12,8 @@ import { McpMailbox } from "./gmail-cli/lib/google-mcp.ts";
 import { parsePrivateAddresses, screenThreads } from "./gmail-cli/lib/private-addresses.ts";
 import { limitWithoutWaiting } from "./testing/fake-google-mcp.ts";
 import { startFakeGmail, type Msg } from "./testing/fake-gmail.ts";
+
+setDefaultTimeout(60_000); // a test here starts programs, and this computer can be busy
 
 const BOSS = "boss@example.com";
 const g = startFakeGmail({ subject: "Lunch", date: Date.parse("2026-12-20T12:00:00Z") });

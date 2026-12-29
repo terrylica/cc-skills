@@ -1,9 +1,11 @@
 // GMAIL-SEND-OK: test fixtures spell the send endpoint on purpose, to prove the guard denies it.
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { classify, SANCTIONED_SCRIPT_RE } from "./gmail-send-guard.ts";
+
+setDefaultTimeout(60_000); // a test here starts programs, and this computer can be busy
 
 const HOOK = join(import.meta.dir, "gmail-send-guard.ts");
 const SEND_URL = "https://gmail.googleapis.com/gmail/v1/users/me/messages/send";

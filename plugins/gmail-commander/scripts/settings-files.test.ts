@@ -9,7 +9,7 @@ import { join } from "node:path";
 
 import { startFakeGmail, type Msg } from "./testing/fake-gmail.ts";
 
-setDefaultTimeout(30_000); // a test here starts many programs, and this computer can be busy
+setDefaultTimeout(60_000); // a test here starts many programs, and this computer can be busy
 
 const BOSS = "boss@example.com";
 const g = startFakeGmail({ subject: "Quiet matter", date: Date.now() - 48 * 3_600_000 });

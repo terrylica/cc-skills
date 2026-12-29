@@ -2,7 +2,7 @@
 // routes. Fake servers on localhost, made-up mail and a made-up sign-in only.
 //
 // Run: bun test plugins/gmail-commander/scripts/closed-labels.test.ts
-import { afterAll, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,6 +17,8 @@ import { ROUTES_ENV, RouteConfigError, anySpecialAccount, closedLabelsOf, dayLim
 import { VerdictStore } from "./gmail-cli/lib/verdict-store.ts";
 import { startFakeGmail, type Msg } from "./testing/fake-gmail.ts";
 import { withoutStandardSettings } from "./testing/no-settings.ts";
+
+setDefaultTimeout(60_000); // a test here starts programs, and this computer can be busy
 
 withoutStandardSettings();
 

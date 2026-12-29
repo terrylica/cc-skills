@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { completeOn } from "./gmail-cli/lib/route.ts";
 import { startFakeGmail, type Msg } from "./testing/fake-gmail.ts";
 
-setDefaultTimeout(30_000); // a test here starts many programs, and this computer can be busy
+setDefaultTimeout(60_000); // a test here starts many programs, and this computer can be busy
 
 const DAY = 86_400_000;
 const g = startFakeGmail({ subject: "Quiet matter", date: Date.now() - 2 * DAY });

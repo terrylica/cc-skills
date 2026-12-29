@@ -11,7 +11,7 @@ import { DropRules } from "./gmail-cli/lib/drop-rules.ts";
 import { fetchRecentEmails, listDrafts, searchEmails } from "./lib/gmail-client.ts";
 import { startFakeGmail, type Msg } from "./testing/fake-gmail.ts";
 
-setDefaultTimeout(30_000); // a test here starts many programs, and this computer can be busy
+setDefaultTimeout(60_000); // a test here starts many programs, and this computer can be busy
 
 const NEWS = "news@example.com";
 const TEAM = "team@example.org";

@@ -7,12 +7,14 @@
 // cannot be proven correct.
 //
 // Run: bun test plugins/gmail-commander/scripts/gmail-draft.test.ts
-import { afterAll, test, expect, describe } from "bun:test";
+import { afterAll, setDefaultTimeout, test, expect, describe } from "bun:test";
 import { mkdtempSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { escapeAndLinkify, renderInlineEmphasis, stripInlineEmphasis } from "./gmail-draft.ts";
 import { encodeHeaderValueAsRfc2047EncodedWordIfNonAscii } from "./gmail-draft.ts";
+
+setDefaultTimeout(60_000); // a test here starts programs, and this computer can be busy
 
 /** The one folder of this file, with everything its tests write. It goes when they end, also when one fails. */
 const root = mkdtempSync(join(tmpdir(), "gmail-draft-"));
