@@ -221,6 +221,10 @@ TWO ROUTES:
   visible-address line, and everything in the thread came after the latest
   cut-off. Files are named, never opened. A draft with a file is not shown then
   and hides its conversation.
+  Mail with a file whose sender also stands in a conversation that a visible-address
+  line closes stays closed, because Google hides what it answers. For that the owner
+  names the account's addresses: "own_addresses": ["me@example.com"]. Without them
+  the check is not done, and a line on stderr says so.
   Google allows 5,000 requests a day, or what gmail-routes.json names for the
   account; the CLI stops before that and says so.
 

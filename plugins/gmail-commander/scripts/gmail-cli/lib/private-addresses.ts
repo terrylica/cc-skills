@@ -35,7 +35,7 @@
  *   without a cut-off, and matches the same forms. The difference is on Google's MCP route, which hides most headers
  *   of a message with a file, an inline image or an invitation: this line alone does not leave such a conversation
  *   unchecked. THE GAP: mail that reached the mailbox only through a hidden header (Delivered-To and the like, Bcc,
- *   Reply-To), with a file, is shown there. Use a plain line where that must not happen. Versions before this rule
+ *   Reply-To), with a file, is shown there, unless its sender also stands in a conversation that such a line closes. Use a plain line where that must not happen. Versions before this rule
  *   reject the line (exit 6).
  *
  * A READER (an entry of its own in gmail-routes.json, route.ts)
@@ -185,7 +185,7 @@ export class PrivateListError extends Error {
 }
 
 /** The check that decided about a thread, in the order they run; "drop" decides about one message only (drop-rules.ts). */
-export type ThreadRule = "drop" | "labels" | "headers" | "links" | "snippets" | "text" | "reply line" | "reader";
+export type ThreadRule = "drop" | "labels" | "headers" | "links" | "snippets" | "text" | "reply line" | "sender" | "reader";
 
 export class PrivateMessageError extends Error {
   readonly exitCode = PRIVATE_EXIT;
@@ -220,6 +220,8 @@ export class ApprovalNeededError extends Error {
 
 /** One conversation carries a closed label. */
 export class ClosedLabelError extends Error {}
+/** Mail whose reply links are hidden comes from somebody who also stands in a conversation that a visible-address line closes. */
+export class ClosedSenderError extends Error {}
 /** A snippet of a conversation, in whatever answer it came, names a listed address. */
 export class PrivateSnippetError extends Error {}
 
@@ -279,6 +281,8 @@ export interface PrivateAddresses {
   noAiDomains?: string[];
   /** The names of the account's closed labels; from gmail-routes.json, not from this file. */
   closedLabels?: readonly string[];
+  /** The addresses that the owner of the account writes from; from gmail-routes.json. */
+  own?: readonly string[];
   /** Only for a reader: its addresses. A conversation in which none of them can be read is not shown. */
   reads?: PrivateAddresses;
 }
@@ -823,6 +827,8 @@ export interface ThreadSource {
   reads?: readonly string[] | undefined;
   /** Only for a connection that hides headers: whether it hides some of this thread, so that an address can stand there. */
   hides?(threadId: string): Promise<boolean>;
+  /** Only beside `hides`, for a reader: whether mail with hidden headers in this thread is its mail by who sent it. */
+  bySender?(threadId: string): Promise<boolean>;
   /** Each message's screened headers, fetched with format=metadata and no snippet. */
   headers(threadId: string): Promise<Map<string, Header[]>>;
   /** Only for a connection that hides headers of some messages: called when those it shows passed; throws when a hidden one could make the thread private. */
@@ -1007,7 +1013,7 @@ export type ThreadVerdict = { state: "clear" } | { state: "hidden" | "unseen" } 
 const CLEAR: ThreadVerdict = { state: "clear" };
 const hiddenBy = (rule: ThreadRule): ThreadVerdict => ({ state: "private", rule });
 /** What a failed step means: a closed label is an answer, anything else is none. */
-const failedBy = (rule: ThreadRule, cause: unknown): ThreadVerdict => (cause instanceof ClosedLabelError ? hiddenBy("labels") : cause instanceof PrivateSnippetError ? hiddenBy("snippets") : { state: "unchecked", rule, cause });
+const failedBy = (rule: ThreadRule, cause: unknown): ThreadVerdict => (cause instanceof ClosedLabelError ? hiddenBy("labels") : cause instanceof PrivateSnippetError ? hiddenBy("snippets") : cause instanceof ClosedSenderError ? hiddenBy("sender") : { state: "unchecked", rule, cause });
 
 /** A later answer, when it is about exactly the messages of the first one. */
 function sameMessages<T>(first: Map<string, unknown>, later: Map<string, T>): Map<string, T> {
@@ -1066,7 +1072,7 @@ async function linksVerdict(src: ThreadSource, threadId: string, messages: Map<s
       failed.push(e);
     }
   }
-  return failed.length > 0 ? failedBy("links", failed.find((e) => e instanceof ClosedLabelError) ?? failed.find((e) => e instanceof HiddenHeadersError) ?? failed.find((e) => e instanceof ParentNotFoundError) ?? failed[0]) : CLEAR;
+  return failed.length > 0 ? failedBy("links", failed.find((e) => e instanceof ClosedLabelError || e instanceof ClosedSenderError) ?? failed.find((e) => e instanceof HiddenHeadersError) ?? failed.find((e) => e instanceof ParentNotFoundError) ?? failed[0]) : CLEAR;
 }
 
 /** A message's whole text. Throws when a part of it did not arrive. */
@@ -1171,7 +1177,10 @@ async function threadChecks(src: ThreadSource, threadId: string, asked: Iterable
     if (everything.some((t) => textIsPrivate(t, list))) return hiddenBy(rule);
     if (replyLine && texts.some(bodyIsPrivate)) return hiddenBy("reply line");
     if (seen.mine || everything.some((t) => textIsPrivate(t, reads))) return CLEAR;
-    if (seen.hides) throw new HiddenHeadersError();
+    if (seen.hides) {
+      if (await src.bySender?.(threadId)) return CLEAR;
+      throw new HiddenHeadersError();
+    }
     return hiddenBy("reader");
   } catch (cause) {
     return failedBy(rule, cause);

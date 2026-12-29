@@ -33,6 +33,11 @@
  *
  *   { "my-work-account": { "route": "direct", "drop": { "from": ["news@example.com"], "to": ["team@example.org"] } } }
  *
+ * and, on google-mcp, the owner's own addresses. Mail with a file from somebody who also stands in a conversation that a
+ * `visible-address` line closes stays closed (google-mcp.ts), and the owner stands in all of them:
+ *
+ *   { "my-personal-account": { "route": "google-mcp", "own_addresses": ["me@example.com", "my.alias@example.com"] } }
+ *
  * An entry can also be a READER: it has no sign-in of its own, uses that of the account it names, and sees only the
  * conversations in which one of its addresses can be read. They stand on `visible-address` lines of the private-address
  * list, so for that account the same conversations are closed (`forReader`, private-addresses.ts):
@@ -79,6 +84,8 @@ interface Setting {
   folders?: readonly string[] | undefined;
   /** On google-mcp: what the account says it is. */
   kind?: MailboxKind | undefined;
+  /** On google-mcp: the addresses that the owner writes from. */
+  own?: readonly string[] | undefined;
   /** Set for a reader: whose sign-in it uses, and the addresses whose conversations it sees. */
   reader?: { signIn: string; reads: readonly string[] } | undefined;
   /** The last day, in UTC, on which the lists of a Workspace account count as complete. */
@@ -139,16 +146,17 @@ function dropOf(v: unknown): DropSetting | undefined {
 function settingOf(v: unknown): Setting | undefined {
   if (ROUTES.includes(v as Route)) return { route: v as Route, limit: DAY_LIMIT, closed: [] };
   if (typeof v !== "object" || v === null || Array.isArray(v)) return undefined;
-  const { route, requests_a_day: limit, closed_labels: closed, mailbox: kind, folders, drop: dropped, lists_complete_until: until, ...more } = v as { mailbox?: unknown; lists_complete_until?: unknown; drop?: unknown; folders?: unknown; route?: unknown; requests_a_day?: unknown; closed_labels?: unknown };
-  if (!ROUTES.includes(route as Route) || [limit, closed, kind, folders, dropped].every((x) => x === undefined) || Object.keys(more).length > 0) return undefined;
+  const { route, requests_a_day: limit, closed_labels: closed, mailbox: kind, folders, drop: dropped, own_addresses: own, lists_complete_until: until, ...more } = v as { own_addresses?: unknown; mailbox?: unknown; lists_complete_until?: unknown; drop?: unknown; folders?: unknown; route?: unknown; requests_a_day?: unknown; closed_labels?: unknown };
+  if (!ROUTES.includes(route as Route) || [limit, closed, kind, folders, dropped, own].every((x) => x === undefined) || Object.keys(more).length > 0) return undefined;
   if (limit !== undefined && (route !== "google-mcp" || !Number.isSafeInteger(limit) || (limit as number) < LEAST_LIMIT)) return undefined;
   if (kind !== undefined && (route !== "google-mcp" || !KINDS.includes(kind as MailboxKind))) return undefined;
   if (closed !== undefined && !isFilled(closed)) return undefined;
+  if (own !== undefined && !(route === "google-mcp" && isFilled(own) && own.every((a) => BARE_ADDRESS.test(a)))) return undefined;
   if (folders !== undefined && !(isFilled(folders) && folders.every(isFolder))) return undefined;
   if (until !== undefined && (kind !== "workspace" || !isDay(until))) return undefined;
   const drop = dropOf(dropped);
   if (dropped !== undefined && !drop) return undefined;
-  return { route: route as Route, drop, limit: (limit as number | undefined) ?? DAY_LIMIT, closed: (closed as string[] | undefined) ?? [], kind: kind as MailboxKind | undefined, completeUntil: until as string | undefined, folders: folders as string[] | undefined };
+  return { route: route as Route, own: own as string[] | undefined, drop, limit: (limit as number | undefined) ?? DAY_LIMIT, closed: (closed as string[] | undefined) ?? [], kind: kind as MailboxKind | undefined, completeUntil: until as string | undefined, folders: folders as string[] | undefined };
 }
 
 const READER_FORM = '{"sign_in": "name of an account", "reads_visible": ["desk@example.com"], "folders": ["/a/folder"]}, all three and nothing else';
@@ -191,7 +199,7 @@ function readFile(path: string, set: boolean): Routes {
       continue;
     }
     const setting = settingOf(route);
-    if (!setting) throw new RouteConfigError(`${path}: the route of ${account} must be one of: ${ROUTES.join(", ")}; or {"route": "google-mcp", "requests_a_day": N} with a whole number from ${LEAST_LIMIT} up; or {"route": ..., "closed_labels": ["name of a label", ...]}; or {"route": ..., "drop": {"from": ["a@example.com"], "to": [...]}}; or {"route": ..., "folders": ["/a/folder", "~/another"]}; or {"route": "google-mcp", "mailbox": "personal"}, or "workspace", and then also "lists_complete_until": "YYYY-MM-DD"`);
+    if (!setting) throw new RouteConfigError(`${path}: the route of ${account} must be one of: ${ROUTES.join(", ")}; or {"route": "google-mcp", "requests_a_day": N} with a whole number from ${LEAST_LIMIT} up; or {"route": ..., "closed_labels": ["name of a label", ...]}; or {"route": ..., "drop": {"from": ["a@example.com"], "to": [...]}}; or {"route": ..., "folders": ["/a/folder", "~/another"]}; or {"route": "google-mcp", "mailbox": "personal"}, or "workspace", and then also "lists_complete_until": "YYYY-MM-DD"; or {"route": "google-mcp", "own_addresses": ["me@example.com"]}`);
     out[account] = setting;
   }
   const readers = Object.keys(out).filter((a) => out[a]!.reader);
@@ -227,9 +235,10 @@ function settingFor(account: string): Setting | undefined {
     if (s?.folders && !startedInside(account, s.folders)) throw new RouteConfigError(`${account} is not used here: this program was started outside the folders that gmail-routes.json limits the account to`);
   }
   if (!first || !always) return first ?? always;
-  // What the mailbox is decides whether a list may be called complete, so the owner's own file says it.
+  // What the mailbox is decides whether a list may be called complete, and an address that is wrongly called the owner's own
+  // would open mail, so the owner's own file says both.
   const drop = first.drop && always.drop ? { from: [...always.drop.from, ...first.drop.from], to: [...always.drop.to, ...first.drop.to] } : (always.drop ?? first.drop);
-  return { ...first, drop, closed: [...new Set([...always.closed, ...first.closed])], kind: always.kind, completeUntil: always.completeUntil };
+  return { ...first, drop, closed: [...new Set([...always.closed, ...first.closed])], kind: always.kind, own: always.own, completeUntil: always.completeUntil };
 }
 
 /** The settings of the account that a reader uses, with the reader's own folders. A named file can only close more. */
@@ -262,6 +271,9 @@ export const closedLabelsOf = (account: string): readonly string[] => settingFor
 
 /** The addresses whose single messages this account leaves out. */
 export const dropsOf = (account: string): DropSetting | undefined => settingFor(account)?.drop;
+
+/** The addresses that the owner of this account writes from; undefined when the setting does not name them. */
+export const ownAddressesOf = (account: string): readonly string[] | undefined => settingFor(account)?.own;
 
 /** What kind of mailbox this account says it is; undefined when it does not say it. */
 export const mailboxKindOf = (account: string): MailboxKind | undefined => settingFor(account)?.kind;

@@ -99,6 +99,14 @@ A draft that holds a file, or held one at any time in the run, always "could not
 
 **An address that counts only where it can be seen.** A line `visible-address owner@example.com` closes a conversation, whole and without a cut-off, when the address stands in anything that the tool can read of it: any header it gets, subject, text or snippet. It does not hide a conversation only because Google hides headers there, so points 1 and 2 and the rule for drafts with files leave it out. The other lines keep their rules: one ordinary address without a cut-off still hides every conversation with a file, and the latest cut-off still counts. On the direct route, where no header is hidden, the line works like an ordinary address without a cut-off.
 
+**Mail with a file under a new subject.** Such mail starts a conversation of its own, and Google hides what it answers, so the visible address cannot close it through its links. Its sender does: when the same person also stands (From, To, Cc or Bcc) in a conversation in which a visible address can be read, the mail stays closed. One search asks for all such senders of a run together; when Google names only a part of a long conversation, a second one asks for those who are still open, so that nobody is closed for a hit that is about somebody else. The check needs the owner's own addresses, because the owner stands in every conversation:
+
+```json
+{ "my-personal-account": { "route": "google-mcp", "mailbox": "personal", "own_addresses": ["me@example.com", "my.alias@example.com"] } }
+```
+
+For mail that one of these addresses sent, its recipients count instead of the sender. Name every alias: one that is missing counts as a stranger, and its mail with files is closed. Without the setting the check is not done, nothing is closed for it, and every run that would have needed it says so on stderr. Only the standard file counts for an account that it names, because an address that is wrongly called the owner's own would open mail. Limits: the sender and the address have to stand in the same message of the closed conversation, since that is how a search finds them; a sender who never wrote or received mail together with the address is not known; and Google's search compares words, so a text that holds the words of the address can close too much. **Not measured live yet:** the form of this search, two groups in brackets with `OR` between the terms. `OR` alone was measured on 2026-12-28. If Google does not understand the brackets it finds nothing, and then nothing more is closed than before.
+
 **The gap of such a line:** mail that reached the mailbox only through a hidden delivery header or Bcc, with a file, is shown. The same holds for an address that stands only in a hidden Reply-To. Nothing in the output says so. Where that must not happen, use the ordinary line.
 
 Limits that stay:

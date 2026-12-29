@@ -36,6 +36,8 @@ export interface ClearEntry {
   gone?: true;
   /** For a reader: the check ended in "not its mail", and holds as long as a clear one would. */
   other?: true;
+  /** Its messages whose headers Google hides: who sent them is asked about in every run (`#bySender`, google-mcp.ts). */
+  files?: string[];
 }
 export type Entry = "hidden" | "unseen" | ClearEntry;
 
@@ -52,7 +54,7 @@ const allIds = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) =>
 const isEntry = (v: unknown): v is Entry => {
   if (v === "hidden" || v === "unseen") return true;
   const e = v as Partial<ClearEntry> | null;
-  return typeof e === "object" && e !== null && allIds(e.ids) && e.ids.length > 0 && allIds(e.readers) && (e.gone === undefined || e.gone === true) && (e.other === undefined || e.other === true) && e.readers.every((r) => e.ids!.includes(r)) && Array.isArray(e.links) && e.links.every((l) => Array.isArray(l) && l.length === 2 && ID.test(String(l[0])) && typeof l[1] === "string" && HELD.test(l[1]));
+  return typeof e === "object" && e !== null && allIds(e.ids) && e.ids.length > 0 && allIds(e.readers) && (e.gone === undefined || e.gone === true) && (e.other === undefined || e.other === true) && (e.files === undefined || allIds(e.files)) && e.readers.every((r) => e.ids!.includes(r)) && Array.isArray(e.links) && e.links.every((l) => Array.isArray(l) && l.length === 2 && ID.test(String(l[0])) && typeof l[1] === "string" && HELD.test(l[1]));
 };
 type Dated = Record<string, [day: number, entry: Entry]>;
 

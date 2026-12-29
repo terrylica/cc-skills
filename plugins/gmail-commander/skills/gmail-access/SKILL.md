@@ -325,7 +325,7 @@ owner@example.com before 2026-12-28T00:00:00Z
 
 Use it when an address stops being owner-only from a known moment, but what arrived before must stay private. A message then counts as private for that address only when Gmail received it (its `internalDate`) before the time. A message whose `internalDate` cannot be read counts as earlier (fail closed). A cut-off address is judged by headers only, so the snippet and text checks ignore it, and a list with only cut-off addresses causes no text to be fetched. A bad time refuses every read with **exit 6**. Older versions of this plugin refuse the line form with exit 6 too, so update the plugin on a machine before adding such a line there.
 
-**Visible addresses.** A line `visible-address owner@example.com` closes a conversation, whole and without a cut-off, wherever the address can be read: in the headers below, the subject, the snippet or the text. It matches plus-addressed and dotted forms like the other lines.
+**Visible addresses.** A line `visible-address owner@example.com` closes a conversation, whole and without a cut-off, wherever the address can be read: in the headers below, the subject, the snippet or the text. It matches plus-addressed and dotted forms like the other lines. On Google's connection, mail with a file from somebody who also stands in such a conversation stays closed as well. A line that begins with `NOT CHECKED:` says that the owner has not named the account's own addresses for this: pass it on.
 
 ```text
 # Closed wherever the address can be seen.

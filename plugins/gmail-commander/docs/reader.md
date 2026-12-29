@@ -41,7 +41,7 @@ A list looks at the newest messages up to `-n` and shows those of them that are 
 
 ## Limits
 
-- **Hidden headers on Google's connection.** Google hides most headers of mail with files. When none of the addresses can be read in such a conversation, nobody knows whether it is the reader's mail: it is left out, a direct read ends with exit 7, and the list ends with exit 8 because it is not complete. No number is given, but the exit code does say that something matched which could not be judged.
+- **Hidden headers on Google's connection.** Google hides most headers of mail with files. Mail with a file is the reader's when its sender also stands beside one of its addresses in another conversation, and beside no address of somebody else ([how](./google-mcp-route.md), `own_addresses`). When that is not so and none of the addresses can be read in the conversation, nobody knows whether it is the reader's mail: it is left out, a direct read ends with exit 7, and the list ends with exit 8 because it is not complete. No number is given, but the exit code does say that something matched which could not be judged.
 - Whether a message id exists can be told from the answer to `read` (not found, or refused). Gmail's ids cannot be guessed.
 - **This is a rule in the tool, not a lock,** like all of them here. The sign-in can read the whole mailbox.
 

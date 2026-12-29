@@ -49,6 +49,13 @@
  *   line hides the thread, because the hidden headers could name the company. What such a message answers stays
  *   unknown; the owner accepted that gap. An address on a `visible-address` line does not count here at all: it closes
  *   a thread only where it can be read.
+ *
+ * MAIL WITH A FILE UNDER A NEW SUBJECT
+ *   What such mail answers is hidden, so a visible address cannot close it through the conversation it answers. Its sender
+ *   does: when the same person also stands in a conversation in which a visible address can be read, the mail stays closed
+ *   (`#bySender`). One search names all such senders of a run (`#askFor`). The owner stands in every conversation, so the
+ *   setting `own_addresses` names the owner's addresses, and for mail from one of them its recipients count instead.
+ *   Without the setting the check is not done, and the programs say so.
  */
 import type { gmail_v1 } from "@googleapis/gmail";
 import { DayCount, McpClient, ToolRefusedError, type Tool } from "./google-mcp-client.ts";
@@ -59,6 +66,9 @@ import { headerOf, readMime, type MimeFile, type MimeMessage } from "./mime.ts";
 import {
   ChangedError,
   ClosedLabelError,
+  ClosedSenderError,
+  isListed,
+  listOf,
   PrivateSnippetError,
   GmailHttpError,
   HiddenHeadersError,
@@ -83,11 +93,17 @@ import {
   type ThreadVerdict,
   visiblyPrivate,
 } from "./private-addresses.ts";
-import { PERMISSION_DAYS, closedLabelsOf, completeByDate, dayLimitOf, dropsOf, mailboxKindOf, readsOf, signInOf, type MailboxKind } from "./route.ts";
+import { PERMISSION_DAYS, closedLabelsOf, completeByDate, dayLimitOf, dropsOf, mailboxKindOf, ownAddressesOf, readsOf, signInOf, type MailboxKind } from "./route.ts";
 import { VerdictStore, type ClearEntry } from "./verdict-store.ts";
 
 /** A message that Google's search does not find counts as not in the mailbox only when its answers are at least this old and their conversation is found. Measured live on 2026-12-28: 1.3 seconds. */
 export const SEARCH_SAFE_DELAY_MS = 3_600_000;
+
+/** So many people go into one search for conversations that a visible address closes. */
+const PEOPLE = 20;
+/** An address that a search can name without a sign that means something in it. */
+const PLAIN_PERSON = /^[a-z0-9._+=%&'~#!$*?^`|/-]+@[a-z0-9.-]+$/;
+export const NOT_CHECKED_BY_SENDER = 'NOT CHECKED: whether mail with a file comes from somebody who also stands in a conversation that a visible-address line closes. Google hides what such mail answers. The owner has to name the addresses of this account in "own_addresses" in gmail-routes.json.';
 
 /** So many Message-IDs go into one search; measured live on 2026-12-28 for `rfc822msgid:a OR rfc822msgid:b`, with a mail in each of 20 positions. */
 export const JOINT_TERMS = 20;
@@ -152,6 +168,19 @@ interface Lookup {
   failed: (e: unknown) => void;
 }
 
+/** A conversation in which somebody stands together with a visible address. */
+interface Standing {
+  threadId: string;
+  /** A sender or recipient line that Google named shows the address there, so it is no loose hit of the search. */
+  seen: boolean;
+}
+interface Standings {
+  /** Beside a visible address that closes. */
+  others: Standing[];
+  /** For a reader: beside one of its own. */
+  own: Standing[];
+}
+
 export interface MailboxOptions {
   client: McpClient;
   list: PrivateAddresses | null;
@@ -163,6 +192,8 @@ export interface MailboxOptions {
   drops?: DropRules | undefined;
   /** Set for a reader: the addresses whose conversations it sees. `list` is then the one that `forReader` gives. */
   reads?: readonly string[] | undefined;
+  /** Told what a check could not do for want of a setting. */
+  warn?: ((line: string) => void) | undefined;
   /** What the account says it is. Anything but "personal" counts as one where Google can leave out mail unsaid. */
   kind?: MailboxKind | undefined;
   /** What a person wrote about the lists of a Workspace account. It is about lists only: no check rests on it. */
@@ -213,6 +244,7 @@ export class McpMailbox {
       drops: options.drops,
       reads: options.reads,
       hides: async (threadId) => (await this.#thread(threadId)).some((m) => !m.whole),
+      bySender: async (threadId) => (await this.#bySender(threadId, await this.#thread(threadId))) === "mine",
       slots: Number.POSITIVE_INFINITY, // the client limits its requests itself
       headers: async (threadId) => new Map((await this.#thread(threadId)).map((m) => [m.id, this.#screened(m)])),
       unseen: (threadId) => this.#unseen(threadId),
@@ -269,6 +301,12 @@ export class McpMailbox {
 
   /** Every thread a search finds, with the messages Google names. Complete, or it throws. */
   async #search(q: string, view = "THREAD_VIEW_IDS_ONLY"): Promise<Json[]> {
+    const { found, all } = await this.#pages(q, view);
+    if (!all) throw new IncompleteAnswerError();
+    return found;
+  }
+  /** The first pages of a search, and whether they are all. */
+  async #pages(q: string, view: string): Promise<{ found: Json[]; all: boolean }> {
     const out: Json[] = [];
     let pageToken = "";
     for (let page = 0; page < MAX_PAGES; page++) {
@@ -278,9 +316,9 @@ export class McpMailbox {
         out.push(t);
       }
       pageToken = text(r.nextPageToken);
-      if (!pageToken) return out;
+      if (!pageToken) return { found: out, all: true };
     }
-    throw new IncompleteAnswerError();
+    return { found: out, all: false };
   }
 
   /** All labels of the mailbox: the first answer of the run, or `again` a new one. */
@@ -582,10 +620,14 @@ export class McpMailbox {
   }
   /** Once no other answer is awaited: the search for the links of all conversations, and after the last search the last looks. */
   #goOnWhenQuiet(): void {
-    if (this.#lookups.length + this.#looks.size === 0) return;
+    if (this.#lookups.length + this.#looks.size + this.#people.size === 0) return;
     setTimeout(() => {
       if (this.#asking > 0) return;
+      const people = [...this.#people];
+      this.#people.clear();
+      for (let i = 0; i < people.length; i += PEOPLE) void this.#askFor(people.slice(i, i + PEOPLE));
       if (this.#lookups.length === 0) {
+        if (people.length > 0) return; // the last looks come after the last search
         const looks = this.#looks;
         this.#looks = new Map();
         for (const [threadId, look] of looks) this.#call("get_thread", { threadId, messageFormat: "FULL_CONTENT" }).then(look.resolve, look.reject);
@@ -628,6 +670,88 @@ export class McpMailbox {
       for (const l of group) l.failed(e);
     }
   }
+  // ── who sent mail whose reply links are hidden ──────────────────────────────────────────────────
+
+  readonly #people = new Map<string, PromiseWithResolvers<Standings>>();
+  /** Where this person stands together with a visible address. */
+  #standings(person: string): Promise<Standings> {
+    return this.#once(`person ${person}`, () => {
+      if (!PLAIN_PERSON.test(person)) return Promise.reject(new IncompleteAnswerError());
+      const waits = Promise.withResolvers<Standings>();
+      this.#people.set(person, waits);
+      this.#goOnWhenQuiet();
+      return waits.promise;
+    });
+  }
+  async #askFor(people: Array<[person: string, waits: PromiseWithResolvers<Standings>]>): Promise<void> {
+    try {
+      const names = people.map(([p]) => p);
+      const lines = (this.#o.list?.entries ?? []).filter((e) => e.visible).map((e) => e.norm);
+      const [others, own] = await Promise.all([this.#beside(names, lines), this.#beside(names, (this.#o.list?.reads?.entries ?? []).map((e) => e.norm))]);
+      for (const [person, waits] of people) waits.resolve({ others: others.get(person) ?? [], own: own.get(person) ?? [] });
+    } catch (e) {
+      for (const [, waits] of people) waits.reject(e);
+    }
+  }
+  /**
+   * Where these people stand beside one of these addresses, by one search for all of them. Google names at most five
+   * messages of a conversation, so it can stay open whom a hit is about. Then those who were not named are searched for
+   * again, without the others, and in the end one by one: nobody is closed for a hit that is about somebody else.
+   */
+  async #beside(people: string[], addresses: string[]): Promise<Map<string, Standing[]>> {
+    const out = new Map<string, Standing[]>();
+    if (addresses.length === 0) return out;
+    const anywhere = (address: string) => ["from", "to", "cc", "bcc"].map((op) => `${op}:${address}`);
+    const group = (terms: string[]) => `(${terms.join(" OR ")})`;
+    const wanted = listOf(addresses);
+    const ask = async (who: string[]) => {
+      const { found, all } = await this.#pages(`${group(who.flatMap(anywhere))} ${group(addresses.flatMap((a) => [...anywhere(a), `"${a}"`]))}`, "THREAD_VIEW_METADATA_ONLY");
+      if (!all && found.length === 0) throw new IncompleteAnswerError();
+      let sure = all;
+      for (const t of found) {
+        const messages = objects(t.messages);
+        const named = messages.flatMap((m) => [text(m.sender), ...strings(m.toRecipients), ...strings(m.ccRecipients), ...strings(m.bccRecipients)]);
+        const here = who.length === 1 ? who : who.filter((p) => named.some((a) => isListed(a, listOf([p]))));
+        if (here.length === 0 || Number(t.messageCount) !== messages.length) sure = false;
+        for (const p of here) out.set(p, [...(out.get(p) ?? []), { threadId: text(t.id), seen: named.some((a) => isListed(a, wanted)) }]);
+      }
+      return sure;
+    };
+    for (let left = people; left.length > 0; ) {
+      const sure = await ask(left);
+      const rest = left.filter((p) => !out.has(p));
+      if (sure || left.length === 1) break;
+      if (rest.length === left.length) {
+        for (const p of rest) await ask([p]);
+        break;
+      }
+      left = rest;
+    }
+    return out;
+  }
+  /**
+   * What the senders of the mail with hidden headers in a thread say about it: `closed`, because one of them stands beside
+   * a visible address elsewhere; for a reader `mine`, when that is its own address and no other. Undefined: nothing sure.
+   * For mail that the owner sent, its recipients count.
+   */
+  async #bySender(threadId: string, messages: readonly Message[]): Promise<"closed" | "mine" | undefined> {
+    const hidden = messages.filter((m) => !m.whole && !m.draftId);
+    const { entries = [], reads, own } = this.#o.list ?? {};
+    if (hidden.length === 0 || (!reads && !entries.some((e) => e.visible))) return undefined;
+    if (!own) {
+      this.#o.warn?.(NOT_CHECKED_BY_SENDER);
+      return undefined;
+    }
+    const owner = listOf(own);
+    const isOwn = (a: string) => isListed(a, owner);
+    const inHeader = (m: Message, ...names: string[]) => names.flatMap((n) => mailboxes(headerOf(m.headers, n)).addresses);
+    const people = hidden.flatMap((m) => (inHeader(m, "From").some(isOwn) ? inHeader(m, "To", "Cc", "Bcc").filter((a) => !isOwn(a)) : inHeader(m, "From")));
+    const all = await Promise.all([...new Set(people.map((a) => a.toLowerCase()))].map((p) => this.#standings(p)));
+    const elsewhere = (s: Standing) => s.threadId !== threadId;
+    if (all.some((s) => s.others.some(elsewhere))) return "closed";
+    return all.some((s) => s.own.some((x) => elsewhere(x) && x.seen)) ? "mine" : undefined;
+  }
+
   /** Whether a conversation that a joint search found may be linked to: the header rules, asked once in a run. */
   #mayBeLinked(threadId: string): Promise<boolean> {
     return this.#once(`linked ${threadId}`, async () => {
@@ -708,6 +832,8 @@ export class McpMailbox {
     if (entry.other) return "other";
     const messages = await Promise.all(now.map(async (m) => (whole.includes(text(m.id)) ? this.#content(text(m.id), false, { threadId, ...m }) : this.#visible({ threadId, ...m }))));
     if (messages.some((m) => m.threadId !== threadId || !headerOf(m.headers, "From"))) return undefined;
+    // Who sent mail with hidden headers is asked about in every run: that person can have written to a visible address since.
+    if (entry.files && (this.#o.reads || (await this.#bySender(threadId, messages.filter((m) => entry.files!.includes(m.id)).map((m) => ({ ...m, whole: false })))))) return undefined;
     if (visiblyPrivate(messages.map((m) => ({ headers: this.#screened(m), texts: m.texts.map((t) => t.text) })), this.#o.list!)) return undefined;
     this.#cleared.set(threadId, frozen(messages));
     return "clear";
@@ -747,6 +873,7 @@ export class McpMailbox {
     store.set(threadId, {
       ids: messages.map((m) => m.id).sort(),
       ...(other ? { other: true as const } : {}),
+      ...(messages.some((m) => !m.whole) ? { files: messages.filter((m) => !m.whole).map((m) => m.id) } : {}),
       links: [...links].map((t) => [t, this.#held.get(t) ?? ""]),
       ...(leaving.some((id) => !this.#surelyFound.has(id)) ? { gone: true as const } : {}),
       // The first message that names an id names the fewest others.
@@ -758,6 +885,7 @@ export class McpMailbox {
 
   /** Throws when a header that Google hides in this thread could make it private. */
   async #unseen(threadId: string): Promise<void> {
+    if ((await this.#bySender(threadId, await this.#thread(threadId))) === "closed") throw new ClosedSenderError();
     const { noAiDomains = [] } = this.#o.list ?? {};
     const entries = (this.#o.list?.entries ?? []).filter((e) => !e.visible);
     if (entries.length + noAiDomains.length === 0) return; // closed labels and visible addresses ask nothing of a hidden header
@@ -976,9 +1104,13 @@ export const mailboxOf = (client: object): McpMailbox | undefined => MAILBOXES.g
 /** The mailbox of an account on the `google-mcp` route; `token` is the plugin's own sign-in. */
 export function openMcpMailbox(account: string, token: () => Promise<string>, addresses: PrivateAddresses | null): McpMailbox {
   const reads = readsOf(account);
-  const list = forReader(withClosedLabels(addresses, closedLabelsOf(account)), reads);
+  const rules = forReader(withClosedLabels(addresses, closedLabelsOf(account)), reads);
+  const own = ownAddressesOf(account);
+  const list = rules && own ? { ...rules, own } : rules;
+  const said = new Set<string>();
+  const warn = (line: string) => void (said.has(line) || (said.add(line), console.error(line)));
   const drops = dropsOf(account);
-  return new McpMailbox({ reads, client: new McpClient({ token, day: new DayCount(signInOf(account), undefined, undefined, dayLimitOf(account)) }), list, store: list ? new VerdictStore(account, list) : undefined, kind: mailboxKindOf(account), byDate: completeByDate(account), drops: drops && new DropRules(drops) });
+  return new McpMailbox({ reads, warn, client: new McpClient({ token, day: new DayCount(signInOf(account), undefined, undefined, dayLimitOf(account)) }), list, store: list ? new VerdictStore(account, list) : undefined, kind: mailboxKindOf(account), byDate: completeByDate(account), drops: drops && new DropRules(drops) });
 }
 
 /** Whether messageCount says that the messages in an answer are all, and that there is no draft. */
