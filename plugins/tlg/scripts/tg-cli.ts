@@ -26,6 +26,7 @@
 // Non-display `??`/`||` here are argparse-equivalent defaults (--type supergroup,
 // -o ".", --about "", --search ""), not invented tokens.
 
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, extname, join } from "node:path";
@@ -72,6 +73,7 @@ import {
   withAttn,
 } from "./mentions.ts";
 import { effectiveLen, footeredChunks, MSG_ID_ROOM } from "./split-message.ts";
+import { assertExpected, attachmentOf, byteLimit, type Fixed, fixedSha256, GateIoError, previewLinks, readTextFrom } from "./gate-io.ts";
 
 // ── Enums ─────────────────────────────────────────────────
 
@@ -655,6 +657,9 @@ const BOOLEAN_FLAGS = new Set([
   "--replies",
   "--show-url",
   "--allow-bare-name",
+  "--stdin",
+  "--check",
+  "--stdout",
 ]);
 const FLAG_ALIASES: Record<string, string> = {
   "-c": "--caption",
@@ -745,9 +750,49 @@ interface Ctx {
   readonly flags: Flags;
 }
 
+/** With --stdin the text comes from standard input alone; without it, `positional` is used as before. */
+async function givenText(flags: Flags, positional: () => string, extra: string | undefined): Promise<string> {
+  if (!flags.has("--stdin")) {
+    return positional();
+  }
+  if (extra !== undefined) {
+    throw new UsageError("--stdin takes the text from standard input only: leave out the text argument");
+  }
+  return readTextFrom(process.stdin);
+}
+
+/** What --check prints: the chat and the answered message as Telegram has them, and each text as a reader will see it. */
+export async function checkReport(client: TelegramClient, chat: string | number, fixed: Fixed, mode: string | undefined): Promise<RunResult> {
+  const entity: any = await client.getEntity(chat as any);
+  let reply: Json | null = null;
+  if (fixed.replyTo !== undefined) {
+    const m = await fetchMessage(client, chat, fixed.replyTo);
+    if (!m) {
+      throw new UsageError(`message ${fixed.replyTo} is not in this chat; nothing was sent`);
+    }
+    reply = { id: fixed.replyTo, out: m.out === true, text: String(m.message ?? "") };
+  }
+  const parts: Json[] = [];
+  for (const body of fixed.bodies) {
+    const out = await outgoing(client, body, mode);
+    const parser: any = mode === "html" ? htmlParser(client) : (client as any).parseMode;
+    const [raw, entities]: [string, any[]] = out.formattingEntities
+      ? [out.message, out.formattingEntities]
+      : parser
+        ? parser.parse(out.message)
+        : [out.message, []];
+    parts.push({ text: raw, links: previewLinks(raw, entities) });
+  }
+  const id = String(entity.id);
+  return jsonResult({ chat: { id, name: entityLabel(entity, id) }, reply, parts, sha256: fixedSha256(fixed) });
+}
+
 async function handleSend({ profile, pos, flags }: Ctx): Promise<RunResult> {
   const recipient = parseEntity(requirePos(pos, 0, "recipient"));
-  const given = requirePos(pos, 1, "message");
+  const given = await givenText(flags, () => requirePos(pos, 1, "message"), pos[1]);
+  if (given === "") {
+    throw new UsageError("missing required argument: message");
+  }
   const mode = htmlParseMode(flags);
   const replyTo = optNum(flags, "--reply-to");
   const client = await connectAuthed(profile);
@@ -756,6 +801,11 @@ async function handleSend({ profile, pos, flags }: Ctx): Promise<RunResult> {
     checkLinkedText(client, text, mode, flags);
     // Each chunk of a split message is a message of its own, with its own footer (and so its own ID).
     const chunks = footeredChunks(text, mode, (c) => withFooter(c, flags, mode));
+    const fixed: Fixed = { chat: String(recipient), bodies: chunks, ...(replyTo !== undefined ? { replyTo } : {}) };
+    if (flags.has("--check")) {
+      return await checkReport(client, recipient, fixed, mode);
+    }
+    assertExpected(flags.get("--expect"), fixed);
     const ids: number[] = [];
     for (const body of chunks) {
       const sent: any = await client.sendMessage(recipient as any, {
@@ -819,11 +869,14 @@ async function handleSendFile({ profile, pos, flags }: Ctx): Promise<RunResult> 
   if (!existsSync(file) || !statSync(file).isFile()) {
     throw new UsageError(`file not found: ${file}`);
   }
+  const given = flags.has("--stdin")
+    ? await givenText(flags, () => "", flags.get("--caption"))
+    : flags.get("--caption");
   // Policy: a file send is a message too, so its caption carries the session footer.
   // No caption → the footer becomes the caption (unless --no-footer).
   const caption = flags.has("--no-footer")
-    ? flags.get("--caption")
-    : withFooter(flags.get("--caption") ?? "", flags, htmlParseMode(flags)).replace(/^\n+/, "");
+    ? given
+    : withFooter(given ?? "", flags, htmlParseMode(flags)).replace(/^\n+/, "");
   // Telegram cuts nothing silently here: it refuses a caption over its limit (MEDIA_CAPTION_TOO_LONG) after the
   // upload. Check first, with the footer counted (an --html caption by its visible length).
   const captionLen = caption ? effectiveLen(caption, htmlParseMode(flags)) + (stampsMsgId(flags) ? MSG_ID_ROOM : 0) : 0;
@@ -835,13 +888,25 @@ async function handleSendFile({ profile, pos, flags }: Ctx): Promise<RunResult> 
   }
   const client = await connectAuthed(profile);
   try {
-    const { ids: mentionIds } = await prepareMentions(client, recipient, flags.get("--caption") ?? "", htmlParseMode(flags), flags);
-    checkLinkedText(client, flags.get("--caption") ?? "", htmlParseMode(flags), flags);
+    const { ids: mentionIds } = await prepareMentions(client, recipient, given ?? "", htmlParseMode(flags), flags);
+    checkLinkedText(client, given ?? "", htmlParseMode(flags), flags);
     if (captionLen > TELEGRAM_MAX_CAPTION_CHARS) {
       const me: any = await client.getMe();
       if (!me?.premium) {
         throw new UsageError(captionTooLong(captionLen, TELEGRAM_MAX_CAPTION_CHARS));
       }
+    }
+    const bound = flags.has("--check") || flags.get("--expect") !== undefined;
+    if (bound) {
+      const fixed: Fixed = {
+        chat: String(recipient),
+        bodies: caption ? [caption] : [],
+        fileSha256: createHash("sha256").update(readFileSync(file)).digest("hex"),
+      };
+      if (flags.has("--check")) {
+        return await checkReport(client, recipient, fixed, htmlParseMode(flags));
+      }
+      assertExpected(flags.get("--expect"), fixed);
     }
     const out = caption ? await outgoing(client, caption, htmlParseMode(flags)) : undefined;
     const sent: any = await client.sendFile(recipient as any, {
@@ -1235,9 +1300,37 @@ async function handleFindUser({ profile, pos }: Ctx): Promise<RunResult> {
   }
 }
 
+/** One attachment through memory to standard output: a JSON line, then exactly the bytes. Nothing is written to disk. */
+async function downloadToStdout(profile: string, chat: string | number, msgId: number, flags: Flags): Promise<RunResult> {
+  const sender = flags.get("--from-id");
+  const maxBytes = optNum(flags, "--max-bytes");
+  if (!sender || !/^\d+$/.test(sender) || maxBytes === undefined || maxBytes < 1 || !Number.isInteger(msgId) || msgId < 1) {
+    throw new UsageError("download --stdout needs a message id, --from-id <sender's numeric id> and --max-bytes <n>");
+  }
+  const client = await connectAuthed(profile);
+  try {
+    const msg = await fetchMessage(client, chat, msgId);
+    const meta = attachmentOf(msg, sender, maxBytes);
+    const bytes: any = await client.downloadMedia(msg, { progressCallback: byteLimit(maxBytes) as any });
+    if (!(bytes instanceof Uint8Array) || bytes.byteLength > maxBytes) {
+      throw new GateIoError("the file could not be read within the limit");
+    }
+    const out = Bun.stdout.writer();
+    out.write(`${JSON.stringify({ ...meta, size: bytes.byteLength })}\n`);
+    out.write(bytes);
+    await out.end();
+    return { text: "" };
+  } finally {
+    await client.disconnect();
+  }
+}
+
 async function handleDownload({ profile, pos, flags }: Ctx): Promise<RunResult> {
   const chat = parseEntity(requirePos(pos, 0, "chat"));
   const msgId = Number(requirePos(pos, 1, "message_id"));
+  if (flags.has("--stdout")) {
+    return await downloadToStdout(profile, chat, msgId, flags);
+  }
   const outDir = flags.get("--output") ?? ".";
   mkdirSync(outDir, { recursive: true });
   const client = await connectAuthed(profile);
@@ -1648,7 +1741,11 @@ Reading:     read <chat> [-n N] [--preview C] [--around ID | --after ID | --befo
              A listed line: [2026-11-26 11:59:51 PCT] (id:812) Name: ↩805 topic:T album:G (edited) [fwd from X] [photo] text
              ↩N = the message it replies to; a quoted part of that message follows on its own line as ❝…❞;
              times are local (--utc for UTC); "thread" climbs the ↩ chain to where the conversation began.
-Media:       download <chat> <id> [-o DIR] | dump <chat> <out_dir> [--no-media] [--after ID]
+             send and send-file --stdin  the text (or caption) comes from standard input, never from the arguments;
+             --check  sends nothing, prints chat, answered message, final text, links and a sha256 as JSON;
+             --expect <sha256>  sends only what --check showed (same text, chat, reply, file and footer), else exit 2
+Media:       download <chat> <id> --stdout --from-id ID --max-bytes N  one JSON line, then the bytes; nothing on disk
+             download <chat> <id> [-o DIR] | dump <chat> <out_dir> [--no-media] [--after ID]
 Groups:      create-group <title> [--type group|supergroup|channel] [--about A] [--users ...]
              invite <group> <users...> | kick <group> <user> | members <group> [--admins] [-n N]
 Auth:        check-auth | send-code | sign-in --code <c> --hash <h> [--password <pw>]
@@ -1684,7 +1781,7 @@ if (import.meta.main) {
     .catch((error: unknown) => {
       const message = error instanceof Error ? error.message : String(error);
       process.stderr.write(`Error: ${message}\n`);
-      const code = error instanceof UsageError || error instanceof MessageIdError ? ExitCode.Usage : ExitCode.Failure;
+      const code = error instanceof UsageError || error instanceof MessageIdError || error instanceof GateIoError ? ExitCode.Usage : ExitCode.Failure;
       process.exit(code);
     });
 }
