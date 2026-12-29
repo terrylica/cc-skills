@@ -106,3 +106,9 @@ export function readMime(raw: unknown): MimeMessage {
   if (!headerOf(out.headers, "Subject") && !headerOf(out.headers, "From") && !headerOf(out.headers, "To")) throw new IncompleteAnswerError();
   return out;
 }
+
+/** Every address in a header value, lowercased. */
+export const plainAddresses = (v: string): string[] => (v.match(/[^\s<>,;:"'()[\]]+@[^\s<>,;:"'()[\]]+/g) ?? []).map((a) => a.toLowerCase());
+/** The addresses of a sender or recipient header, without any that only a display name mentions. */
+export const recipientsOf = (v: string): string[] =>
+  v.replace(/"(?:[^"\\]|\\.)*"/g, "").split(",").flatMap((one) => plainAddresses(/<([^<>]+)>/.exec(one)?.[1] ?? one));

@@ -119,6 +119,7 @@
 
 import { lstatSync, readFileSync, statSync } from "node:fs";
 import type { ClosedLabels, Labelled } from "./closed-labels.ts";
+import type { DropRules } from "./drop-rules.ts";
 import { entity } from "./html-entities.ts";
 import { standardFile } from "./standard-folder.ts";
 
@@ -174,8 +175,8 @@ export class PrivateListError extends Error {
   }
 }
 
-/** The check that decided about a thread, in the order they run. */
-export type ThreadRule = "labels" | "headers" | "links" | "snippets" | "text" | "reply line";
+/** The check that decided about a thread, in the order they run; "drop" decides about one message only (drop-rules.ts). */
+export type ThreadRule = "drop" | "labels" | "headers" | "links" | "snippets" | "text" | "reply line";
 
 export class PrivateMessageError extends Error {
   readonly exitCode = PRIVATE_EXIT;
@@ -184,7 +185,7 @@ export class PrivateMessageError extends Error {
     /** The kind of rule that decided, for tests and callers; never printed. */
     readonly rule: ThreadRule,
   ) {
-    super(`Refused: message ${messageId} is in a ${rule === "labels" ? "conversation that only the owner reads" : "thread with a private address; only the owner reads it"}.`);
+    super(rule === "drop" ? `Refused: message ${messageId} is from or to an address on this account's drop list. The rest of its conversation can be read.` : `Refused: message ${messageId} is in a ${rule === "labels" ? "conversation that only the owner reads" : "thread with a private address; only the owner reads it"}.`);
     this.name = "PrivateMessageError";
   }
 }
@@ -238,6 +239,14 @@ export class UncheckedThreadError extends Error {
   }
 }
 
+/** The message came without its headers, so the drop list of the account could not be applied to it. */
+export class DropUncheckedError extends UncheckedThreadError {
+  constructor(messageId: string) {
+    super(messageId, undefined);
+    this.message = `Not shown: message ${messageId} could not be checked for this account's drop list, because Gmail did not give its headers. Try again in a minute.`;
+  }
+}
+
 interface Listed {
   /** Normalized full address. */
   norm: string;
@@ -265,7 +274,7 @@ export const withClosedLabels = (list: PrivateAddresses | null | undefined, clos
 export const rulesFor = (src: ThreadSource, list: PrivateAddresses | null | undefined) => withClosedLabels(list, src.closed?.names);
 
 const GMAIL_DOMAINS = new Set(["gmail.com", "googlemail.com"]);
-const BARE_ADDRESS = /^[^\s@<>(),;:"[\]]+@[^\s@<>(),;:"[\]]+\.[^\s@<>(),;:"[\]]+$/;
+export const BARE_ADDRESS = /^[^\s@<>(),;:"[\]]+@[^\s@<>(),;:"[\]]+\.[^\s@<>(),;:"[\]]+$/;
 const NO_AI_DOMAIN_LINE = /^no-ai-domain(?:\s+(.*))?$/i;
 const VISIBLE_LINE = /^visible-address(?:\s+(.*))?$/i;
 const BEFORE_LINE = /^(\S+)\s+before\s+(\S+)$/i;
@@ -455,6 +464,9 @@ function addressIsPrivate(candidate: string, list: PrivateAddresses, received?: 
     return !Number.isFinite(received) || received <= 0 || received < e.before;
   });
 }
+
+/** Whether an address is on a list, in any of the forms that count as the same. */
+export const isListed = (address: string, list: PrivateAddresses): boolean => addressIsPrivate(address, list);
 
 /** The name of the pseudo header the ThreadSource adapters add to carry a message's internalDate. */
 export const INTERNAL_DATE_HEADER = "X-Gmail-Internal-Date";
@@ -719,6 +731,8 @@ export interface ThreadSource {
   slots?: number;
   /** Set when the account has closed labels. Then every answer about a thread is judged by them and throws ClosedLabelError. */
   closed?: ClosedLabels | undefined;
+  /** Set when the account has drop rules: single messages that are not shown, judged by `notShown`. */
+  drops?: DropRules | undefined;
   /** Each message's screened headers, fetched with format=metadata and no snippet. */
   headers(threadId: string): Promise<Map<string, Header[]>>;
   /** Only for a connection that hides headers of some messages: called when those it shows passed; throws when a hidden one could make the thread private. */
@@ -1076,14 +1090,18 @@ async function closedLabelsConfirmed(src: ThreadSource, send: Send): Promise<voi
   }
 }
 
-type Shown = { id?: string | null | undefined; threadId?: string | null | undefined; labelIds?: unknown; snippet?: string | null | undefined } | null | undefined;
+type Shown = { id?: string | null | undefined; threadId?: string | null | undefined; labelIds?: unknown; snippet?: string | null | undefined; payload?: { headers?: unknown } | null | undefined } | null | undefined;
 /**
  * For a route that asks for messages again to show them (one without `unchanged`): the snippets of those answers must
  * name no listed address, and they must carry no closed label, by the names as they are after the last of them. Says
- * for each message why it may not be shown.
+ * for each message why it may not be shown. The drop rules of an account are judged here too, on both routes.
  */
 export async function notShown(src: ThreadSource, messages: Shown[], list: PrivateAddresses | null | undefined): Promise<Array<PrivateMessageError | UncheckedThreadError | undefined>> {
-  if (src.unchanged) return messages.map(() => undefined);
+  const dropped = (m: Shown) => {
+    const verdict = src.drops?.judge(m) ?? "shown";
+    return verdict === "shown" ? undefined : verdict === "dropped" ? new PrivateMessageError(m?.id ?? "", "drop") : new DropUncheckedError(m?.id ?? "");
+  };
+  if (src.unchanged) return messages.map(dropped);
   const { closed } = src;
   const out = await Promise.all(
     messages.map(async (m) => {
@@ -1098,7 +1116,7 @@ export async function notShown(src: ThreadSource, messages: Shown[], list: Priva
     }),
   );
   if (closed && out.includes(undefined)) await closedLabelsConfirmed(src, screeningRun());
-  return out;
+  return out.map((why, i) => why ?? dropped(messages[i]));
 }
 /** The same for one message, which is then refused. */
 export async function assertStillOpen(src: ThreadSource, message: Shown, list: PrivateAddresses | null | undefined): Promise<void> {
@@ -1259,13 +1277,14 @@ export async function openMessages<T extends Labelled>(closed: ClosedLabels | un
   return messages;
 }
 
-/** A ThreadSource over Gmail's REST API; `get` takes a path under /gmail/v1/users/me/. `closed`: the closed labels of the account. */
-export function restThreadSource(get: RestGet, closed?: ClosedLabels): ThreadSource {
+/** A ThreadSource over Gmail's REST API; `get` takes a path under /gmail/v1/users/me/. `closed` and `drops`: the settings of the account. */
+export function restThreadSource(get: RestGet, closed?: ClosedLabels, drops?: DropRules): ThreadSource {
   const headerParams = SCREEN_HEADERS.map((h) => `metadataHeaders=${encodeURIComponent(h)}`).join("&");
   const thread = async (threadId: string, query: string, fields: string) =>
     openMessages(closed, (await get(`threads/${threadId}?${query}&fields=${encodeURIComponent(`messages(${closed ? "labelIds," : ""}${fields})`)}`)).messages as Array<RawMessage & Labelled> | undefined);
   return {
     closed,
+    drops,
     headers: async (threadId) => byMessage(await thread(threadId, `format=metadata&${headerParams}`, "id,internalDate,payload/headers"), headersOf),
     snippets: async (threadId) => byMessage(await thread(threadId, "format=minimal", "id,snippet"), (m) => m.snippet ?? ""),
     payloads: async (threadId) => byMessage(await thread(threadId, "format=full", "id,payload"), (m) => m.payload),

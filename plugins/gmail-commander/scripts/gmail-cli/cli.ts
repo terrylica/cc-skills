@@ -28,6 +28,7 @@ import {
   CANNOT_DOWNLOAD,
   mailboxOf,
   incompleteOf,
+  threadSourceOf,
 } from "./lib/index.ts";
 import type { SavedImage, SavedAttachment } from "./lib/types.ts";
 import { ApprovalNeededError, ClosedLabelsError, IncompleteAnswerError, PrivateListError, UNCHECKED_EXIT, PrivateMessageError, UncheckedThreadError, httpReason, loadPrivateAddresses, probeMessageId } from "./lib/private-addresses.ts";
@@ -107,17 +108,21 @@ function formatError(error: unknown): string {
 /** Exit code when mail is shown, or none is, and it is not certain that this is all. */
 const INCOMPLETE_EXIT = 8;
 
-/** Print a list. One that may not be complete says so in every form: a line, `complete: false` around the JSON, the exit code. */
-function printList(client: object, results: unknown[], asJson: boolean, print: () => void): void {
+/**
+ * Print a list. One that may not be complete says so in every form: a line, `complete: false` around the JSON, the exit
+ * code. What the drop rules left out is said in the same places, but it is no doubt about the list, so the exit code stays.
+ */
+function printList(client: Awaited<ReturnType<typeof createGmailClient>>, results: unknown[], asJson: boolean, print: () => void, noun = "message"): void {
+  const left = threadSourceOf(client).drops?.leftOut(noun);
   const why = incompleteOf(client);
   if (why) process.exitCode = INCOMPLETE_EXIT;
   if (asJson) {
-    printJson(why ? { complete: false, why, results } : results);
-    if (why) console.error(why);
+    printJson(why || left ? { ...(why ? { complete: false, why } : {}), ...(left ? { left_out: left } : {}), results } : results);
+    for (const line of [left?.why, why]) if (line) console.error(line);
     return;
   }
   print();
-  if (why) console.log(why);
+  for (const line of [left?.why, why]) if (line) console.log(line);
 }
 
 const USAGE = `
@@ -217,13 +222,22 @@ CLOSED LABELS:
   not in the mailbox, or labels cannot be read, nothing of the account is shown
   (exit 7).
 
+DROP LIST:
+  { "<GMAIL_OP_UUID>": { "route": "direct",
+      "drop": { "from": ["news@example.com"], "to": ["team@example.org"] } } }
+  Single messages from (From) or to (To, Cc, Bcc) such an address are left out,
+  not their conversation. A list says how many, and with --json it is then
+  {"left_out": {"dropped": N, "unchecked": N, "why": ...}, "results": [...]}. read
+  and draft --reply-to refuse such a message with exit 5. Mail that names the
+  address only in a delivery header is not recognised.
+
 FOLDER LIMIT:
   { "<GMAIL_OP_UUID>": { "route": "direct", "folders": ["~/projects/office"] } }
   The account works only when the program is started inside one of these folders,
   compared by the real path. Anywhere else it exits 1 and asks Gmail nothing.
 
 EXIT CODES:
-  0 ok · 1 error · 2 usage (exists) · 5 refused: private message · 6 private-address list unreadable
+  0 ok · 1 error · 2 usage (exists) · 5 refused: private message, or on the drop list · 6 private-address list unreadable
   7 not shown: the thread, or the account's closed labels, could not be checked, or
     Google wants a person's approval first
   8 the list is shown, but may not be complete: something could not be checked, or
@@ -416,6 +430,8 @@ async function main() {
           printProgress
         );
         console.error(`Exported ${emails.length} emails to ${outputPath}`);
+        const left = threadSourceOf(client).drops?.leftOut();
+        if (left) console.error(left.why);
         const why = incompleteOf(client);
         if (why) {
           console.error(why);
@@ -478,7 +494,7 @@ async function main() {
           }
           console.log("─".repeat(60));
           console.log(`\n${drafts.length} draft(s)`);
-        });
+        }, "draft");
         break;
       }
 

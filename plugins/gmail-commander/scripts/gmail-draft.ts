@@ -140,7 +140,7 @@
  * 6 private-address list unreadable · 7 --reply-to a thread that could not be checked, no draft made.
  */
 
-import { describe as describeDraft, findLingering, listDraftMeta, withoutPrivateThreads } from "./lingering-drafts.ts";
+import { describe as describeDraft, droppedLine, findLingering, listDraftMeta, withoutPrivateThreads } from "./lingering-drafts.ts";
 import {
   PRIVATE_LIST_EXIT,
   PrivateMessageError,
@@ -165,7 +165,8 @@ import {
 import { getTokenPath } from "./gmail-cli/lib/config.ts";
 import { RouteCannotError, oldDraftStays, openMcpMailbox, type McpMailbox } from "./gmail-cli/lib/google-mcp.ts";
 import { ClosedLabels } from "./gmail-cli/lib/closed-labels.ts";
-import { RouteConfigError, closedLabelsOf, routeOf } from "./gmail-cli/lib/route.ts";
+import { DROP_HEADERS, DropRules } from "./gmail-cli/lib/drop-rules.ts";
+import { RouteConfigError, closedLabelsOf, dropsOf, routeOf } from "./gmail-cli/lib/route.ts";
 import { GITHUB_LOGIN, GITHUB_REPO_SLUG, prepareGithubLinks } from "./github-links.ts";
 import { bodyBlockLines, findBulletedGreetings, findListProblems, isQuoteBlock, listItemFlags, QUOTE_LINE_PATTERN } from "./body-lists.ts";
 import { addGoogleAuthuser, GOOGLE_AUTHUSER_EMAIL } from "./google-authuser.ts";
@@ -411,7 +412,8 @@ export async function connect(account: string, list: PrivateAddresses | null): P
   }
   const call: Call = (path, method, body) => api(at, path, method, body);
   const names = closedLabelsOf(account);
-  return { call, source: restThreadSource(call, names.length > 0 ? new ClosedLabels(names, labelAnswers(call)) : undefined) };
+  const drops = dropsOf(account);
+  return { call, source: restThreadSource(call, names.length > 0 ? new ClosedLabels(names, labelAnswers(call)) : undefined, drops && new DropRules(drops)) };
 }
 
 // ── body conversion ──
@@ -1594,18 +1596,17 @@ if (import.meta.main) {
   let inheritedTo: string | undefined;
   if (args.replyTo) {
     // Refuse to reply into a private thread, decided from its metadata before the parent is read.
-    try {
-      await assertMessageNotPrivate(source, args.replyTo, privateList, checks);
-    } catch (e) {
+    const refused = (e: unknown): never => {
       if (!(e instanceof PrivateMessageError || e instanceof UncheckedThreadError)) throw e;
       console.error(e.message);
       process.exit(e.exitCode);
-    }
+    };
+    await assertMessageNotPrivate(source, args.replyTo, privateList, checks).catch(refused);
     const m = await call(
-      `messages/${args.replyTo}?format=metadata&metadataHeaders=Message-ID&metadataHeaders=References&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=Reply-To`,
+      `messages/${args.replyTo}?format=metadata&metadataHeaders=Message-ID&metadataHeaders=References&metadataHeaders=Subject&metadataHeaders=Reply-To&${DROP_HEADERS.map((h) => `metadataHeaders=${h}`).join("&")}`,
     );
     const hs = Object.fromEntries(((m.payload as { headers: Array<{ name: string; value: string }> }).headers ?? []).map((h) => [h.name.toLowerCase(), h.value]));
-    await assertStillOpen(source, m, privateList);
+    await assertStillOpen(source, m, privateList).catch(refused);
     threadId = m.threadId as string;
     mailbox?.answering(args.replyTo);
     inReplyTo = hs["message-id"];
@@ -1730,7 +1731,7 @@ if (import.meta.main) {
   let related: ReturnType<typeof findLingering>["related"] = [];
   let lingeringError: string | null = null;
   try {
-    const all = await listDraftMeta(call, 8, privateList);
+    const all = await listDraftMeta(call, 8, privateList, source.drops);
     // Compare the draft as Gmail STORED it, not as it was asked for: Gmail rewrites a From that is
     // not one of the account's send-as aliases to the account's own address (measured 2026-11-21),
     // and the earlier versions were stored the same way.
@@ -1740,7 +1741,9 @@ if (import.meta.main) {
     const raw = findLingering(stored, all.filter((d) => d.id !== args.replace));
     // Only drafts outside private threads are ever printed or deleted; the rest are counted.
     const found = { superseded: await withoutPrivateThreads(raw.superseded, screenThreads), related: await withoutPrivateThreads(raw.related, screenThreads) };
-    const withheld = all.filter((d) => d.private && d.id !== stored.id).length + raw.superseded.length - found.superseded.length + raw.related.length - found.related.length;
+    const dropped = all.filter((d) => d.dropped && d.id !== stored.id).length;
+    if (dropped > 0) console.error(droppedLine(dropped) + " They are neither listed nor pruned here.");
+    const withheld = all.filter((d) => d.private && !d.dropped && d.id !== stored.id).length + raw.superseded.length - found.superseded.length + raw.related.length - found.related.length;
     if (withheld > 0) console.error(withheldLine(withheld, "draft", !!source.closed) + " They are neither listed nor pruned here.");
     related = found.related;
     if (args.pruneSuperseded && mailbox) {
@@ -1751,7 +1754,7 @@ if (import.meta.main) {
         await call(`drafts/${d.id}`, "DELETE");
         pruned.push(d.id);
       }
-      const left = new Set((await listDraftMeta(call, 8, privateList)).map((d) => d.id));
+      const left = new Set((await listDraftMeta(call, 8, privateList, source.drops)).map((d) => d.id));
       superseded = found.superseded.filter((d) => left.has(d.id));
     } else {
       superseded = found.superseded;

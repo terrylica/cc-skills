@@ -25,6 +25,10 @@
  *
  *   { "my-work-account": { "route": "direct", "folders": ["~/projects/office"] } }
  *
+ * and drop rules: single messages from or to these addresses are left out, and counted (drop-rules.ts):
+ *
+ *   { "my-work-account": { "route": "direct", "drop": { "from": ["news@example.com"], "to": ["team@example.org"] } } }
+ *
  * GMAIL_ROUTES_FILE names a further file, for a deployment. For an account that both name, its route and its limit count
  * there, and what closes mail counts from both: no variable switches off a setting of the standard file.
  *
@@ -37,6 +41,8 @@ import { readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { getTokenPath } from "./config.ts";
+import type { DropSetting } from "./drop-rules.ts";
+import { BARE_ADDRESS } from "./private-addresses.ts";
 import { standardFile } from "./standard-folder.ts";
 
 export const ROUTES = ["direct", "google-mcp"] as const;
@@ -54,6 +60,8 @@ interface Setting {
   limit: number;
   /** Names of labels, as Gmail writes them. */
   closed: readonly string[];
+  /** Addresses whose single messages are left out. */
+  drop?: DropSetting | undefined;
   /** The folders that the account is limited to; none: it works everywhere. */
   folders?: readonly string[] | undefined;
   /** On google-mcp: what the account says it is. */
@@ -98,16 +106,26 @@ function startedInside(folders: readonly string[]): boolean {
   });
 }
 
+function dropOf(v: unknown): DropSetting | undefined {
+  if (typeof v !== "object" || v === null || Array.isArray(v)) return undefined;
+  const { from, to, ...more } = v as { from?: unknown; to?: unknown };
+  const given = [from, to].filter((x) => x !== undefined);
+  if (given.length === 0 || Object.keys(more).length > 0 || !given.every((x) => isFilled(x) && x.every((a) => BARE_ADDRESS.test(a)))) return undefined;
+  return { from: (from as string[] | undefined) ?? [], to: (to as string[] | undefined) ?? [] };
+}
+
 function settingOf(v: unknown): Setting | undefined {
   if (ROUTES.includes(v as Route)) return { route: v as Route, limit: DAY_LIMIT, closed: [] };
   if (typeof v !== "object" || v === null || Array.isArray(v)) return undefined;
-  const { route, requests_a_day: limit, closed_labels: closed, mailbox: kind, folders, ...more } = v as { mailbox?: unknown; folders?: unknown; route?: unknown; requests_a_day?: unknown; closed_labels?: unknown };
-  if (!ROUTES.includes(route as Route) || [limit, closed, kind, folders].every((x) => x === undefined) || Object.keys(more).length > 0) return undefined;
+  const { route, requests_a_day: limit, closed_labels: closed, mailbox: kind, folders, drop: dropped, ...more } = v as { mailbox?: unknown; drop?: unknown; folders?: unknown; route?: unknown; requests_a_day?: unknown; closed_labels?: unknown };
+  if (!ROUTES.includes(route as Route) || [limit, closed, kind, folders, dropped].every((x) => x === undefined) || Object.keys(more).length > 0) return undefined;
   if (limit !== undefined && (route !== "google-mcp" || !Number.isSafeInteger(limit) || (limit as number) < LEAST_LIMIT)) return undefined;
   if (kind !== undefined && (route !== "google-mcp" || !KINDS.includes(kind as MailboxKind))) return undefined;
   if (closed !== undefined && !isFilled(closed)) return undefined;
   if (folders !== undefined && !(isFilled(folders) && folders.every(isFolder))) return undefined;
-  return { route: route as Route, limit: (limit as number | undefined) ?? DAY_LIMIT, closed: (closed as string[] | undefined) ?? [], kind: kind as MailboxKind | undefined, folders: folders as string[] | undefined };
+  const drop = dropOf(dropped);
+  if (dropped !== undefined && !drop) return undefined;
+  return { route: route as Route, drop, limit: (limit as number | undefined) ?? DAY_LIMIT, closed: (closed as string[] | undefined) ?? [], kind: kind as MailboxKind | undefined, folders: folders as string[] | undefined };
 }
 
 type Routes = Record<string, Setting>;
@@ -133,7 +151,7 @@ function readFile(path: string, set: boolean): Routes {
     if (seen.has(account.toLowerCase())) throw new RouteConfigError(`${path}: names ${account} twice, with other capitals`);
     seen.add(account.toLowerCase());
     const setting = settingOf(route);
-    if (!setting) throw new RouteConfigError(`${path}: the route of ${account} must be one of: ${ROUTES.join(", ")}; or {"route": "google-mcp", "requests_a_day": N} with a whole number from ${LEAST_LIMIT} up; or {"route": ..., "closed_labels": ["name of a label", ...]}; or {"route": ..., "folders": ["/a/folder", "~/another"]}; or {"route": "google-mcp", "mailbox": "personal"}, or "workspace"`);
+    if (!setting) throw new RouteConfigError(`${path}: the route of ${account} must be one of: ${ROUTES.join(", ")}; or {"route": "google-mcp", "requests_a_day": N} with a whole number from ${LEAST_LIMIT} up; or {"route": ..., "closed_labels": ["name of a label", ...]}; or {"route": ..., "drop": {"from": ["a@example.com"], "to": [...]}}; or {"route": ..., "folders": ["/a/folder", "~/another"]}; or {"route": "google-mcp", "mailbox": "personal"}, or "workspace"`);
     out[account] = setting;
   }
   return out;
@@ -146,7 +164,7 @@ function readRoutes(): { named: Routes | undefined; standard: Routes } {
 }
 
 /** Whether an account differs from one that the file does not name. */
-const isSpecial = (s: Setting) => s.route === "google-mcp" || s.closed.length > 0 || s.folders !== undefined;
+const isSpecial = (s: Setting) => s.route === "google-mcp" || s.closed.length > 0 || s.folders !== undefined || s.drop !== undefined;
 
 function settingIn(routes: Routes, account: string): Setting | undefined {
   if (Object.hasOwn(routes, account)) return routes[account];
@@ -165,13 +183,17 @@ function settingFor(account: string): Setting | undefined {
   }
   if (!first || !always) return first ?? always;
   // What the mailbox is decides whether a list may be called complete, so the owner's own file says it.
-  return { ...first, closed: [...new Set([...always.closed, ...first.closed])], kind: always.kind };
+  const drop = first.drop && always.drop ? { from: [...always.drop.from, ...first.drop.from], to: [...always.drop.to, ...first.drop.to] } : (always.drop ?? first.drop);
+  return { ...first, drop, closed: [...new Set([...always.closed, ...first.closed])], kind: always.kind };
 }
 
 export const routeOf = (account: string): Route => settingFor(account)?.route ?? "direct";
 
 /** The labels of this account whose conversations are never shown. */
 export const closedLabelsOf = (account: string): readonly string[] => settingFor(account)?.closed ?? [];
+
+/** The addresses whose single messages this account leaves out. */
+export const dropsOf = (account: string): DropSetting | undefined => settingFor(account)?.drop;
 
 /** What kind of mailbox this account says it is; undefined when it does not say it. */
 export const mailboxKindOf = (account: string): MailboxKind | undefined => settingFor(account)?.kind;

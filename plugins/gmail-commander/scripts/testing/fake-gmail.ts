@@ -122,9 +122,10 @@ export function startFakeGmail(defaults: { subject: string; date: number }) {
     stop: () => server.stop(true),
   };
 
-  const shape = (m: Msg, format: string, fields: string | null = null): Json => {
+  /** `named`: the headers a request asks for; Gmail sends no other then. */
+  const shape = (m: Msg, format: string, fields: string | null = null, named: string[] = []): Json => {
     const text = m.html ?? m.body ?? defaults.subject;
-    const headers = (m.payload?.headers as Json[] | undefined) ?? [
+    const every = (m.payload?.headers as Json[] | undefined) ?? [
       { name: "From", value: m.from ?? "Ann <ann@example.net>" },
       { name: "To", value: m.to ?? "me@example.net" },
       { name: "Subject", value: m.subject ?? defaults.subject },
@@ -133,6 +134,8 @@ export function startFakeGmail(defaults: { subject: string; date: number }) {
       ...(m.cc ? [{ name: "Cc", value: m.cc }] : []),
       ...Object.entries(m.more ?? {}).map(([name, value]) => ({ name, value })),
     ];
+    const wanted = new Set(named.map((n) => n.toLowerCase()));
+    const headers = format === "metadata" && wanted.size > 0 ? every.filter((h) => wanted.has(h.name.toLowerCase())) : every;
     const content = m.payload ?? { mimeType: m.html ? "text/html" : "text/plain", body: { size: Buffer.byteLength(text), data: Buffer.from(text).toString("base64url") } };
     return {
       id: m.id,
@@ -155,18 +158,19 @@ export function startFakeGmail(defaults: { subject: string; date: number }) {
       return { id: `r${n}`, message: { id: msg.id, threadId: msg.thread } };
     }
     const fields = query.get("fields");
+    const named = query.getAll("metadataHeaders");
     if (kind === "labels") return { labels: g.labels };
     if (kind === "drafts") {
       const drafts = g.drafts.map((d) => ({ id: d.id, message: { id: d.msg.id, threadId: d.msg.thread ?? "t" } }));
       if (!id) return { drafts };
       const d = g.drafts.find((x) => x.id === id);
-      return d ? { id, message: shape(d.msg, format) } : null;
+      return d ? { id, message: shape(d.msg, format, null, named) } : null;
     }
-    if (kind === "threads") return { messages: all().filter((m) => (m.thread ?? "t") === id).map((m) => shape(m, format, fields)) };
+    if (kind === "threads") return { messages: all().filter((m) => (m.thread ?? "t") === id).map((m) => shape(m, format, fields, named)) };
     if (kind === "messages" && !id) return { messages: g.msgs.filter((m) => (!rfc || m.id === rfc) && (query.get("labelIds") !== "SENT" || m.labels?.includes("SENT"))).map((m) => ({ id: m.id, threadId: m.thread ?? "t" })) };
     if (rest[0] === "attachments") return { data: Buffer.from(g.files[rest[1]!] ?? "").toString("base64url") };
     const m = all().find((x) => x.id === id);
-    return m ? shape(m, format, fields) : null;
+    return m ? shape(m, format, fields, named) : null;
   };
 
   const server = Bun.serve({

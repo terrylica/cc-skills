@@ -265,7 +265,11 @@ $GMAIL_CLI draft-update <draft_id> --to "user@example.com" --from "me@example.co
   --subject "Same subject" --body-file ./revised-body.txt
 ```
 
-### Folder limit
+### Drop list
+
+An account can name senders and recipients whose single messages are left out, not their conversation: `"drop": { "from": ["news@example.com"], "to": ["team@example.org"] }` in `~/.claude/tools/gmail-routes.json`. A list then says how many it left out, and with `--json` it is `{"left_out": {"dropped": N, "unchecked": N, "why": "..."}, "results": [...]}` instead of a plain array. **Never report such a list as "nothing new"**: say that N messages were left out. A read of such a message ends with exit 5. Details and limits: [drop-list.md](../../docs/drop-list.md).
+
+## Folder limit
 
 An account can be limited to folders in `~/.claude/tools/gmail-routes.json`: `{ "my-work-account": { "route": "direct", "folders": ["~/projects/office"] } }`. Every program then works for it only when it is started inside one of them, links followed on both sides. Anywhere else it exits 1, says so without naming a folder, and asks Gmail nothing. Do not change the folder to get around it: tell the person that the account is not meant for this place. Folders are written in full or with `~/`; one that does not exist opens nothing. It is a rule about where a program is started, not a lock.
 

@@ -14,6 +14,7 @@
 
 import type { gmail_v1 } from "@googleapis/gmail";
 import { basename } from "node:path";
+import { DROP_HEADERS } from "./drop-rules.ts";
 import { splitInlineQuotes } from "./inline-quotes.ts";
 import {
   assertMessageNotPrivate,
@@ -485,7 +486,7 @@ export async function createDraft(
       userId: "me",
       id: options.replyToMessageId,
       format: "metadata",
-      metadataHeaders: ["Message-ID", "References", "To", "Cc", "Delivered-To"],
+      metadataHeaders: ["Message-ID", "References", "Delivered-To", ...DROP_HEADERS],
     });
     await assertStillOpen(src, original.data, list);
     threadId = original.data.threadId ?? undefined;

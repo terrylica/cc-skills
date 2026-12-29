@@ -53,7 +53,8 @@
 import type { gmail_v1 } from "@googleapis/gmail";
 import { DayCount, McpClient, ToolRefusedError, type Tool } from "./google-mcp-client.ts";
 import { ClosedLabels } from "./closed-labels.ts";
-import { headerOf, readMime, type MimeFile, type MimeMessage } from "./mime.ts";
+import { DropRules } from "./drop-rules.ts";
+import { headerOf, plainAddresses, readMime, recipientsOf, type MimeFile, type MimeMessage } from "./mime.ts";
 import {
   ChangedError,
   ClosedLabelError,
@@ -78,7 +79,7 @@ import {
   type ThreadVerdict,
   visiblyPrivate,
 } from "./private-addresses.ts";
-import { closedLabelsOf, dayLimitOf, mailboxKindOf, type MailboxKind } from "./route.ts";
+import { closedLabelsOf, dayLimitOf, dropsOf, mailboxKindOf, type MailboxKind } from "./route.ts";
 import { VerdictStore, type ClearEntry } from "./verdict-store.ts";
 
 /** A message that Google's search does not find counts as not in the mailbox only when its answers are at least this old and their conversation is found. Measured live on 2026-12-28: 1.3 seconds. */
@@ -113,10 +114,6 @@ const objects = (v: unknown): Json[] => {
   if (!Array.isArray(v) || v.some((x) => typeof x !== "object" || x === null)) throw new IncompleteAnswerError();
   return v as Json[];
 };
-const plainAddresses = (v: string): string[] => (v.match(/[^\s<>,;:"'()[\]]+@[^\s<>,;:"'()[\]]+/g) ?? []).map((a) => a.toLowerCase());
-/** The addresses of a recipient header, without any that only a display name mentions. */
-const recipientsOf = (v: string): string[] =>
-  v.replace(/"(?:[^"\\]|\\.)*"/g, "").split(",").flatMap((one) => plainAddresses(/<([^<>]+)>/.exec(one)?.[1] ?? one));
 const flat = (s: string) => s.replace(/\s+/g, " ").trim();
 /** Whether Google says, anywhere in an answer, that it left something out. */
 const omits = (v: unknown): boolean => typeof v === "object" && v !== null && (Object.hasOwn(v, "omittedContent") || Object.values(v).some(omits));
@@ -158,6 +155,8 @@ export interface MailboxOptions {
   store?: VerdictStore | undefined;
   /** Those of the mailbox that a second check belongs to, so that the labels are asked for once in a run. */
   closed?: ClosedLabels | undefined;
+  /** The messages of the account that are left out one by one. */
+  drops?: DropRules | undefined;
   /** What the account says it is. Anything but "personal" counts as one where Google can leave out mail unsaid. */
   kind?: MailboxKind | undefined;
 }
@@ -199,6 +198,7 @@ export class McpMailbox {
     this.#closed = options.closed ?? (names.length > 0 ? new ClosedLabels(names, { all: (again) => this.#labels(again), sent: () => this.#sentThread() }) : undefined);
     this.source = {
       closed: this.#closed,
+      drops: options.drops,
       slots: Number.POSITIVE_INFINITY, // the client limits its requests itself
       headers: async (threadId) => new Map((await this.#thread(threadId)).map((m) => [m.id, this.#screened(m)])),
       unseen: (threadId) => this.#unseen(threadId),
@@ -937,7 +937,8 @@ export const mailboxOf = (client: object): McpMailbox | undefined => MAILBOXES.g
 /** The mailbox of an account on the `google-mcp` route; `token` is the plugin's own sign-in. */
 export function openMcpMailbox(account: string, token: () => Promise<string>, addresses: PrivateAddresses | null): McpMailbox {
   const list = withClosedLabels(addresses, closedLabelsOf(account));
-  return new McpMailbox({ client: new McpClient({ token, day: new DayCount(account, undefined, undefined, dayLimitOf(account)) }), list, store: list ? new VerdictStore(account, list) : undefined, kind: mailboxKindOf(account) });
+  const drops = dropsOf(account);
+  return new McpMailbox({ client: new McpClient({ token, day: new DayCount(account, undefined, undefined, dayLimitOf(account)) }), list, store: list ? new VerdictStore(account, list) : undefined, kind: mailboxKindOf(account), drops: drops && new DropRules(drops) });
 }
 
 /** Whether messageCount says that the messages in an answer are all, and that there is no draft. */
