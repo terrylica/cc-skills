@@ -6,13 +6,15 @@
  * a reason to ask less. A file that is missing, damaged, too old or from another list or other rules counts as empty
  * as a whole, and then every conversation is checked in full.
  *
+ * The folder carries a CACHEDIR.TAG, so that backup programs which know it (restic with --exclude-caches) leave it out.
+ *
  * - `clear`: the check ended in clear while the conversation held exactly these messages and no draft. Google never
  *   changes a received message under its id, so what its hidden headers said still holds.
  * - `hidden`: the conversation was private. `unseen`: it holds a file below mail from before a cut-off, so it cannot be
  *   checked, and a list without it is not complete. Both last. Used for lists only, and only to leave it out.
  */
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { PrivateAddresses } from "./private-addresses.ts";
@@ -37,6 +39,8 @@ export const KEEP_DAYS = 30;
 /** The newest entries that are kept. */
 export const KEEP_ENTRIES = 3000;
 const DAY_MS = 86_400_000;
+/** The first 43 bytes that make a CACHEDIR.TAG valid (https://bford.info/cachedir/). */
+const CACHE_SIGNATURE = "Signature: 8a477f597d28d172789f06886806bc55";
 
 const ID = /^[\w-]{1,64}$/;
 const HELD = /^[\w-]{1,64}(?:[ \n][\w-]{1,64})*$/;
@@ -65,7 +69,20 @@ export class VerdictStore {
   ) {
     this.#path = join(dir, `${sha(account).slice(0, 32)}.json`);
     this.#key = sha(JSON.stringify([RULES_VERSION, list]));
+    if (existsSync(dir)) {
+      try {
+        this.#tag();
+      } catch {
+        // Tried again before anything is written.
+      }
+    }
     this.#known = this.#read();
+  }
+  /** Marks the folder as a cache, unless a valid tag is there. */
+  #tag(): void {
+    const path = join(this.dir, "CACHEDIR.TAG");
+    if (existsSync(path) && readFileSync(path, "latin1").startsWith(CACHE_SIGNATURE)) return;
+    writeFileSync(path, `${CACHE_SIGNATURE}\n# Verdicts of earlier checks of gmail-commander. They can be deleted at any time and belong in no backup.\n`, { mode: 0o600 });
   }
 
   /** The entries on disk that still count; none when anything about the file is not as it was written. */
@@ -108,6 +125,7 @@ export class VerdictStore {
     try {
       mkdirSync(this.dir, { recursive: true, mode: 0o700 });
       writeFileSync(join(this.dir, ".gitignore"), "*\n", { mode: 0o600 });
+      this.#tag();
       const mine = `${this.#path}.${process.pid}`;
       writeFileSync(mine, JSON.stringify({ key: this.#key, sum: sha(JSON.stringify(kept)), threads: kept }), { mode: 0o600 });
       renameSync(mine, this.#path);

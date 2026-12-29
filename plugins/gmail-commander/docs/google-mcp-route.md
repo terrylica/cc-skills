@@ -67,7 +67,7 @@ The private-address rules are not copied. `ThreadSource` has optional steps for 
 
 ### Verdicts of earlier runs
 
-`~/.claude/tools/gmail-mcp-verdicts/` holds one file for each account, named by a hash of the account's name. It keeps what a full check found, for at most 30 days from that check, by the clock at the moment of use; an entry from a day still to come does not count either. It holds Gmail's opaque ids, the words `hidden`, `unseen` and `gone`, and days, never an address, subject, text or Message-ID. The mode is 0600 and the folder has its own `.gitignore`. The whole file counts only for exactly the same private-address list and the same version of the rules; a file that is missing, damaged or for something else counts as empty. Then the next run costs as much as a first one, and nothing else happens.
+`~/.claude/tools/gmail-mcp-verdicts/` holds one file for each account, named by a hash of the account's name. It keeps what a full check found, for at most 30 days from that check, by the clock at the moment of use; an entry from a day still to come does not count either. It holds Gmail's opaque ids, the words `hidden`, `unseen` and `gone`, and days, never an address, subject, text or Message-ID. The mode is 0600 and the folder has its own `.gitignore`. It also has a `CACHEDIR.TAG` ([the standard signature](https://bford.info/cachedir/)), written whenever the folder is made or used without a valid one, so that backup programs which know it leave the folder out: `restic backup --exclude-caches`. A program that does not know the tag needs the folder on its own list of exclusions. The whole file counts only for exactly the same private-address list and the same version of the rules; a file that is missing, damaged or for something else counts as empty. Then the next run costs as much as a first one, and nothing else happens.
 
 **A stored `clear`** saves the full check of a conversation without a draft when all of this holds now:
 
@@ -77,6 +77,10 @@ The private-address rules are not copied. `ThreadSource` has optional steps for 
 4. Everything that is shown comes from that same answer and passes every rule that needs no request. **The stored verdict stands only for the headers this answer does not show, and for the links.** A message that is read by its id is read whole.
 
 Anything else means a full check; after a change during the check it is the one fresh check. A `clear` that did not find a mail it answers (`gone`) counts only until the end of its day (UTC), because that mail can lie in Spam. Asking in full in every run would cost 5 to 30 requests more for a list (70 instead of 40 for ten such conversations) and would find nothing that point 3 does not find. **A stored `hidden`** is used for lists only, to leave a private conversation out without asking, and `unseen` does the same for one with a file below mail from before a cut-off, which makes the list incomplete. Both last. One that holds a draft, or leads to one, is checked each time, because the draft can be the reason and goes away. The list says "an earlier check hid the conversation", and reading one of its messages checks in full and says why. A failure is never stored.
+
+**An entry counts 30 days from the check that wrote it, never from its last use.** Using a stored verdict does not write it anew; only a new full check does.
+
+**When a sign-in is removed for good, its store file is deleted the same day.** The file name is the start of a hash of the account's name: `rm ~/.claude/tools/gmail-mcp-verdicts/$(printf %s '<account>' | shasum -a 256 | cut -c1-32).json`. To delete the whole folder is safe too; the next runs only cost more requests.
 
 `RULES_VERSION` is a hash over the files that hold the rules. A test fails when one of them changed and the version did not, so a stored verdict never outlives the rule that made it.
 
