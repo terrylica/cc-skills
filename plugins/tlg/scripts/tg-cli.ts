@@ -981,7 +981,16 @@ async function handleSendFile({ profile, pos, flags, outside, checked, asking }:
       }
       // Uploaded here and not by sendFile: from 20 MiB on, sendFile reads a Buffer from its path, and it has none. A File
       // is always read from memory.
-      upload = await client.uploadFile({ file: new File([bytes], name), workers: 1 });
+      // Each part leaves copies behind (serialised, encrypted); collected on the way, a 50 MiB file stays far below the
+      // 400 MB a gate allows this program.
+      let part = 0;
+      const onProgress = () => {
+        part += 1;
+        if (part % 64 === 0) {
+          Bun.gc(true);
+        }
+      };
+      upload = await client.uploadFile({ file: new File([bytes], name), workers: 1, onProgress });
     }
     const out = caption ? await outgoing(client, caption, mode) : undefined;
     asking();
