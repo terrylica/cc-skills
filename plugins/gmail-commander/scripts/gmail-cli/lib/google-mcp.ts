@@ -79,7 +79,7 @@ import {
   type ThreadVerdict,
   visiblyPrivate,
 } from "./private-addresses.ts";
-import { closedLabelsOf, dayLimitOf, dropsOf, mailboxKindOf, type MailboxKind } from "./route.ts";
+import { PERMISSION_DAYS, closedLabelsOf, completeByDate, dayLimitOf, dropsOf, mailboxKindOf, type MailboxKind } from "./route.ts";
 import { VerdictStore, type ClearEntry } from "./verdict-store.ts";
 
 /** A message that Google's search does not find counts as not in the mailbox only when its answers are at least this old and their conversation is found. Measured live on 2026-12-28: 1.3 seconds. */
@@ -159,6 +159,8 @@ export interface MailboxOptions {
   drops?: DropRules | undefined;
   /** What the account says it is. Anything but "personal" counts as one where Google can leave out mail unsaid. */
   kind?: MailboxKind | undefined;
+  /** What a person wrote about the lists of a Workspace account. It is about lists only: no check rests on it. */
+  byDate?: ReturnType<typeof completeByDate>;
 }
 
 export class McpMailbox {
@@ -807,7 +809,9 @@ export class McpMailbox {
     const why = [
       ...(this.#o.client.approvalNeeded ? ["Google wants a person's approval before an agent reads a part of this mail, and that part is missing."] : []),
       ...(this.#omitted === undefined ? [] : [`Google left out ${this.#omitted > 0 ? `at least ${this.#omitted} more conversation${this.#omitted === 1 ? "" : "s"}` : "conversations"} by its own filters.`]),
-      ...(this.#o.kind === "workspace" ? ["On a Workspace account Google can leave out mail from outside the organisation without saying so, so it is not certain that this is complete."] : []),
+      ...(this.#o.kind === "workspace" && this.#o.byDate !== "yes" ? ["On a Workspace account Google can leave out mail from outside the organisation without saying so, so it is not certain that this is complete."] : []),
+      ...(this.#o.byDate === "over" ? ["The date in lists_complete_until is over."] : []),
+      ...(this.#o.byDate === "too far" ? [`The date in lists_complete_until does not count, because it is more than ${PERMISSION_DAYS} days away, longer than Google keeps a permission.`] : []),
       ...(this.#o.kind === undefined ? ['This account does not say what it is, so it is not certain that this is complete. The owner has to add "mailbox": "personal" or "mailbox": "workspace" to it in gmail-routes.json.'] : []),
     ];
     return why.length > 0 ? why.join(" ") : undefined;
@@ -938,7 +942,7 @@ export const mailboxOf = (client: object): McpMailbox | undefined => MAILBOXES.g
 export function openMcpMailbox(account: string, token: () => Promise<string>, addresses: PrivateAddresses | null): McpMailbox {
   const list = withClosedLabels(addresses, closedLabelsOf(account));
   const drops = dropsOf(account);
-  return new McpMailbox({ client: new McpClient({ token, day: new DayCount(account, undefined, undefined, dayLimitOf(account)) }), list, store: list ? new VerdictStore(account, list) : undefined, kind: mailboxKindOf(account), drops: drops && new DropRules(drops) });
+  return new McpMailbox({ client: new McpClient({ token, day: new DayCount(account, undefined, undefined, dayLimitOf(account)) }), list, store: list ? new VerdictStore(account, list) : undefined, kind: mailboxKindOf(account), byDate: completeByDate(account), drops: drops && new DropRules(drops) });
 }
 
 /** Whether messageCount says that the messages in an answer are all, and that there is no draft. */

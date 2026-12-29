@@ -30,6 +30,7 @@ import {
   incompleteOf,
   threadSourceOf,
 } from "./lib/index.ts";
+import { approve } from "./lib/approval.ts";
 import type { SavedImage, SavedAttachment } from "./lib/types.ts";
 import { ApprovalNeededError, ClosedLabelsError, IncompleteAnswerError, PrivateListError, UNCHECKED_EXIT, PrivateMessageError, UncheckedThreadError, httpReason, loadPrivateAddresses, probeMessageId } from "./lib/private-addresses.ts";
 
@@ -133,6 +134,9 @@ USAGE:
 
 COMMANDS:
   auth              Complete browser consent for GMAIL_OP_UUID (or confirm its token works)
+  approve [query]   Show Google's question whether an agent may read this mail, to a
+                    person at a terminal, and pass on their answer. Only for accounts
+                    on Google's connection; see APPROVAL
   list              List recent emails
   search <query>    Search emails using Gmail query syntax
   read <id>         Read a specific email with full body
@@ -213,6 +217,15 @@ TWO ROUTES:
   Google allows 5,000 requests a day, or what gmail-routes.json names for the
   account; the CLI stops before that and says so.
 
+APPROVAL:
+  On a Workspace account Google can want a person's approval before an agent reads
+  mail from outside. The other commands never ask; they end with exit 7. The owner
+  runs "gmail approve" in a terminal of their own. It shows Google's text and all
+  of Google's choices, and takes the answer from the keyboard only, with four
+  letters that change each time. It does not start in the shell of an agent.
+  At the end it says which lasting choices Google confirmed. A query names the mail
+  to ask about; without one it is the newest.
+
 CLOSED LABELS:
   gmail-routes.json can also name labels that close mail, for either route:
   { "<GMAIL_OP_UUID>": { "route": "direct", "closed_labels": ["Owner only"] } }.
@@ -246,7 +259,9 @@ EXIT CODES:
     answer is then {"complete": false, "why": ..., "results": [...]} instead of a
     plain array. Never report it as "nothing found". In gmail-routes.json such an account says "mailbox": "personal" or
     "mailbox": "workspace". Only the lists of a personal one can be complete; those
-    of a Workspace account, or of one that does not say it, always end this way.
+    of a Workspace account, or of one that does not say it, end this way. For a
+    Workspace account a person can write "lists_complete_until": "YYYY-MM-DD", once
+    a test has shown that nothing is missing; it counts for at most 90 days.
 
 ENVIRONMENT:
   GMAIL_OP_UUID     1Password item UUID for OAuth credentials (required)
@@ -328,6 +343,7 @@ async function main() {
   const asJson = values.json;
 
   try {
+    if (command === "approve") return await approve(args.join(" "));
     // Private addresses: a list file that exists but cannot be read or parsed refuses every command
     // that could show mail, before the token is touched. Each read path also screens on its own.
     if (command !== "auth" && command !== "draft-delete") loadPrivateAddresses();

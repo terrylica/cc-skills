@@ -203,7 +203,7 @@ export class ApprovalNeededError extends Error {
     super(
       byAdmin
         ? "Not shown: an administrator does not let agents read this through Google's connection. This does not say whether there is mail."
-        : "Not shown: Google wants a person's approval before an agent reads this, and this tool cannot ask for it. This does not say whether there is mail. The owner can look in Gmail.",
+        : "Not shown: Google wants a person's approval before an agent reads this, and this command does not ask for it. This does not say whether there is mail. The owner can look in Gmail, or answer Google's question with `gmail approve` in a terminal of their own.",
     );
     this.name = "ApprovalNeededError";
   }

@@ -17,6 +17,10 @@
  *
  *   { "my-personal-account": { "route": "google-mcp", "mailbox": "personal" } }
  *
+ * A list of a Workspace account counts as complete only while a person says so, up to a date:
+ *
+ *   { "my-work-account": { "route": "google-mcp", "mailbox": "workspace", "lists_complete_until": "2027-03-29" } }
+ *
  * Either route can carry closed labels: a conversation with one of them is never shown (closed-labels.ts):
  *
  *   { "my-work-account": { "route": "direct", "closed_labels": ["Owner only", "Projects/Quiet"] } }
@@ -66,7 +70,12 @@ interface Setting {
   folders?: readonly string[] | undefined;
   /** On google-mcp: what the account says it is. */
   kind?: MailboxKind | undefined;
+  /** The last day, in UTC, on which the lists of a Workspace account count as complete. */
+  completeUntil?: string | undefined;
 }
+/** Google: "Saved permissions expire automatically after 90 days" (mcp-elicitation guide, read 2026-12-29). */
+export const PERMISSION_DAYS = 90;
+const DAY_MS = 86_400_000;
 const KINDS = ["personal", "workspace"] as const;
 /** A personal Google account, or one of a Workspace organisation. */
 export type MailboxKind = (typeof KINDS)[number];
@@ -85,6 +94,7 @@ function sameSignIn(a: string, b: string): boolean {
   }
 }
 
+const isDay = (v: unknown): v is string => typeof v === "string" && /^\d{4}-\d{2}-\d{2}$/.test(v) && new Date(`${v}T00:00:00Z`).toJSON()?.slice(0, 10) === v;
 const isFilled = (v: unknown): v is string[] => Array.isArray(v) && v.length > 0 && v.every((s) => typeof s === "string" && s.trim() !== "");
 const isFolder = (f: string) => isAbsolute(f) || f.startsWith("~/");
 
@@ -117,15 +127,16 @@ function dropOf(v: unknown): DropSetting | undefined {
 function settingOf(v: unknown): Setting | undefined {
   if (ROUTES.includes(v as Route)) return { route: v as Route, limit: DAY_LIMIT, closed: [] };
   if (typeof v !== "object" || v === null || Array.isArray(v)) return undefined;
-  const { route, requests_a_day: limit, closed_labels: closed, mailbox: kind, folders, drop: dropped, ...more } = v as { mailbox?: unknown; drop?: unknown; folders?: unknown; route?: unknown; requests_a_day?: unknown; closed_labels?: unknown };
+  const { route, requests_a_day: limit, closed_labels: closed, mailbox: kind, folders, drop: dropped, lists_complete_until: until, ...more } = v as { mailbox?: unknown; lists_complete_until?: unknown; drop?: unknown; folders?: unknown; route?: unknown; requests_a_day?: unknown; closed_labels?: unknown };
   if (!ROUTES.includes(route as Route) || [limit, closed, kind, folders, dropped].every((x) => x === undefined) || Object.keys(more).length > 0) return undefined;
   if (limit !== undefined && (route !== "google-mcp" || !Number.isSafeInteger(limit) || (limit as number) < LEAST_LIMIT)) return undefined;
   if (kind !== undefined && (route !== "google-mcp" || !KINDS.includes(kind as MailboxKind))) return undefined;
   if (closed !== undefined && !isFilled(closed)) return undefined;
   if (folders !== undefined && !(isFilled(folders) && folders.every(isFolder))) return undefined;
+  if (until !== undefined && (kind !== "workspace" || !isDay(until))) return undefined;
   const drop = dropOf(dropped);
   if (dropped !== undefined && !drop) return undefined;
-  return { route: route as Route, drop, limit: (limit as number | undefined) ?? DAY_LIMIT, closed: (closed as string[] | undefined) ?? [], kind: kind as MailboxKind | undefined, folders: folders as string[] | undefined };
+  return { route: route as Route, drop, limit: (limit as number | undefined) ?? DAY_LIMIT, closed: (closed as string[] | undefined) ?? [], kind: kind as MailboxKind | undefined, completeUntil: until as string | undefined, folders: folders as string[] | undefined };
 }
 
 type Routes = Record<string, Setting>;
@@ -151,7 +162,7 @@ function readFile(path: string, set: boolean): Routes {
     if (seen.has(account.toLowerCase())) throw new RouteConfigError(`${path}: names ${account} twice, with other capitals`);
     seen.add(account.toLowerCase());
     const setting = settingOf(route);
-    if (!setting) throw new RouteConfigError(`${path}: the route of ${account} must be one of: ${ROUTES.join(", ")}; or {"route": "google-mcp", "requests_a_day": N} with a whole number from ${LEAST_LIMIT} up; or {"route": ..., "closed_labels": ["name of a label", ...]}; or {"route": ..., "drop": {"from": ["a@example.com"], "to": [...]}}; or {"route": ..., "folders": ["/a/folder", "~/another"]}; or {"route": "google-mcp", "mailbox": "personal"}, or "workspace"`);
+    if (!setting) throw new RouteConfigError(`${path}: the route of ${account} must be one of: ${ROUTES.join(", ")}; or {"route": "google-mcp", "requests_a_day": N} with a whole number from ${LEAST_LIMIT} up; or {"route": ..., "closed_labels": ["name of a label", ...]}; or {"route": ..., "drop": {"from": ["a@example.com"], "to": [...]}}; or {"route": ..., "folders": ["/a/folder", "~/another"]}; or {"route": "google-mcp", "mailbox": "personal"}, or "workspace", and then also "lists_complete_until": "YYYY-MM-DD"`);
     out[account] = setting;
   }
   return out;
@@ -184,7 +195,7 @@ function settingFor(account: string): Setting | undefined {
   if (!first || !always) return first ?? always;
   // What the mailbox is decides whether a list may be called complete, so the owner's own file says it.
   const drop = first.drop && always.drop ? { from: [...always.drop.from, ...first.drop.from], to: [...always.drop.to, ...first.drop.to] } : (always.drop ?? first.drop);
-  return { ...first, drop, closed: [...new Set([...always.closed, ...first.closed])], kind: always.kind };
+  return { ...first, drop, closed: [...new Set([...always.closed, ...first.closed])], kind: always.kind, completeUntil: always.completeUntil };
 }
 
 export const routeOf = (account: string): Route => settingFor(account)?.route ?? "direct";
@@ -197,6 +208,17 @@ export const dropsOf = (account: string): DropSetting | undefined => settingFor(
 
 /** What kind of mailbox this account says it is; undefined when it does not say it. */
 export const mailboxKindOf = (account: string): MailboxKind | undefined => settingFor(account)?.kind;
+
+/**
+ * Whether the lists of this account count as complete today by what a person wrote. Not after that day, and not when it
+ * is further away than Google keeps a permission: then nobody can have seen that it holds so long.
+ */
+export function completeByDate(account: string): "yes" | "over" | "too far" | undefined {
+  const until = settingFor(account)?.completeUntil;
+  if (!until) return undefined;
+  const left = Date.parse(until) + DAY_MS - Date.now();
+  return left <= 0 ? "over" : left > (PERMISSION_DAYS + 1) * DAY_MS ? "too far" : "yes";
+}
 
 /** Whether any account uses Google's MCP server or has settings that close something: a tool that was not told the account must then ask for it. */
 export const anySpecialAccount = (): boolean => Object.values(readRoutes()).some((routes) => Object.values(routes ?? {}).some(isSpecial));

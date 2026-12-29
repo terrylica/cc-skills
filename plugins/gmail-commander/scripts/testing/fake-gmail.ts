@@ -65,7 +65,7 @@ function mimePayload(raw: string): Json {
 /** What a test can change about the fake's MCP side; see fake-google-mcp.ts. */
 export interface McpBehaviour {
   /** Change a tool's answer, or answer with a Response of its own. */
-  change?: (tool: string, args: Record<string, any>, result: Record<string, any>, id: number) => unknown;
+  change?: (tool: string, args: Record<string, any>, result: Record<string, any>, id: number, params: Record<string, any>) => unknown;
   /** Ids of messages Google holds back: counted, not returned. */
   heldBack?: string[];
   /** What the search still knows, when it lags behind. */

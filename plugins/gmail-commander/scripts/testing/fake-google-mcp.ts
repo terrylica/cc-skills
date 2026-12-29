@@ -166,7 +166,7 @@ export async function answerMcp(g: FakeGmail, defaults: { subject: string; date:
   try {
     if (!tools[tool]) throw new Refused("unknown tool");
     const answer = tools[tool]!();
-    const changed = g.mcp.change?.(tool, args, answer, id) ?? answer;
+    const changed = g.mcp.change?.(tool, args, answer, id, params) ?? answer;
     if (changed instanceof Response) return changed;
     result = { structuredContent: changed, content: [{ type: "text", text: JSON.stringify(changed) }] };
   } catch (e) {

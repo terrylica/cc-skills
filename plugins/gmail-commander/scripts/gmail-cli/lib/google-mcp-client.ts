@@ -51,8 +51,40 @@ const ADMIN_BLOCK = "Your administrator has blocked third-party agents";
 const STATUS_WORDS = new Set(["CANCELLED", "UNKNOWN", "INVALID_ARGUMENT", "DEADLINE_EXCEEDED", "NOT_FOUND", "ALREADY_EXISTS", "PERMISSION_DENIED", "UNAUTHENTICATED", "RESOURCE_EXHAUSTED", "FAILED_PRECONDITION", "ABORTED", "OUT_OF_RANGE", "UNIMPLEMENTED", "INTERNAL", "UNAVAILABLE", "DATA_LOSS"]);
 const statusWord = (v: unknown): string => (v === undefined || v === "" ? "" : typeof v === "string" && STATUS_WORDS.has(v) ? v : "unknown");
 
+/** So many times in a row Google may ask about one call. */
+const MAX_ROUNDS = 3;
+
+export interface Choice {
+  value: string;
+  label: string;
+}
+/** Google's question to a person, in its own words. */
+export interface Question {
+  tool: Tool;
+  message: string;
+  title: string;
+  choices: Choice[];
+}
+
 type Json = Record<string, unknown>;
 const isObject = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** The one question in an answer that waits for a person, and the names under which the choice goes back. Any other form is not guessed at. */
+function questionIn(tool: Tool, result: Json): { q: Question; request: string; field: string } {
+  const requests = Object.entries(isObject(result.inputRequests) ? result.inputRequests : {});
+  const [request, asked] = requests[0] ?? [];
+  const params = isObject(asked) && asked.method === "elicitation/create" && isObject(asked.params) ? asked.params : {};
+  const schema = isObject(params.requestedSchema) && isObject(params.requestedSchema.properties) ? params.requestedSchema.properties : {};
+  const [field, form] = Object.entries(schema)[0] ?? [];
+  const values = isObject(form) && Array.isArray(form.enum) ? (form.enum as unknown[]) : [];
+  const names = isObject(form) && Array.isArray(form.enumNames) ? (form.enumNames as unknown[]) : [];
+  if (requests.length !== 1 || params.mode !== "form" || Object.keys(schema).length !== 1 || !request || !field || !isObject(form) || values.length === 0 || !values.every((v) => typeof v === "string" && v !== "")) {
+    throw new Error("Google asked in a form that this tool does not know. Nothing was answered.");
+  }
+  const text = (v: unknown) => (typeof v === "string" ? v : "");
+  // A choice without a name of its own is shown by its value.
+  return { q: { tool, message: text(params.message), title: text(form.title), choices: values.map((v, i) => ({ value: v as string, label: text(names[i]) || (v as string) })) }, request, field };
+}
 
 /** The JSON-RPC reply in a plain JSON body or in server-sent events; Google documents both. */
 export function parseReply(text: string, contentType: string, id: number): Json | undefined {
@@ -142,6 +174,13 @@ export interface McpOptions {
   token: () => Promise<string>;
   day: Pick<DayCount, "add">;
   minute?: MinuteLimit;
+  /**
+   * Shows Google's question to a person and gives back the value they chose; undefined: none. ONLY the set-up run has it
+   * (approval.ts). Without it Google is told that nobody can be asked, and refuses the call.
+   */
+  ask?: (q: Question) => Promise<string | undefined>;
+  /** Told what Google sends beside an answer, for the set-up run. */
+  meta?: (meta: unknown) => void;
   /** For the tests. */
   fetch?: typeof fetch;
 }
@@ -152,18 +191,27 @@ export class McpClient {
   /** Whether Google withheld an answer of this run for want of an approval. */
   approvalNeeded = false;
   readonly #waiting: Array<() => void> = [];
-  readonly #o: Required<McpOptions>;
+  readonly #o: McpOptions & Required<Pick<McpOptions, "minute" | "fetch">>;
   constructor(options: McpOptions) {
-    this.#o = { minute: new MinuteLimit(), fetch: (...a) => fetch(...a), ...options } as Required<McpOptions>;
+    this.#o = { minute: new MinuteLimit(), fetch: ((...a) => fetch(...a)) as typeof fetch, ...options };
   }
 
   async call(tool: Tool, args: Json): Promise<Json> {
     if (this.#running >= AT_ONCE) await new Promise<void>((r) => this.#waiting.push(r));
     else this.#running++;
     try {
-      await this.#o.minute.spend(TOOLS[tool].minute);
-      this.#o.day.add(TOOLS[tool].day);
-      return await this.#send(tool, args);
+      let answered: Json = {};
+      for (let round = 0; ; round++) {
+        await this.#o.minute.spend(TOOLS[tool].minute);
+        this.#o.day.add(TOOLS[tool].day);
+        const result = await this.#send(tool, args, answered);
+        if (result.resultType !== "input_required") return this.#answerOf(tool, result);
+        if (!this.#o.ask || round === MAX_ROUNDS) throw this.#needsApproval();
+        const { q, request, field } = questionIn(tool, result);
+        const value = await this.#o.ask(q);
+        // The same call again, with the answer and what Google wants back unchanged.
+        answered = { ...(result.requestState === undefined ? {} : { requestState: result.requestState }), inputResponses: { [request]: value === undefined ? { action: "cancel" } : { action: "accept", content: { [field]: value } } } };
+      }
     } finally {
       const next = this.#waiting.shift();
       if (next) next();
@@ -175,7 +223,8 @@ export class McpClient {
     this.approvalNeeded = true;
     return new ApprovalNeededError(byAdmin);
   }
-  async #send(tool: Tool, args: Json): Promise<Json> {
+  /** One request; its result as Google sent it, which can be a question. */
+  async #send(tool: Tool, args: Json, answered: Json): Promise<Json> {
     const id = ++this.#id;
     const res = await this.#o.fetch(GOOGLE_MCP_URL, {
       method: "POST",
@@ -197,11 +246,12 @@ export class McpClient {
         params: {
           name: tool,
           arguments: args,
+          ...answered,
           _meta: {
             "io.modelcontextprotocol/protocolVersion": PROTOCOL,
             "io.modelcontextprotocol/clientInfo": { name: "gmail-commander", version: "1" },
-            // No approval form: a call that needs a person's yes fails instead of waiting for it.
-            "io.modelcontextprotocol/clientCapabilities": {},
+            // Without a person no approval form: a call that needs a yes fails instead of waiting for it.
+            "io.modelcontextprotocol/clientCapabilities": this.#o.ask ? { elicitation: { form: {} } } : {},
           },
         },
       }),
@@ -217,9 +267,12 @@ export class McpClient {
     if (reply.error !== undefined) throw new ToolRefusedError(tool, "protocol error");
     const result = reply.result;
     if (!isObject(result)) throw new IncompleteAnswerError();
-    if (result.resultType === "input_required") throw this.#needsApproval();
+    this.#o.meta?.(result._meta);
     if (result.isError) throw this.#refusal(tool, isObject(result._meta) ? result._meta["google.com/error"] : undefined, result.content);
-    const answer = this.#contentOf(result);
+    return result;
+  }
+  #answerOf(tool: Tool, result: Json): Json {
+    const answer = contentOf(result);
     // An error can also stand where the answer belongs. Read as an answer it would be an empty one.
     const error = Object.keys(answer).find((name) => /error/i.test(name));
     if (error) throw this.#refusal(tool, answer[error], answer);
@@ -232,17 +285,19 @@ export class McpClient {
     if (code === 404 || code === 429 || (Number.isInteger(code) && (code as number) >= 500 && (code as number) < 600)) return new GmailHttpError(`Google's Gmail connection answered ${code} to ${tool}`, code as number);
     return new ToolRefusedError(tool, statusWord(status));
   }
-  #contentOf(result: Json): Json {
-    if (isObject(result.structuredContent)) return result.structuredContent;
-    // The same answer as one block of JSON text.
-    const [block, ...more] = Array.isArray(result.content) ? (result.content as unknown[]) : [];
-    if (!isObject(block) || typeof block.text !== "string" || more.length > 0) throw new IncompleteAnswerError();
-    try {
-      const v: unknown = JSON.parse(block.text);
-      if (isObject(v)) return v;
-    } catch {
-      // Not JSON: reported below like any answer that lacks what was asked for.
-    }
-    throw new IncompleteAnswerError();
+}
+
+/** What a tool answered. */
+function contentOf(result: Json): Json {
+  if (isObject(result.structuredContent)) return result.structuredContent;
+  // The same answer as one block of JSON text.
+  const [block, ...more] = Array.isArray(result.content) ? (result.content as unknown[]) : [];
+  if (!isObject(block) || typeof block.text !== "string" || more.length > 0) throw new IncompleteAnswerError();
+  try {
+    const v: unknown = JSON.parse(block.text);
+    if (isObject(v)) return v;
+  } catch {
+    // Not JSON: reported below like any answer that lacks what was asked for.
   }
+  throw new IncompleteAnswerError();
 }

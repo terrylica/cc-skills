@@ -137,7 +137,7 @@ Google offers no way to change a draft only if nobody else has just changed it, 
 
 Google can want a person's approval before an agent reads something. For a Workspace account the default for mail "owned or shared by accounts outside the organization" is "Require user approval"; for a personal account "read requests run without confirmation" ([guide](https://developers.google.com/workspace/guides/mcp-elicitation), read 2026-12-28).
 
-**Which address we call:** `/mcp/v1`, and every request says that this client cannot show an approval form (`clientCapabilities: {}`).
+**Which address we call:** `/mcp/v1`, and every request of the usual commands says that this client cannot show an approval form (`clientCapabilities: {}`). Only `gmail approve` can.
 
 | What happens | `/mcp/v1` (ours) | `/mcp/v1self` |
 | --- | --- | --- |
@@ -155,20 +155,39 @@ So the programs do this:
 - **Whatever a run could not check** makes a list incomplete in the same way, on both routes: a conversation whose messages do not match Google's count, a link or a message that could not be read, an answer in which Google left something out anywhere, or a mail with a file whose hidden headers cannot be judged, also when a stored verdict says so. Mail that a rule leaves out (a private address, NO AI, a closed label) is counted and is no reason: exit 0.
 - **An answer that is incomplete as a whole** ends with exit 7 and says that this does not tell whether there is mail.
 - **An error is an error wherever it stands**, also inside the content of an answer that calls itself complete. Of Google's words only the known status words are printed, any other as "unknown".
-- **A Workspace account, and one that does not say what it is,** always ends this way, because nothing can prove that a list is complete.
+- **A Workspace account, and one that does not say what it is,** ends this way, because nothing proves that a list is complete (the one exception: `lists_complete_until`, below).
 - **On such an account a search that finds nothing proves nothing.** With a private-address list or closed labels, a mail that answers one which is not found stays unchecked (exit 7), and the joint search is not used, so a run costs more requests.
 - **Any account** ends this way when Google sends `omittedContent`. Before, there was only a line on stderr.
 - A plain array and exit 0 mean that Google named nothing it left out, on an account that says it is a personal one. Mail that Google's security filters remove before a search is never named.
 
 The draft checks (`gmail-draft.ts`, `gmail-drafts-audit.ts`) look at the mailbox's own drafts. A refused call stops them with their own codes. They do not say that the list of drafts may be short on an account that is not a personal one.
 
-**Asking the owner (not built).** The plugin could show Google's question in a set-up run in a terminal. What it would take, roughly 150 lines with tests:
+### Asking the owner: `gmail approve`
 
-1. A command of its own, such as `gmail approve`, that refuses to run without a person at a terminal. Only its calls declare `{"elicitation": {"form": {}}}`; all others stay as they are.
-2. It makes one reading call for each tool that reads mail of others: `search_threads`, `get_thread` and `get_message`. Google answers `resultType: "input_required"` with a message, a question and the choices (`enum` and `enumNames`), or simply the result when no approval is needed.
-3. It prints Google's words, clearly marked as Google's, and the choices as numbers, and sends the same call again with the unchanged arguments, the unchanged `requestState` and the answer in `inputResponses`. A question stays open for 7 days.
+The owner can answer Google's question in a run of its own. All other commands say in every request that nobody can be asked, so they never show the question and never answer it.
 
-**It helps only with a lasting choice.** "Allow once" counts for that one call. Choices such as `ALLOW_TOOL_ALWAYS` or `ALLOW_OWNER_ALWAYS` "pre-approve matching future calls from the same agent"; Google keeps them, and the user can take them back in Workspace Studio. Whether to allow such a choice is the owner's decision. An administrator can also switch the lasting choices off, and then every call would need a person. Google's guide does not say which lasting choices it offers for reading, nor whether a pre-approved search is then complete for a client without the form; both need a live test. Without any code, an administrator can set "External data access" to "Allow" under "User review for external agents".
+```bash
+GMAIL_OP_UUID=my-work-account gmail approve            # asks about the newest mail
+GMAIL_OP_UUID=my-work-account gmail approve from:them@example.org   # or about the mail that a search finds
+```
+
+- **Only a person at a terminal can answer.** The run needs a terminal for input and output, and does not start in the shell of an agent (`CLAUDECODE` or `AI_AGENT` set). It reads no flag, variable, pipe or file. Under each question stand four letters that change every time and belong to the answer, so what was typed or piped in blindly does not count. What stays possible is an agent that drives a whole terminal, reads its screen and types; no program can tell that from a person.
+- **How an agent asks for it:** it tells the owner to run the command in a terminal that they opened. Through Orca's floating terminal, `orca-float run --no-log` keeps Google's text, which can name mail, out of the agent's output.
+- **It shows Google's text, question and every choice** in Google's order and words. Only control and direction characters are written out (`\u{1b}`), because they could change the screen. A form with anything but one list of choices is not answered.
+- **It makes the calls that the usual commands make**: `list_labels`, `search_threads`, `get_thread`, `get_message`, `list_drafts` and `get_draft`, the last ones for up to five items until Google asks. It shows no mail and makes no draft, so a question that Google might ask about `create_draft` does not come up.
+- **Confirmed means tried.** After a lasting choice the same call is made as a usual command makes it. Only when Google lets it through does the end say "confirmed by Google". Google's guide names no field for an end date; if an answer has one beside its content, it is printed, else the end says that saved permissions "expire automatically after 90 days".
+
+"Allow once" counts for that one call, so only a lasting choice helps the usual commands, and whether to allow one is the owner's decision. Google keeps the choices; the user can take them back in the settings of Workspace Studio. An administrator can switch lasting choices off, or allow "External data access" for all under "User review for external agents", which needs no run.
+
+### When a list of a Workspace account may count as complete
+
+Google's guide does not say whether a search is complete for a client that cannot ask, once the owner made a lasting choice. So such lists keep ending with exit 8 until a test with real mail has shown it. Then a person can write down until when that counts:
+
+```json
+{ "my-work-account": { "route": "google-mcp", "mailbox": "workspace", "lists_complete_until": "2027-03-29" } }
+```
+
+It counts up to and with that day (UTC), and not at all while the day is more than 90 days away, because Google keeps no permission longer. After it the lists end with exit 8 again, and the line names the setting. An `omittedContent` or a refused call still ends with exit 8. **No check rests on it**: a mail that answers one which is not found stays unchecked. For an account that the standard routes file names, only that file can say it. An agent never writes it.
 
 Not proved on a real mailbox: what a search of a client without the form returns on a Workspace account (an error, or a shorter list), and whether `messageCount` counts messages that were held back for this reason.
 
