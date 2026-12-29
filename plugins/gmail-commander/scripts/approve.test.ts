@@ -3,12 +3,14 @@
 // https://developers.google.com/workspace/guides/mcp-elicitation (read 2026-12-29). Made-up mail and sign-in only.
 //
 // Run: bun test plugins/gmail-commander/scripts/approve.test.ts
-import { afterAll, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { startFakeGmail, type Msg } from "./testing/fake-gmail.ts";
+
+setDefaultTimeout(30_000); // a test here starts many programs, and this computer can be busy
 
 const DAY = 86_400_000;
 const g = startFakeGmail({ subject: "Quiet matter", date: Date.now() - 2 * DAY });

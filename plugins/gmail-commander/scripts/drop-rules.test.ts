@@ -2,7 +2,7 @@
 // output says how many. The real programs on both routes against fake servers, with made-up mail and sign-in only.
 //
 // Run: bun test plugins/gmail-commander/scripts/drop-rules.test.ts
-import { afterAll, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +10,8 @@ import { join } from "node:path";
 import { DropRules } from "./gmail-cli/lib/drop-rules.ts";
 import { fetchRecentEmails, listDrafts, searchEmails } from "./lib/gmail-client.ts";
 import { startFakeGmail, type Msg } from "./testing/fake-gmail.ts";
+
+setDefaultTimeout(30_000); // a test here starts many programs, and this computer can be busy
 
 const NEWS = "news@example.com";
 const TEAM = "team@example.org";

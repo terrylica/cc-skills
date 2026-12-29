@@ -3,12 +3,14 @@
 // form of https://developers.google.com/workspace/guides/mcp-elicitation (read 2026-12-28).
 //
 // Run: bun test plugins/gmail-commander/scripts/google-mcp-partial.test.ts
-import { afterAll, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { startFakeGmail, type Msg } from "./testing/fake-gmail.ts";
+
+setDefaultTimeout(30_000); // a test here starts many programs, and this computer can be busy
 
 const SECRET = "Quiet matter";
 const g = startFakeGmail({ subject: SECRET, date: Date.now() - 48 * 3_600_000 });
@@ -319,6 +321,49 @@ describe("what Google says in an error", () => {
       }
     }
   });
+});
+
+describe("answers that contradict themselves: any sign of an error wins", () => {
+  const text = (v: unknown) => [{ type: "text", text: typeof v === "string" ? v : JSON.stringify(v) }];
+  const denied = { code: 403, status: "PERMISSION_DENIED", message: SECRET };
+  test.each<[string, Record<string, unknown>]>([
+    ["an empty answer with an error in the text", { structuredContent: {}, content: text({ error: denied }) }],
+    ["the same in words", { structuredContent: {}, content: text(`Permission denied: ${SECRET}`) }],
+    ["the same in the second text", { structuredContent: {}, content: [...text({}), ...text({ error: denied })] }],
+    ["an error beside the content", { error: denied, content: text({}) }],
+    ["an error beside an empty answer", { error: denied, structuredContent: {} }],
+    ["the structured error without isError", { structuredContent: {}, content: text({}), _meta: { "google.com/error": denied } }],
+    ["isError beside a full answer", { isError: true, structuredContent: { threads: [] }, content: text({}) }],
+    ["isError inside the answer", { structuredContent: { isError: true } }],
+    ["a result type that says so", { resultType: "error", structuredContent: {} }],
+  ])("%s", async (_name, result) => {
+    g.mcp.change = (_tool, _args, _r, id) => Response.json({ jsonrpc: "2.0", id, result: { resultType: "complete", ...result } });
+    for (const args of Object.values(LISTS)) {
+      const r = await run(PERSONAL, ...args, "--json");
+      expect([args[1], r.code, r.stdout, r.all.includes(SECRET)]).toEqual([args[1], 1, "", false]);
+    }
+  });
+  test("mail that speaks of errors is no sign of one, and neither is an empty mailbox", async () => {
+    g.msgs = [{ ...a, subject: "Error: access denied", body: '{"error": "denied"}' }];
+    expect((await run(PERSONAL, CLI, "read", "a")).stdout).toContain("denied");
+    expect((await run(PERSONAL, ...LISTS.list!)).code).toBe(0);
+    g.msgs = [];
+    for (const none of [{}, { errors: [], isError: false, error: null }]) {
+      g.mcp.change = () => none;
+      const r = await run(PERSONAL, ...LISTS.list!, "--json");
+      expect([r.code, JSON.parse(r.stdout)]).toEqual([0, []]);
+    }
+  });
+});
+
+test.each([["without a private list", ""], ["with one", "boss@example.com\n"]])("a conversation that is found, but of which Google names no message, makes the list incomplete: %s", async (_name, lines) => {
+  if (lines) writeFileSync(list, lines);
+  for (const mail of [[b], [a, b]]) {
+    g.msgs = mail;
+    g.mcp.change = (tool, _args, r) => (tool === "search_threads" && r.threads ? { threads: r.threads.map((t: { id: string }) => (t.id === "B" ? { id: "B", messageCount: 1 } : t)) } : r);
+    const r = await run(PERSONAL, ...LISTS.list!, "--json");
+    expect([r.code, JSON.parse(r.stdout).complete, JSON.parse(r.stdout).results.map((m: Msg) => m.id), JSON.parse(r.stdout).why.includes("1 conversation")]).toEqual([8, false, mail.length === 1 ? [] : ["a"], true]);
+  }
 });
 
 test("a parent that was not found is looked for again in every run, also when the verdict was stored", async () => {

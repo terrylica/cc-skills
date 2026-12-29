@@ -277,6 +277,20 @@ describe("the store", () => {
     const later = (days: number) => new VerdictStore("home", loadPrivateAddresses()!, () => Date.now() + days * DAY, folder);
     expect([0, 1, 29, 30].map((d) => [!!later(d).get("gone0"), !!later(d).get("whole0")])).toEqual([[true, true], [false, true], [false, true], [false, false]]);
   });
+  test("one of two named mails is found, and its file hides its Message-ID: nobody knows which, so the verdict counts for one day", async () => {
+    const parent: Msg = { id: "x", thread: "px", date: NOW - 6 * DAY, files: [file] };
+    const answer = (refs: string): Msg => ({ id: "m", thread: "m", date: NOW - 5 * DAY, refs });
+    const gone = async (mail: Msg[]) => {
+      rmSync(folder, { recursive: true, force: true });
+      g.msgs = mail;
+      expect(ids((await run(search())).out)).toContain("m");
+      return new VerdictStore("home", loadPrivateAddresses()!, undefined, folder).get("m");
+    };
+    // As Google's: the search finds it by its Message-ID, and the answer shows none.
+    expect(await gone([answer("<x@mail.example.net> <lost@mail.example.net>"), parent])).toMatchObject({ gone: true });
+    expect(await gone([answer("<x@mail.example.net> <lost@mail.example.net>"), { ...parent, files: [] }])).toMatchObject({ gone: true });
+    expect(await gone([answer("<x@mail.example.net>"), { ...parent, files: [] }])).not.toHaveProperty("gone");
+  });
   test("a stored clear is not made younger by being used", async () => {
     const soon = () => Date.now() + 20 * DAY;
     expect(await full({ now: soon })).toBe(false);

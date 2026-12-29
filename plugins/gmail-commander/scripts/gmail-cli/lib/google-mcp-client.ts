@@ -205,7 +205,7 @@ export class McpClient {
         await this.#o.minute.spend(TOOLS[tool].minute);
         this.#o.day.add(TOOLS[tool].day);
         const result = await this.#send(tool, args, answered);
-        if (result.resultType !== "input_required") return this.#answerOf(tool, result);
+        if (result.resultType !== "input_required") return contentOf(result);
         if (!this.#o.ask || round === MAX_ROUNDS) throw this.#needsApproval();
         const { q, request, field } = questionIn(tool, result);
         const value = await this.#o.ask(q);
@@ -268,15 +268,9 @@ export class McpClient {
     const result = reply.result;
     if (!isObject(result)) throw new IncompleteAnswerError();
     this.#o.meta?.(result._meta);
-    if (result.isError) throw this.#refusal(tool, isObject(result._meta) ? result._meta["google.com/error"] : undefined, result.content);
+    const error = errorIn(result);
+    if (error) throw this.#refusal(tool, error.is, [result.content, result.structuredContent]);
     return result;
-  }
-  #answerOf(tool: Tool, result: Json): Json {
-    const answer = contentOf(result);
-    // An error can also stand where the answer belongs. Read as an answer it would be an empty one.
-    const error = Object.keys(answer).find((name) => /error/i.test(name));
-    if (error) throw this.#refusal(tool, answer[error], answer);
-    return answer;
   }
   /** What a refused call throws. Of Google's own words only the known ones are kept. */
   #refusal(tool: Tool, error: unknown, said: unknown): Error {
@@ -285,6 +279,37 @@ export class McpClient {
     if (code === 404 || code === 429 || (Number.isInteger(code) && (code as number) >= 500 && (code as number) < 600)) return new GmailHttpError(`Google's Gmail connection answered ${code} to ${tool}`, code as number);
     return new ToolRefusedError(tool, statusWord(status));
   }
+}
+
+/** The value of the first entry whose name speaks of an error: `error`, `errors`, `isError: true`. */
+const errorEntry = (v: unknown): { is: unknown } | undefined => {
+  const found = isObject(v) ? Object.entries(v).find(([name, x]) => /error/i.test(name) && !!x && !(Array.isArray(x) && x.length === 0)) : undefined;
+  return found && { is: found[1] };
+};
+const parsed = (text: string): unknown => {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+};
+/** Words of a refusal. Looked for only beside an answer that is empty, so never in mail. */
+const REFUSAL = /\b(?:errors?|denied|refused|forbidden|blocked|failed|failure|unauthori[sz]ed|not (?:allowed|permitted|authori[sz]ed))\b/i;
+
+/**
+ * The error in a result, wherever it stands; any sign of one wins over an answer beside it, because read as an answer it
+ * would be an empty one. Only the outermost names are looked at: what mail says is no sign.
+ */
+function errorIn(result: Json): { is: unknown } | undefined {
+  const meta = isObject(result._meta) ? result._meta["google.com/error"] : undefined;
+  if (meta !== undefined) return { is: meta };
+  const texts = (Array.isArray(result.content) ? (result.content as unknown[]) : []).flatMap((c) => (isObject(c) && typeof c.text === "string" ? [c.text] : []));
+  // The one that says most comes first: `isError: true` alone has no code.
+  const found = [errorEntry(result.structuredContent), ...texts.map((t) => errorEntry(parsed(t))), errorEntry(result)].filter((e) => e !== undefined);
+  if (found.length > 0) return found.find((e) => isObject(e.is)) ?? found[0];
+  if (typeof result.resultType === "string" && /error/i.test(result.resultType)) return { is: undefined };
+  const empty = isObject(result.structuredContent) && Object.keys(result.structuredContent).length === 0;
+  return empty && texts.some((t) => parsed(t) === undefined && REFUSAL.test(t)) ? { is: undefined } : undefined;
 }
 
 /** What a tool answered. */

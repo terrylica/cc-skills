@@ -186,6 +186,8 @@ export class McpMailbox {
   readonly #held = new Map<string, string>();
   /** The conversations a reply link was found to lead to, by any search of this run. */
   readonly #leadsTo = new Map<string, Set<string>>();
+  /** The Message-IDs that were surely found: searched for alone, or read in a message. #leadsTo also names what may be meant. */
+  readonly #surelyFound = new Set<string>();
   /** The thread of each message a list named. */
   readonly #listed = new Map<string, string>();
   /** The conversations a list named, until they are cleared: only a list leaves one out by a stored `hidden`. */
@@ -534,6 +536,7 @@ export class McpMailbox {
       if (!this.#whole || !(await this.#searchKnowsAnswers(rfcId, threadId))) throw new ParentNotFoundError();
       return NO_SUCH_MESSAGE;
     }
+    this.#surelyFound.add(rfcId);
     this.#leadTo(rfcId, messages.map((m) => m.threadId));
     return { messages };
   }
@@ -653,6 +656,7 @@ export class McpMailbox {
       if (!held) return this.#linkedAlone(rfcId, threadId);
       rests.set(t, held);
       const messages = this.#threads.get(t) ?? [];
+      if (messages.some((m) => rfcIdOf(m) === rfcId)) this.#surelyFound.add(rfcId);
       if (messages.some((m) => !rfcIdOf(m) || rfcIdOf(m) === rfcId)) this.#leadTo(rfcId, [t]);
     }
     return NO_SUCH_MESSAGE; // none that is private: each passed, and gets its last look
@@ -722,7 +726,7 @@ export class McpMailbox {
     store.set(threadId, {
       ids: messages.map((m) => m.id).sort(),
       links: [...links].map((t) => [t, this.#held.get(t) ?? ""]),
-      ...(leaving.some((id) => !this.#leadsTo.get(id)?.size) ? { gone: true as const } : {}),
+      ...(leaving.some((id) => !this.#surelyFound.has(id)) ? { gone: true as const } : {}),
       // The first message that names an id names the fewest others.
       readers: [...new Set(leaving.map((id) => messages.find((m) => referencedIds(m.headers).includes(id))!.id))],
     });
@@ -792,6 +796,7 @@ export class McpMailbox {
       }
       for (const t of objects(r.threads)) {
         this.#fromList.add(text(t.id));
+        if (objects(t.messages).length === 0) this.#unnamed.add(text(t.id));
         for (const m of objects(t.messages)) {
           if (!text(m.id) || !text(t.id)) throw new IncompleteAnswerError();
           out.push({ id: text(m.id), threadId: text(t.id), date: text(m.date) });
@@ -804,12 +809,15 @@ export class McpMailbox {
     return out.sort((a, b) => b.date.localeCompare(a.date)).slice(0, max).map(({ id, threadId }) => ({ id, threadId }));
   }
 
+  /** The conversations that a list found, but of which Google named no message. */
+  readonly #unnamed = new Set<string>();
   /** How many conversations Google said it left out of the last list; undefined when it said nothing. */
   #omitted: number | undefined;
   /** Why the lists of this run cannot be called complete, or nothing. */
   incomplete(): string | undefined {
     const why = [
       ...(this.#o.client.approvalNeeded ? ["Google wants a person's approval before an agent reads a part of this mail, and that part is missing."] : []),
+      ...(this.#unnamed.size > 0 ? [`Google found ${this.#unnamed.size} conversation${this.#unnamed.size === 1 ? "" : "s"} without naming a message of ${this.#unnamed.size === 1 ? "it" : "them"}, so nothing of ${this.#unnamed.size === 1 ? "it" : "them"} is shown.`] : []),
       ...(this.#omitted === undefined ? [] : [`Google left out ${this.#omitted > 0 ? `at least ${this.#omitted} more conversation${this.#omitted === 1 ? "" : "s"}` : "conversations"} by its own filters.`]),
       ...(this.#o.kind === "workspace" && this.#o.byDate !== "yes" ? ["On a Workspace account Google can leave out mail from outside the organisation without saying so, so it is not certain that this is complete."] : []),
       ...(this.#o.byDate === "over" ? ["The date in lists_complete_until is over."] : []),

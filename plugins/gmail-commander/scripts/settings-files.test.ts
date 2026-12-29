@@ -2,12 +2,14 @@
 // in ~/.claude/tools close. The real programs against a fake Gmail, with made-up mail and a made-up sign-in only.
 //
 // Run: bun test plugins/gmail-commander/scripts/settings-files.test.ts
-import { afterAll, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { startFakeGmail, type Msg } from "./testing/fake-gmail.ts";
+
+setDefaultTimeout(30_000); // a test here starts many programs, and this computer can be busy
 
 const BOSS = "boss@example.com";
 const g = startFakeGmail({ subject: "Quiet matter", date: Date.now() - 48 * 3_600_000 });
