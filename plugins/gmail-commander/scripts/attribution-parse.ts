@@ -242,7 +242,7 @@ async function main() {
   if (id) {
     if (!tokenCmd && !account) throw new Error("--id needs --account, or --token-cmd (a command that prints an access token)")
     // A token does not say whose it is, so it cannot choose the route.
-    if (!account && anySpecialAccount()) throw new Error("an account on this computer uses Google's MCP connection or has closed labels: name the account with --account, so that its settings are kept")
+    if (!account && anySpecialAccount()) throw new Error("an account on this computer uses Google's MCP connection or has settings of its own: name the account with --account, so that its settings are kept")
     // Private addresses: an unreadable list refuses (exit 6) before the token command runs.
     const privateList = loadPrivateAddresses()
     const direct = async (): Promise<Connection> => {

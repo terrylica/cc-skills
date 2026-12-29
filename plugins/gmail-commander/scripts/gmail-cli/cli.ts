@@ -217,6 +217,11 @@ CLOSED LABELS:
   not in the mailbox, or labels cannot be read, nothing of the account is shown
   (exit 7).
 
+FOLDER LIMIT:
+  { "<GMAIL_OP_UUID>": { "route": "direct", "folders": ["~/projects/office"] } }
+  The account works only when the program is started inside one of these folders,
+  compared by the real path. Anywhere else it exits 1 and asks Gmail nothing.
+
 EXIT CODES:
   0 ok · 1 error · 2 usage (exists) · 5 refused: private message · 6 private-address list unreadable
   7 not shown: the thread, or the account's closed labels, could not be checked, or

@@ -21,6 +21,10 @@
  *
  *   { "my-work-account": { "route": "direct", "closed_labels": ["Owner only", "Projects/Quiet"] } }
  *
+ * and folders: then the programs work for it only when they are started inside one of them, by the real path:
+ *
+ *   { "my-work-account": { "route": "direct", "folders": ["~/projects/office"] } }
+ *
  * GMAIL_ROUTES_FILE names a further file, for a deployment. For an account that both name, its route and its limit count
  * there, and what closes mail counts from both: no variable switches off a setting of the standard file.
  *
@@ -30,6 +34,8 @@
  * Imports no package, like private-addresses.ts, for the scripts that run with bare `bun`.
  */
 import { readFileSync, realpathSync } from "node:fs";
+import { homedir } from "node:os";
+import { isAbsolute, join, relative, sep } from "node:path";
 import { getTokenPath } from "./config.ts";
 import { standardFile } from "./standard-folder.ts";
 
@@ -48,6 +54,8 @@ interface Setting {
   limit: number;
   /** Names of labels, as Gmail writes them. */
   closed: readonly string[];
+  /** The folders that the account is limited to; none: it works everywhere. */
+  folders?: readonly string[] | undefined;
   /** On google-mcp: what the account says it is. */
   kind?: MailboxKind | undefined;
 }
@@ -69,15 +77,37 @@ function sameSignIn(a: string, b: string): boolean {
   }
 }
 
+const isFilled = (v: unknown): v is string[] => Array.isArray(v) && v.length > 0 && v.every((s) => typeof s === "string" && s.trim() !== "");
+const isFolder = (f: string) => isAbsolute(f) || f.startsWith("~/");
+
+/** Whether this program was started inside one of the folders. Links are followed on both sides; a folder that is not there holds nothing. */
+function startedInside(folders: readonly string[]): boolean {
+  const real = (path: string) => {
+    try {
+      return realpathSync(path);
+    } catch {
+      return undefined;
+    }
+  };
+  const here = real(".");
+  return folders.some((f) => {
+    const folder = real(f.startsWith("~/") ? join(homedir(), f.slice(2)) : f);
+    if (!here || !folder) return false;
+    const way = relative(folder, here);
+    return way !== ".." && !way.startsWith(`..${sep}`) && !isAbsolute(way);
+  });
+}
+
 function settingOf(v: unknown): Setting | undefined {
   if (ROUTES.includes(v as Route)) return { route: v as Route, limit: DAY_LIMIT, closed: [] };
   if (typeof v !== "object" || v === null || Array.isArray(v)) return undefined;
-  const { route, requests_a_day: limit, closed_labels: closed, mailbox: kind, ...more } = v as { mailbox?: unknown; route?: unknown; requests_a_day?: unknown; closed_labels?: unknown };
-  if (!ROUTES.includes(route as Route) || (limit === undefined && closed === undefined && kind === undefined) || Object.keys(more).length > 0) return undefined;
+  const { route, requests_a_day: limit, closed_labels: closed, mailbox: kind, folders, ...more } = v as { mailbox?: unknown; folders?: unknown; route?: unknown; requests_a_day?: unknown; closed_labels?: unknown };
+  if (!ROUTES.includes(route as Route) || [limit, closed, kind, folders].every((x) => x === undefined) || Object.keys(more).length > 0) return undefined;
   if (limit !== undefined && (route !== "google-mcp" || !Number.isSafeInteger(limit) || (limit as number) < LEAST_LIMIT)) return undefined;
   if (kind !== undefined && (route !== "google-mcp" || !KINDS.includes(kind as MailboxKind))) return undefined;
-  if (closed !== undefined && (!Array.isArray(closed) || closed.length === 0 || !closed.every((name) => typeof name === "string" && name.trim() !== ""))) return undefined;
-  return { route: route as Route, limit: (limit as number | undefined) ?? DAY_LIMIT, closed: (closed as string[] | undefined) ?? [], kind: kind as MailboxKind | undefined };
+  if (closed !== undefined && !isFilled(closed)) return undefined;
+  if (folders !== undefined && !(isFilled(folders) && folders.every(isFolder))) return undefined;
+  return { route: route as Route, limit: (limit as number | undefined) ?? DAY_LIMIT, closed: (closed as string[] | undefined) ?? [], kind: kind as MailboxKind | undefined, folders: folders as string[] | undefined };
 }
 
 type Routes = Record<string, Setting>;
@@ -103,7 +133,7 @@ function readFile(path: string, set: boolean): Routes {
     if (seen.has(account.toLowerCase())) throw new RouteConfigError(`${path}: names ${account} twice, with other capitals`);
     seen.add(account.toLowerCase());
     const setting = settingOf(route);
-    if (!setting) throw new RouteConfigError(`${path}: the route of ${account} must be one of: ${ROUTES.join(", ")}; or {"route": "google-mcp", "requests_a_day": N} with a whole number from ${LEAST_LIMIT} up; or {"route": ..., "closed_labels": ["name of a label", ...]}; or {"route": "google-mcp", "mailbox": "personal"}, or "workspace"`);
+    if (!setting) throw new RouteConfigError(`${path}: the route of ${account} must be one of: ${ROUTES.join(", ")}; or {"route": "google-mcp", "requests_a_day": N} with a whole number from ${LEAST_LIMIT} up; or {"route": ..., "closed_labels": ["name of a label", ...]}; or {"route": ..., "folders": ["/a/folder", "~/another"]}; or {"route": "google-mcp", "mailbox": "personal"}, or "workspace"`);
     out[account] = setting;
   }
   return out;
@@ -116,13 +146,13 @@ function readRoutes(): { named: Routes | undefined; standard: Routes } {
 }
 
 /** Whether an account differs from one that the file does not name. */
-const isSpecial = (s: Setting) => s.route === "google-mcp" || s.closed.length > 0;
+const isSpecial = (s: Setting) => s.route === "google-mcp" || s.closed.length > 0 || s.folders !== undefined;
 
 function settingIn(routes: Routes, account: string): Setting | undefined {
   if (Object.hasOwn(routes, account)) return routes[account];
   // Written another way, the name would miss the setting and still use that account's sign-in.
   const meant = Object.keys(routes).find((a) => isSpecial(routes[a]!) && sameSignIn(a, account));
-  if (meant) throw new RouteConfigError(`this is the sign-in of ${meant}, which ${routes[meant]!.route === "google-mcp" ? "uses Google's MCP connection" : "has closed labels"}: name the account ${meant}`);
+  if (meant) throw new RouteConfigError(`this is the sign-in of ${meant}, which ${routes[meant]!.route === "google-mcp" ? "uses Google's MCP connection" : "has settings of its own"}: name the account ${meant}`);
   return undefined;
 }
 
@@ -130,6 +160,9 @@ function settingFor(account: string): Setting | undefined {
   const { named, standard } = readRoutes();
   const always = settingIn(standard, account);
   const first = named && settingIn(named, account);
+  for (const s of [always, first]) {
+    if (s?.folders && !startedInside(s.folders)) throw new RouteConfigError(`${account} is not used here: this program was started outside the folders that gmail-routes.json limits the account to`);
+  }
   if (!first || !always) return first ?? always;
   // What the mailbox is decides whether a list may be called complete, so the owner's own file says it.
   return { ...first, closed: [...new Set([...always.closed, ...first.closed])], kind: always.kind };
@@ -143,7 +176,7 @@ export const closedLabelsOf = (account: string): readonly string[] => settingFor
 /** What kind of mailbox this account says it is; undefined when it does not say it. */
 export const mailboxKindOf = (account: string): MailboxKind | undefined => settingFor(account)?.kind;
 
-/** Whether any account uses Google's MCP server or has closed labels: a tool that was not told the account must then ask for it. */
+/** Whether any account uses Google's MCP server or has settings that close something: a tool that was not told the account must then ask for it. */
 export const anySpecialAccount = (): boolean => Object.values(readRoutes()).some((routes) => Object.values(routes ?? {}).some(isSpecial));
 
 /** The requests a day that Google allows the project of this account. */

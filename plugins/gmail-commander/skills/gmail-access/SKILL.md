@@ -265,7 +265,11 @@ $GMAIL_CLI draft-update <draft_id> --to "user@example.com" --from "me@example.co
   --subject "Same subject" --body-file ./revised-body.txt
 ```
 
-### Private addresses: mail only the owner reads
+### Folder limit
+
+An account can be limited to folders in `~/.claude/tools/gmail-routes.json`: `{ "my-work-account": { "route": "direct", "folders": ["~/projects/office"] } }`. Every program then works for it only when it is started inside one of them, links followed on both sides. Anywhere else it exits 1, says so without naming a folder, and asks Gmail nothing. Do not change the folder to get around it: tell the person that the account is not meant for this place. Folders are written in full or with `~/`; one that does not exist opens nothing. It is a rule about where a program is started, not a lock.
+
+## Private addresses: mail only the owner reads
 
 The owner can list addresses whose mail an agent must never see. A conversation that involves a listed address is skipped by every read path in this plugin: the `gmail` CLI (`list`, `search`, `read`, `export`, `drafts`, `--save-images`, `--save-attachments`, `draft --reply-to`), `gmail-draft.ts --reply-to`, the lingering-drafts check in `gmail-draft.ts`, `gmail-drafts-audit.ts`, `attribution-parse.ts --id`, and the Telegram bot (which reads through the CLI).
 
