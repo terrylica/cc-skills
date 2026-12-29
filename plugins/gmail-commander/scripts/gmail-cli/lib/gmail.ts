@@ -218,7 +218,7 @@ export async function createGmailClient(): Promise<gmail_v1.Gmail> {
   const reads = readsOf(account);
   forReader(loadPrivateAddresses(), reads); // a reader that does not fit the list stops here, before the sign-in
   useSignIn(signInOf(account));
-  const auth = await getAuthClient();
+  const auth = await getAuthClient({ account });
   if (route === "google-mcp") {
     const token = async () => (await auth.getAccessToken()).token ?? "";
     return openMcpMailbox(account, token, loadPrivateAddresses()).client();

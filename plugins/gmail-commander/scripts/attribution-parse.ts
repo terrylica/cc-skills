@@ -52,6 +52,7 @@ import {
 } from "./gmail-cli/lib/private-addresses.ts"
 import { ArgumentError, atMost, readArguments } from "./gmail-cli/lib/arguments.ts"
 import { anySpecialAccount } from "./gmail-cli/lib/route.ts"
+import { SignInError } from "./gmail-cli/lib/vault-sign-in.ts"
 import { connect, type Connection } from "./gmail-draft.ts"
 
 type Seg = {
@@ -393,6 +394,6 @@ async function main() {
 if (import.meta.main) {
   main().catch((e) => {
     console.error(`attribution-parse: ${e.message}`)
-    process.exit(e instanceof PrivateMessageError || e instanceof UncheckedThreadError || e instanceof ClosedLabelsError || e instanceof ApprovalNeededError || e instanceof PrivateListError ? e.exitCode : 1)
+    process.exit(e instanceof PrivateMessageError || e instanceof UncheckedThreadError || e instanceof ClosedLabelsError || e instanceof ApprovalNeededError || e instanceof PrivateListError || e instanceof SignInError ? e.exitCode : 1)
   })
 }

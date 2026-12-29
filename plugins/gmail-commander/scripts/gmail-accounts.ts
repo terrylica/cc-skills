@@ -25,7 +25,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { getTokenPath } from "./gmail-cli/lib/config.ts";
-import { routeOf, type Route } from "./gmail-cli/lib/route.ts";
+import { routeOf, vaultOf, type Route } from "./gmail-cli/lib/route.ts";
 import { ArgumentError, atMost, readArguments } from "./gmail-cli/lib/arguments.ts";
 
 const TOKENS_DIR = join(homedir(), ".claude", "tools", "gmail-tokens");
@@ -102,6 +102,9 @@ async function report(account: string): Promise<AccountReport> {
   let route: Route;
   try {
     route = routeOf(account);
+    const vault = vaultOf(account);
+    // Only the setting is shown: asking the vault here, for one account after the other, could mean one prompt each.
+    if (vault) return { account, status: "unreadable", error: `its sign-in is in the scope ${vault.scope} of the vault, for ${vault.address}; the owner proves it with \`gmail auth\` in a terminal` };
     tok = JSON.parse(
       readFileSync(getTokenPath(account), "utf8"),
     ) as SavedToken;

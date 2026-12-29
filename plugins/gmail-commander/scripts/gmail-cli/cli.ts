@@ -28,7 +28,11 @@ import {
   mailboxOf,
   incompleteOf,
   threadSourceOf,
+  authorizeVault,
+  getOpUuid,
 } from "./lib/index.ts";
+import { vaultOf } from "./lib/route.ts";
+import { SignInError } from "./lib/vault-sign-in.ts";
 import { ArgumentError, atMost, readArguments, type Flag } from "./lib/arguments.ts";
 import { approve } from "./lib/approval.ts";
 import type { SavedImage, SavedAttachment } from "./lib/types.ts";
@@ -269,6 +273,14 @@ READER:
   standard list, which closes the same conversations for everybody else. All other
   rules of the account count. Of other mail it says nothing, not even a number.
 
+SIGN-IN FROM THE VAULT:
+  "sign_in_from": "<scope>" with "address": "me@example.com" in gmail-routes.json: the
+  sign-in comes from that scope of the owner's vault command in every run, and never
+  lies on the disk. The vault is asked once a run. If it cannot be used, or belongs
+  to another address, the run stops; nothing else is tried. The owner runs "gmail
+  auth" in a terminal to store it. Exit 75: the vault was asked too often; do not try
+  again.
+
 EXIT CODES:
   0 ok · 1 error · 2 usage (exists) · 5 refused: private message, or on the drop list · 6 private-address list unreadable
   7 not shown: the thread, or the account's closed labels, could not be checked, or
@@ -410,6 +422,11 @@ async function main() {
   }
 
   try {
+    if (command === "auth" && vaultOf(getOpUuid())) {
+      const address = await authorizeVault(getOpUuid());
+      console.log(`Authorized: GMAIL_OP_UUID=${getOpUuid()} is ${address}. The sign-in is in the vault, and nothing of it is on the disk.`);
+      return;
+    }
     if (command === "approve") return await approve(args.join(" "));
     // Private addresses: a list file that exists but cannot be read or parsed refuses every command
     // that could show mail, before the token is touched. Each read path also screens on its own.
@@ -650,7 +667,7 @@ async function main() {
       }
     }
   } catch (error) {
-    if (error instanceof PrivateMessageError || error instanceof UncheckedThreadError || error instanceof ClosedLabelsError || error instanceof ApprovalNeededError || error instanceof PrivateListError || error instanceof ProbeUsageError) {
+    if (error instanceof PrivateMessageError || error instanceof UncheckedThreadError || error instanceof ClosedLabelsError || error instanceof ApprovalNeededError || error instanceof PrivateListError || error instanceof ProbeUsageError || error instanceof SignInError) {
       console.error(error.message);
       process.exit(error.exitCode);
     }

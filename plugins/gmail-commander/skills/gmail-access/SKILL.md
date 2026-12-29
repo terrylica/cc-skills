@@ -279,6 +279,8 @@ An account can be limited to folders in `~/.claude/tools/gmail-routes.json`: `{ 
 
 An entry with `sign_in`, `reads_visible` and `folders` is a reader: a program that reads only the conversations with these addresses, which are closed for everybody else. It is told nothing about other mail, so a list that shows less than expected is no fault; say that it covers only the reader's own mail. Setting and limits: [`docs/reader.md`](../../docs/reader.md).
 
+An entry with `sign_in_from` and `address` takes the sign-in from the owner's `vault` command and has no sign-in file. When a run says "Not signed in", pass the sentence on to the owner and stop: do not repeat the command, do not look for another sign-in, and never run `gmail auth` for the owner. Exit 75 means that the vault was asked too often; every further try makes it worse. Do not loop over single commands for such an account, because each one asks the vault. Setting and limits: [`docs/vault-sign-in.md`](../../docs/vault-sign-in.md).
+
 ## Private addresses: mail only the owner reads
 
 The owner can list addresses whose mail an agent must never see. A conversation that involves a listed address is skipped by every read path in this plugin: the `gmail` CLI (`list`, `search`, `read`, `export`, `drafts`, `--save-images`, `--save-attachments`, `draft --reply-to`), `gmail-draft.ts --reply-to`, the lingering-drafts check in `gmail-draft.ts`, `gmail-drafts-audit.ts`, `attribution-parse.ts --id`, and the Telegram bot (which reads through the CLI).

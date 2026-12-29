@@ -38,6 +38,7 @@ import { connect, type Connection } from "./gmail-draft.ts";
 import { ArgumentError, atMost, readArguments, type Arguments } from "./gmail-cli/lib/arguments.ts";
 import { auditScreened, describe, droppedLine, listDraftMeta, type DraftMeta } from "./lingering-drafts.ts";
 import { PRIVATE_LIST_EXIT, READER_LINE, forReader, loadPrivateAddresses, privateThreadsOrThrow, screeningRun, withheldLine, type PrivateAddresses } from "./gmail-cli/lib/private-addresses.ts";
+import { SignInError } from "./gmail-cli/lib/vault-sign-in.ts";
 
 export const USAGE = "usage: gmail-drafts-audit.ts --account <tokenbase> [--keep <id>[,<id>...]]... [--keep-file <file>]... [--prune]";
 
@@ -96,7 +97,7 @@ if (import.meta.main) {
     connection = await connect(args.account, privateList);
   } catch (e) {
     console.error((e as Error).message);
-    process.exit(1);
+    process.exit(e instanceof SignInError ? e.exitCode : 1);
   }
   const { call, source, mailbox } = connection;
   privateList = forReader(privateList, source.reads);

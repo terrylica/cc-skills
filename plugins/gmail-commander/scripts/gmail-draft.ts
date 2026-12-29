@@ -175,6 +175,7 @@ import { AddressError, addressesAsked, entriesOf } from "./gmail-cli/lib/address
 import { ArgumentError, atMost, readArguments, type Arguments, type Flag } from "./gmail-cli/lib/arguments.ts";
 import { DropRules, withDropHeaders } from "./gmail-cli/lib/drop-rules.ts";
 import { RouteConfigError, closedLabelsOf, dropsOf, readsOf, routeOf, signInOf } from "./gmail-cli/lib/route.ts";
+import { SignInError, vaultSignIn } from "./gmail-cli/lib/vault-sign-in.ts";
 import { GITHUB_LOGIN, GITHUB_REPO_SLUG, prepareGithubLinks } from "./github-links.ts";
 import { bodyBlockLines, findBulletedGreetings, findListProblems, isQuoteBlock, listItemFlags, QUOTE_LINE_PATTERN } from "./body-lists.ts";
 import { addGoogleAuthuser, GOOGLE_AUTHUSER_EMAIL } from "./google-authuser.ts";
@@ -444,7 +445,7 @@ export async function connect(account: string, list: PrivateAddresses | null): P
   const route = routeOf(account); // before the sign-in, so that a broken setting sends nothing
   const reads = readsOf(account);
   forReader(list, reads); // the same for a reader that does not fit the list
-  const at = await accessToken(signInOf(account));
+  const at = (await vaultSignIn(account))?.access ?? (await accessToken(signInOf(account)));
   if (route === "google-mcp") {
     const mailbox = openMcpMailbox(account, async () => at, list);
     return { call: (path, method, body) => mailbox.rest(path, method, body), source: mailbox.source, mailbox };
@@ -1556,7 +1557,7 @@ if (import.meta.main) {
     const plain = e instanceof RunStoppedError || e instanceof RouteCannotError || e instanceof RouteConfigError || e instanceof AddressError;
     const refused = e instanceof PrivateMessageError || e instanceof UncheckedThreadError || e instanceof ClosedLabelsError || e instanceof ApprovalNeededError; // --replace of a draft that may not be read
     console.error(plain || refused ? e.message : e);
-    process.exit(refused ? e.exitCode : 1);
+    process.exit(refused || e instanceof SignInError ? e.exitCode : 1);
   });
 
 

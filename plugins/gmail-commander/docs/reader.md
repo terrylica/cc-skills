@@ -47,6 +47,18 @@ A list looks at the newest messages up to `-n` and shows those of them that are 
 - **Hidden headers on Google's connection.** Google hides most headers of mail with files. Mail with a file is the reader's when its sender also stands beside one of its addresses in another conversation, and beside no address of somebody else ([how](./google-mcp-route.md), `own_addresses`). When that is not so and none of the addresses can be read in the conversation, nobody knows whether it is the reader's mail: it is left out, a direct read ends with exit 7, and the list ends with exit 8 because it is not complete. No number is given, but the exit code does say that something matched which could not be judged.
 - **This is a rule in the tool, not a lock,** like all of them here. The sign-in can read the whole mailbox.
 
+## What a run costs
+
+On Google's connection every request counts against the limit of the account, 5,000 a day by default, and the account and its readers share it. Measured on the made-up mailbox, for a list of ten:
+
+| Mail | Requests in one run |
+| --- | --- |
+| Ten ordinary messages | 40 the first time, 20 when nothing changed |
+| Ten messages with files | 50 to 64, in **every** run |
+| The same, when a sender's other mail lies in a long conversation | 131 to 139, in **every** run |
+
+Mail with files is judged in full each time, because one new message elsewhere can change whose mail it is. So once a day costs little, but a run every five minutes is 288 runs a day: at 50 to 64 requests that is 14,400 to 18,400, three times the limit, and then the owner's own work with the account stops too. Let a reader run a few times a day at most, never every few minutes.
+
 ## The stored verdicts
 
 On Google's connection a reader has a file of its own in `gmail-mcp-verdicts/`, by its own name, and the key inside covers its addresses. Neither side can use a verdict of the other, even when a file is put in the other's place. "Not its mail" is kept only for exactly the messages that the conversation held, like a clear verdict, because the next message can change it.
