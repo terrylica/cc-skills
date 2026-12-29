@@ -392,7 +392,6 @@ export async function exportEmails(
   onProgress?: (current: number, total: number) => void
 ): Promise<Email[]> {
   const list = loadPrivateAddresses();
-  mailboxOf(client)?.wantWholeTexts();
   const res = await client.users.messages.list({
     userId: "me",
     q: options.query,

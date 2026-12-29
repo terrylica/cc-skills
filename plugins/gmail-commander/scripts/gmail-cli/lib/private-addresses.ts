@@ -626,6 +626,8 @@ export interface MessageRef {
  * thread is keyed by message id, so the check can see that all of them are about the same messages.
  */
 export interface ThreadSource {
+  /** How many steps of a check may run at the same time, for a connection that limits its requests itself; MAX_SCREEN_REQUESTS when not set. */
+  slots?: number;
   /** Each message's screened headers, fetched with format=metadata and no snippet. */
   headers(threadId: string): Promise<Map<string, Header[]>>;
   /** Only for a connection that hides headers of some messages: called when those it shows passed; throws when a hidden one could make the thread private. */
@@ -956,7 +958,7 @@ export interface ScreenedThreads {
 }
 
 /** Screen the threads of these messages, each once. A thread in neither result may be shown. */
-export async function screenThreads(src: ThreadSource, refs: Iterable<MessageRef>, list: PrivateAddresses | null | undefined, send: Send = screeningRun()): Promise<ScreenedThreads> {
+export async function screenThreads(src: ThreadSource, refs: Iterable<MessageRef>, list: PrivateAddresses | null | undefined, send: Send = screeningRun(src.slots)): Promise<ScreenedThreads> {
   const out: ScreenedThreads = { private: new Map(), unchecked: new Map(), hidden: new Set() };
   if (!screening(list)) return out;
   await Promise.all(

@@ -39,15 +39,15 @@ The private-address rules are not copied. `ThreadSource` has optional steps for 
 - `get_message` RAW gives the whole message, so its headers and text go through the shared rules.
 - **Only what was judged is shown.** A message or draft is read once in a run, from one answer that holds its content and its ids together, and is frozen. The check judges these objects, and when it ends in `clear` every command prints, exports and answers from them alone. After the verdict nothing is asked for again. A draft whose own message id or thread is not the one that the Drafts folder names leaves the thread unchecked.
 - **Complete, and the same at the end.** Google leaves drafts out of a thread and counts them in `messageCount`. So a count that equals the messages returned says that there is no draft and that Google held no message back. Only when the count is higher are the drafts listed, and then `messageCount` must be exactly the number of messages and drafts. Any `omittedContent` anywhere in an answer that is used leaves the thread unchecked.
-- **One last look** (`#lastLook`), the same for a full check and for a stored verdict. After the last other request for a conversation, everything its verdict rests on is seen once more: the conversation itself and all that its links lead to. Each must hold the same message ids and the same number as when it passed. A joint search (below) is that look only when it was the last request and names every message of all of them; otherwise each is asked for with `get_thread`. A difference leads to one fresh check that knows nothing of the first, and a second difference leaves the thread unchecked. A change after the last look is not seen, and nothing of it is shown.
+- **One last look** (`#lastLook`), the same for a full check and for a stored verdict. After the last other request for a conversation, everything its verdict rests on is seen once more: the conversation itself and all that its links lead to. Each must hold the same message ids and the same number as when it passed. **What a conversation holds comes from `get_thread` only.** A search can lag behind, so it only names conversations to look at and says whether a Message-ID is known; its message lists and counts decide nothing. A difference leads to one fresh check that knows nothing of the first, and a second difference leaves the thread unchecked. A change after the last look is not seen, and nothing of it is shown.
 - A reply link to a message of the judged thread itself needs no search: that mail is judged there, in the open. Any other Message-ID is searched for, at most 50 for a thread: together with those of the other conversations of the run (see "One search for many links"), or alone. This includes the id of a message whose headers Google hides. A link with braces, parentheses or quotes in it cannot be searched for reliably, so it leaves the thread unchecked. One that Google does not find counts as not in the mailbox only when every message of the judged thread that answers it is at least `SEARCH_SAFE_DELAY_MS` old (one hour) by its `internalDate`, and the search finds the thread by the youngest of them. A search names messages of the whole conversation, so a hit alone does not say which one is indexed; the age does, because the measured delay was 1.3 seconds. An answer in another thread or a draft proves nothing. A conversation whose messages are all older than an hour is shown. Otherwise the thread is unchecked.
 
 ### One search for many links
 
-`rfc822msgid:a OR rfc822msgid:b ...` asks for up to 20 Message-IDs at once. The search waits until no other answer is awaited, so that it serves as many conversations as possible.
+`rfc822msgid:a OR rfc822msgid:b ...` asks for up to 20 Message-IDs at once. The search waits until no other answer is awaited, so that it serves as many conversations as possible, and the last looks wait for it, so that conversations which rest on the same one share its look. For this all conversations of a list are checked at the same time; the client still sends at most 8 requests at once.
 
 - Each conversation adds its youngest answer as a **control**, under the same condition of age as above. The controls stand last, so a search that Google cuts off is noticed. A conversation that was not found, or that could have been found through another one's Message-ID, is looked up alone, as before.
-- The search does not say which Message-ID led where. Every conversation it finds counts, also one that asks itself. It is read, unless a stored verdict says that it passed with exactly these messages, and its own Message-IDs answer that. If it hides one, it counts as linked to every conversation that asked, which only asks more. If it is private, each Message-ID is searched for alone, so that no other conversation is hidden for it.
+- The search does not say which Message-ID led where. So a verdict rests on every conversation it finds, also on one that asks itself. Each is read, unless a stored verdict says what it held when it passed, and the last look must then find exactly that. If one is private, each Message-ID is searched for alone, so that no other conversation is hidden for it.
 - A Message-ID with other signs than letters, digits and `. _ + = $ % / -` goes alone. A conversation that hides one of its own Message-IDs gets a search of its own.
 - **Limit:** a Message-ID in the middle that Google ignored, while it reads those around it, would not be noticed. In the live run Google read every position.
 
@@ -57,10 +57,10 @@ The private-address rules are not copied. `ThreadSource` has optional steps for 
 
 **A stored `clear`** saves the full check of a conversation without a draft when all of this holds now:
 
-1. It holds exactly the messages of that check and no draft. The list says so itself when it names all messages, which it does for up to five; else one `get_thread` does. Google never changes a received message under its id, and an edited draft gets a new one, so the ids are enough. `historyId` is not used: it changes whenever a mail is read or labelled.
+1. It holds exactly the messages of that check and no draft, by the `get_thread` of the last look. Google never changes a received message under its id, and an edited draft gets a new one, so the ids are enough. `historyId` is not used: it changes whenever a mail is read or labelled.
 2. The conversations its reply links lead to are the same, by the last look described above.
 3. Its reply links are searched for again, all of a run in one search, because the mail they name can arrive late. For that, the message that holds them is read again. When it has such links, all its messages must be an hour old by the clock of now, as in a full check.
-4. Everything that is shown comes from the answer of now and passes every rule that needs no request. **The stored verdict stands only for the headers this answer does not show, and for the links.** A message that is read by its id is read whole.
+4. Everything that is shown comes from that same answer and passes every rule that needs no request. **The stored verdict stands only for the headers this answer does not show, and for the links.** A message that is read by its id is read whole.
 
 Anything else means a full check; after a change during the check it is the one fresh check. **A stored `hidden`** is used for lists only, to leave a conversation out without asking; it stands for private ones and for those with a file below mail from before a cut-off, because both last. One that holds a draft, or leads to one, is checked each time, because the draft can be the reason and goes away. The list says "an earlier check hid the conversation", and reading one of its messages checks in full and says why. A failure is never stored.
 
@@ -121,15 +121,15 @@ Counted requests, measured against the fake server and held by `scripts/google-m
 
 | Case | Before | First time | Repeated |
 | --- | --- | --- | --- |
-| search, 5 conversations of 3, 3 of them answer a mail that is not in the mailbox | 145 | 42 | 23 |
-| 10 single mails, 5 of them such answers | 200 | 45 | 25 |
+| search, 5 conversations of 3, 3 of them answer a mail that is not in the mailbox | 145 | 45 | 28 |
+| 10 single mails, 5 of them such answers | 200 | 50 | 35 |
 | 10 conversations of 3, all such answers | 320 | 70 | 40 |
-| 10 conversations of 4, no link that leaves them | 130 | 70 | 10 |
-| 5 conversations of 12, one such answer | 140 | 90 | 27 |
-| 15 conversations with files, 7 of them below old mail | 118 | 78 | 10 |
-| read one message, such an answer | 46 | 15 | 14 |
+| 10 conversations of 4, no link that leaves them | 130 | 70 | 20 |
+| 5 conversations of 12, one such answer | 140 | 90 | 26 |
+| 15 conversations with files, 7 of them below old mail | 118 | 78 | 18 |
+| read one message, such an answer | 46 | 16 | 14 |
 | read one message, no such link | 26 | 6 | 3 |
-| 5 conversations of 3, one with a draft | 66 | 57 | 37 |
+| 5 conversations of 3, one with a draft | 66 | 57 | 41 |
 
 The first time stays dear because every message is read raw once. None of these cases has to wait for the minute's limit; before, the first list of ten did.
 
@@ -152,7 +152,7 @@ A live check with made-up mail on a test mailbox, run on 2026-12-28 at `38e0ddd6
 - RAW of a message with an attachment is refused without a reason.
 - A second mailbox, 2026-12-28, with two reading programs that printed numbers only: a list search gave `messageCount` for 20 of 20 conversations, the same as `get_thread`, and named all messages of those with up to five, each with its `internalDate`. A conversation with one message and one draft had a `messageCount` of 2 and returned one message.
 - In the same mailbox, two Message-IDs in one search: `a OR b` and `(a OR b)` with `rfc822msgid:` before each found both. `{a b}` and `rfc822msgid:(a OR b)` found none, although Google's page names braces as another way to write OR. With 20 terms and `OR`, a mail was found in each of the 20 positions, and 16 made-up Message-IDs beside it found nothing.
-- Not measured: whether the count of a search includes drafts. Nothing depends on it, because a number that differs from the messages named leads to one more `get_thread`.
+- Not measured: whether the count of a search includes drafts. Nothing depends on it, because no number of a search is used.
 - From an earlier run on the same day: drafts are in `messageCount`, and a stored reply draft's link to the message it answers could not be confirmed. If the first were wrong, conversations with a draft would stay hidden.
 
 ## What to remove once the personal accounts are switched

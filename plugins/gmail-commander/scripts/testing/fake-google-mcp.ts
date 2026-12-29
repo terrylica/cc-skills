@@ -118,16 +118,25 @@ export async function answerMcp(g: FakeGmail, defaults: { subject: string; date:
       files: (args.attachments ?? []).map((a: Json) => ({ filename: a.filename, type: a.mimeType, content: Buffer.from(a.content, "base64").toString() })),
     };
   };
+  const search = (): Json => {
+    const hits = find(args.query ?? "", visible());
+    const threads = [...new Set(hits.map(threadOf))].map((t) => ({
+      id: t,
+      ...(args.view === "THREAD_VIEW_IDS_ONLY" ? {} : { messageCount: count(t), messages: visible().filter((m) => threadOf(m) === t).slice(0, 5).map((m) => show(m, args.view === "THREAD_VIEW_MINIMAL" ? "MINIMAL" : "METADATA_ONLY")) }),
+    }));
+    const from = Number(args.pageToken ?? 0);
+    const size = args.pageSize ?? 20;
+    return threads.length ? { threads: threads.slice(from, from + size), ...(threads.length > from + size ? { nextPageToken: String(from + size) } : {}) } : {};
+  };
   const tools: Record<string, () => Json> = {
     search_threads: () => {
-      const hits = find(args.query ?? "", visible());
-      const threads = [...new Set(hits.map(threadOf))].map((t) => ({
-        id: t,
-        ...(args.view === "THREAD_VIEW_IDS_ONLY" ? {} : { messageCount: count(t), messages: visible().filter((m) => threadOf(m) === t).slice(0, 5).map((m) => show(m, args.view === "THREAD_VIEW_MINIMAL" ? "MINIMAL" : "METADATA_ONLY")) }),
-      }));
-      const from = Number(args.pageToken ?? 0);
-      const size = args.pageSize ?? 20;
-      return threads.length ? { threads: threads.slice(from, from + size), ...(threads.length > from + size ? { nextPageToken: String(from + size) } : {}) } : {};
+      const now = { msgs: g.msgs, drafts: g.drafts };
+      Object.assign(g, g.mcp.searchSees ?? now);
+      try {
+        return search();
+      } finally {
+        Object.assign(g, now);
+      }
     },
     get_thread: () => {
       if (count(args.threadId) === 0) throw new Refused("NOT_FOUND");
