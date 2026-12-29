@@ -20,6 +20,14 @@ An account on `google-mcp` can carry the limit that Google allows its Cloud proj
 
 The number is Google's limit, a whole number from 1,000 up; the programs stop 2 % below it. It changes nothing at Google: set it only after the project has the higher limit. **Condition: one Google Cloud project for each mailbox.** Google counts for each project, the programs count for each account, so two mailboxes in one project would share a limit that neither count sees. A version before this one refuses a file with such an entry, for all accounts, so update every machine first.
 
+An account of a Workspace organisation has to say so, because Google can then leave out mail without a sign of it (see "Partial results"):
+
+```json
+{ "my-work-account": { "route": "google-mcp", "workspace": true } }
+```
+
+The programs cannot find this out: Google's connection does not say which mailbox it is. Versions that do not know this setting refuse a file with such an entry, so update every machine first.
+
 Either route can also carry `closed_labels`, the names of labels that close a conversation: [closed-labels.md](./closed-labels.md).
 
 An account on `google-mcp` needs a sign-in from an OAuth client marked "Use this client for an AI-powered agent"; Google answers any other with HTTP 401. The [personal setup page](https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=desktop&isAgent=true) creates one. The scopes stay `gmail.readonly` and `gmail.compose`.
@@ -88,6 +96,7 @@ A draft that holds a file, or held one at any time in the run, always "could not
 
 Limits that stay:
 
+- **An address in angle brackets inside a comment** of a References or In-Reply-To header, for example `(Desk <desk@example.com>)`, is read as a message id and does not close mail, on both routes.
 - **What such a message answers is not known.** One that answers a private conversation from before the cut-off is shown, "Re:" included. The owner accepted this gap.
 - **The company's address in a hidden header alone** is not seen. It matters only for NO AI and the reply line, and point 4 hides the thread then.
 - **A second copy of a mail that the thread itself holds** is not looked for. It would matter only when that copy, in another conversation, is private because it was delivered to a private address. The same mail stands in the open here.
@@ -119,6 +128,42 @@ Limits that stay:
 | Verify a draft's attachments | the output says that they were sent but not verified |
 
 Google offers no way to change a draft only if nobody else has just changed it, so a draft is never changed in place. Google puts the answered message below the new text by itself, writes the reply headers itself, and drops display names from recipients. Every new draft is read back, and the output says in fixed words whether its recipients, subject and whole text are as asked; what Google puts below the text of a reply is not checked, and the output says so. Nothing that was read back is repeated, no address, subject or id, because somebody can change the draft at the same moment. A search finds conversations and lists up to five messages of each.
+
+## Partial results
+
+Google can want a person's approval before an agent reads something. For a Workspace account the default for mail "owned or shared by accounts outside the organization" is "Require user approval"; for a personal account "read requests run without confirmation" ([guide](https://developers.google.com/workspace/guides/mcp-elicitation), read 2026-12-28).
+
+**Which address we call:** `/mcp/v1`, and every request says that this client cannot show an approval form (`clientCapabilities: {}`).
+
+| What happens | `/mcp/v1` (ours) | `/mcp/v1self` |
+| --- | --- | --- |
+| a call needs an approval, and the client cannot ask for it | JSON-RPC error `-32021`, "MissingRequiredClientCapability" | the same |
+| the same, and the client can ask | an answer with `resultType: "input_required"` | the same |
+| an administrator blocks the call | `isError` with the reason `AdminPolicyBlock`; the structured part can be missing, then only a sentence is there | the same |
+| a search is shortened for want of an approval | the guide promises "full result sets" with the approval form, and does not say what a client without it gets | documented: search and list "return only the subset of results accessible without approval" |
+| **a sign that a list was shortened for this reason** | **none is documented** | **none is documented** |
+| Google's own filters left something out (spam, confidential, encrypted, suspicious, data-loss rules) | `omittedContent`, a lower bound: "a missing omittedContent does not mean that nothing was filtered" | the same field |
+
+So the programs do this:
+
+- **A refused call** ends with exit 7 and says that Google wants an approval, or that an administrator forbids it. It is never an empty result. When it concerns one conversation of a list, that one is left out and the list is not called complete.
+- **A list that may not be complete** ends with **exit 8**: `list`, `search`, `drafts` and `export`. A line says why. With `--json` the answer is `{"complete": false, "why": "...", "results": [...]}` instead of a plain array, so a program that expects the array stops instead of reading "nothing". The file of `export` keeps its form. There is no command that counts; the count that `drafts` prints follows the same rule.
+- **An account with `"workspace": true`** always ends this way, because nothing can prove that a list is complete.
+- **On such an account a search that finds nothing proves nothing.** With a private-address list or closed labels, a mail that answers one which is not found stays unchecked (exit 7), and the joint search is not used, so a run costs more requests.
+- **Any account** ends this way when Google sends `omittedContent`. Before, there was only a line on stderr.
+- A plain array and exit 0 mean that Google named nothing it left out, on an account that is not marked as Workspace. Mail that Google's security filters remove before a search is never named.
+
+The draft checks (`gmail-draft.ts`, `gmail-drafts-audit.ts`) look at the mailbox's own drafts. A refused call stops them with their own codes. They do not say that a Workspace account's list of drafts may be short.
+
+**Asking the owner (not built).** The plugin could show Google's question in a set-up run in a terminal. What it would take, roughly 150 lines with tests:
+
+1. A command of its own, such as `gmail approve`, that refuses to run without a person at a terminal. Only its calls declare `{"elicitation": {"form": {}}}`; all others stay as they are.
+2. It makes one reading call for each tool that reads mail of others: `search_threads`, `get_thread` and `get_message`. Google answers `resultType: "input_required"` with a message, a question and the choices (`enum` and `enumNames`), or simply the result when no approval is needed.
+3. It prints Google's words, clearly marked as Google's, and the choices as numbers, and sends the same call again with the unchanged arguments, the unchanged `requestState` and the answer in `inputResponses`. A question stays open for 7 days.
+
+**It helps only with a lasting choice.** "Allow once" counts for that one call. Choices such as `ALLOW_TOOL_ALWAYS` or `ALLOW_OWNER_ALWAYS` "pre-approve matching future calls from the same agent"; Google keeps them, and the user can take them back in Workspace Studio. Whether to allow such a choice is the owner's decision. An administrator can also switch the lasting choices off, and then every call would need a person. Google's guide does not say which lasting choices it offers for reading, nor whether a pre-approved search is then complete for a client without the form; both need a live test. Without any code, an administrator can set "External data access" to "Allow" under "User review for external agents".
+
+Not proved on a real mailbox: what a search of a client without the form returns on a Workspace account (an error, or a shorter list), and whether `messageCount` counts messages that were held back for this reason.
 
 ## Limits
 

@@ -11,7 +11,7 @@
 import { appendFileSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { GmailHttpError, IncompleteAnswerError, RunStoppedError } from "./private-addresses.ts";
+import { ApprovalNeededError, GmailHttpError, IncompleteAnswerError, RunStoppedError } from "./private-addresses.ts";
 import { DAY_LIMIT } from "./route.ts";
 
 export const GOOGLE_MCP_URL = "https://gmailmcp.googleapis.com/mcp/v1";
@@ -41,6 +41,11 @@ export class ToolRefusedError extends Error {
     this.name = "ToolRefusedError";
   }
 }
+
+/** A call that needs a person's approval, from a client that did not say it can ask for one (mcp-elicitation guide). */
+const NEEDS_APPROVAL = -32021;
+/** What Google says by default when an administrator blocks a call; the structured reason can be missing. */
+const ADMIN_BLOCK = "Your administrator has blocked third-party agents";
 
 type Json = Record<string, unknown>;
 const isObject = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -140,6 +145,8 @@ export interface McpOptions {
 export class McpClient {
   #id = 0;
   #running = 0;
+  /** Whether Google withheld an answer of this run for want of an approval. */
+  approvalNeeded = false;
   readonly #waiting: Array<() => void> = [];
   readonly #o: Required<McpOptions>;
   constructor(options: McpOptions) {
@@ -160,6 +167,10 @@ export class McpClient {
     }
   }
 
+  #needsApproval(byAdmin = false): ApprovalNeededError {
+    this.approvalNeeded = true;
+    return new ApprovalNeededError(byAdmin);
+  }
   async #send(tool: Tool, args: Json): Promise<Json> {
     const id = ++this.#id;
     const res = await this.#o.fetch(GOOGLE_MCP_URL, {
@@ -192,19 +203,21 @@ export class McpClient {
       }),
     });
     const text = await res.text();
+    const reply = parseReply(text, res.headers.get("content-type") ?? "", id);
+    if (isObject(reply?.error) && reply.error.code === NEEDS_APPROVAL) throw this.#needsApproval();
     if (!res.ok) {
       const why = res.status === 401 ? "the sign-in was refused; it must come from an OAuth client marked for an AI-powered agent" : res.status === 429 ? "too many requests" : "refused";
       throw new GmailHttpError(`Google's Gmail connection answered HTTP ${res.status} to ${tool}: ${why}`, res.status, res.headers.get("retry-after"));
     }
-    const reply = parseReply(text, res.headers.get("content-type") ?? "", id);
     if (!reply) throw new IncompleteAnswerError();
     if (reply.error !== undefined) throw new ToolRefusedError(tool, "protocol error");
     const result = reply.result;
     if (!isObject(result)) throw new IncompleteAnswerError();
-    if (result.resultType === "input_required") throw new ToolRefusedError(tool, "it needs the owner's approval in Gmail");
+    if (result.resultType === "input_required") throw this.#needsApproval();
     if (result.isError) {
       const error = isObject(result._meta) ? result._meta["google.com/error"] : undefined;
-      const { code, status } = isObject(error) ? error : {};
+      const { code, status, details } = isObject(error) ? error : {};
+      if (JSON.stringify(details ?? "").includes('"AdminPolicyBlock"') || JSON.stringify(result.content ?? "").includes(ADMIN_BLOCK)) throw this.#needsApproval(true);
       if (code === 404 || code === 429 || (typeof code === "number" && code >= 500)) throw new GmailHttpError(`Google's Gmail connection answered ${code} to ${tool}`, code);
       throw new ToolRefusedError(tool, typeof status === "string" && /^[A-Z_]+$/.test(status) ? status : "");
     }

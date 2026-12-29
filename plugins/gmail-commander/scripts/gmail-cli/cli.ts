@@ -29,7 +29,7 @@ import {
   mailboxOf,
 } from "./lib/index.ts";
 import type { SavedImage, SavedAttachment } from "./lib/types.ts";
-import { ClosedLabelsError, PrivateListError, PrivateMessageError, UncheckedThreadError, httpReason, loadPrivateAddresses, probeMessageId } from "./lib/private-addresses.ts";
+import { ApprovalNeededError, ClosedLabelsError, PrivateListError, PrivateMessageError, UncheckedThreadError, httpReason, loadPrivateAddresses, probeMessageId } from "./lib/private-addresses.ts";
 
 /**
  * Resolve the email body from --body OR --body-file (mutually exclusive).
@@ -101,6 +101,22 @@ function formatError(error: unknown): string {
   }
 
   return e.message || `(empty Error; type=${e.name ?? "unknown"})`;
+}
+
+/** Exit code when mail is shown, or none is, and it is not certain that this is all. */
+const INCOMPLETE_EXIT = 8;
+
+/** Print a list. One that may not be complete says so in every form: a line, `complete: false` around the JSON, the exit code. */
+function printList(client: object, results: unknown[], asJson: boolean, print: () => void): void {
+  const why = mailboxOf(client)?.incomplete();
+  if (why) process.exitCode = INCOMPLETE_EXIT;
+  if (asJson) {
+    printJson(why ? { complete: false, why, results } : results);
+    if (why) console.error(why);
+    return;
+  }
+  print();
+  if (why) console.log(why);
 }
 
 const USAGE = `
@@ -202,7 +218,13 @@ CLOSED LABELS:
 
 EXIT CODES:
   0 ok · 1 error · 2 usage (exists) · 5 refused: private message · 6 private-address list unreadable
-  7 not shown: the thread, or the account's closed labels, could not be checked
+  7 not shown: the thread, or the account's closed labels, could not be checked, or
+    Google wants a person's approval first
+  8 the list is shown, but may not be complete (accounts on Google's connection).
+    A line says why; with --json the answer is then {"complete": false, "why":
+    ..., "results": [...]} instead of a plain array. Never report it as "nothing
+    found". An account of a Workspace organisation needs "workspace": true in
+    gmail-routes.json; its lists always end this way.
 
 ENVIRONMENT:
   GMAIL_OP_UUID     1Password item UUID for OAuth credentials (required)
@@ -310,11 +332,7 @@ async function main() {
           maxResults,
           ...(values.label ? { labelIds: values.label } : {}),
         });
-        if (asJson) {
-          printJson(emails);
-        } else {
-          printEmails(emails);
-        }
+        printList(client, emails, asJson, () => printEmails(emails));
         break;
       }
 
@@ -325,11 +343,7 @@ async function main() {
           process.exit(1);
         }
         const emails = await searchEmails(client, { query, maxResults });
-        if (asJson) {
-          printJson(emails);
-        } else {
-          printEmails(emails);
-        }
+        printList(client, emails, asJson, () => printEmails(emails));
         break;
       }
 
@@ -391,6 +405,11 @@ async function main() {
           printProgress
         );
         console.error(`Exported ${emails.length} emails to ${outputPath}`);
+        const why = mailboxOf(client)?.incomplete();
+        if (why) {
+          console.error(why);
+          process.exitCode = INCOMPLETE_EXIT;
+        }
         break;
       }
 
@@ -435,9 +454,7 @@ async function main() {
 
       case "drafts": {
         const drafts = await listDrafts(client, maxResults);
-        if (asJson) {
-          printJson(drafts);
-        } else {
+        printList(client, drafts, asJson, () => {
           for (const d of drafts) {
             console.log("─".repeat(60));
             console.log(`Draft ID: ${d.draftId}`);
@@ -450,7 +467,7 @@ async function main() {
           }
           console.log("─".repeat(60));
           console.log(`\n${drafts.length} draft(s)`);
-        }
+        });
         break;
       }
 
@@ -528,7 +545,7 @@ async function main() {
         process.exit(1);
     }
   } catch (error) {
-    if (error instanceof PrivateMessageError || error instanceof UncheckedThreadError || error instanceof ClosedLabelsError || error instanceof PrivateListError || error instanceof ProbeUsageError) {
+    if (error instanceof PrivateMessageError || error instanceof UncheckedThreadError || error instanceof ClosedLabelsError || error instanceof ApprovalNeededError || error instanceof PrivateListError || error instanceof ProbeUsageError) {
       console.error(error.message);
       process.exit(error.exitCode);
     }

@@ -198,6 +198,22 @@ export class PrivateMessageError extends Error {
 /** A fault of the whole run (a day's limit is used up), not a verdict about a thread: it ends the program with its own words. */
 export class RunStoppedError extends Error {}
 
+/**
+ * Google's MCP server wants a person's approval for this call, or the administrator forbids it. It says nothing about
+ * whether there is mail, so it must never look like an empty result. Asking again changes nothing.
+ */
+export class ApprovalNeededError extends Error {
+  readonly exitCode = UNCHECKED_EXIT;
+  constructor(byAdmin = false) {
+    super(
+      byAdmin
+        ? "Not shown: an administrator does not let agents read this through Google's connection. This does not say whether there is mail."
+        : "Not shown: Google wants a person's approval before an agent reads this, and this tool cannot ask for it. This does not say whether there is mail. The owner can look in Gmail.",
+    );
+    this.name = "ApprovalNeededError";
+  }
+}
+
 /** One conversation carries a closed label. */
 export class ClosedLabelError extends Error {}
 /** A snippet of a conversation, in whatever answer it came, names a listed address. */
@@ -220,7 +236,7 @@ export class UncheckedThreadError extends Error {
   readonly exitCode = UNCHECKED_EXIT;
   constructor(readonly messageId: string, cause: unknown) {
     const { status } = failureOf(cause);
-    super(
+    super(cause instanceof ApprovalNeededError ? `Message ${messageId} could not be checked. ${cause.message}` :
       `Not shown: message ${messageId} could not be checked for private addresses (${status ? `Gmail answered HTTP ${status}` : "a request to Gmail failed"}). ` +
         `This does not say that it is private. Try again in a minute.`,
     );
