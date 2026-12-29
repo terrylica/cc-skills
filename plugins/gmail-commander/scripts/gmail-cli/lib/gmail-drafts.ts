@@ -20,6 +20,7 @@ import { splitInlineQuotes } from "./inline-quotes.ts";
 import {
   assertMessageNotPrivate,
   READER_LINE,
+  assertDraftMayGo,
   assertStillOpen,
   loadPrivateAddresses,
   rulesFor,
@@ -424,12 +425,10 @@ export async function listDrafts(
   return shown;
 }
 
-/** A reader deletes only drafts in its own conversations. */
-async function assertOwnDraft(client: gmail_v1.Gmail, draftId: string): Promise<void> {
-  const src = threadSourceOf(client);
-  if (!src.reads || mailboxOf(client)) return; // Google's MCP server deletes none
-  const { message } = (await client.users.drafts.get({ userId: "me", id: draftId, format: "minimal" })).data;
-  await assertMessageNotPrivate(src, message?.id ?? "", loadPrivateAddresses());
+/** What may be done with a draft by its id alone. Google's MCP server deletes none. */
+async function assertMayGo(client: gmail_v1.Gmail, draftId: string): Promise<void> {
+  if (mailboxOf(client)) return;
+  await assertDraftMayGo(threadSourceOf(client), draftId, async () => (await client.users.drafts.get({ userId: "me", id: draftId, format: "metadata" })).data.message, loadPrivateAddresses());
 }
 
 /**
@@ -441,7 +440,7 @@ export async function deleteDraft(
   client: gmail_v1.Gmail,
   draftId: string
 ): Promise<void> {
-  await assertOwnDraft(client, draftId);
+  await assertMayGo(client, draftId);
   await client.users.drafts.delete({
     userId: "me",
     id: draftId,
@@ -459,7 +458,7 @@ export async function updateDraft(
   draftId: string,
   options: DraftOptions
 ): Promise<DraftResult> {
-  await assertOwnDraft(client, draftId);
+  await assertMayGo(client, draftId);
   const created = await createDraft(client, options);
   if (mailboxOf(client)) return { ...created, notes: [...(created.notes ?? []), oldDraftStays(draftId)] };
   if (!created.draftId || created.draftId === draftId) throw new Error(`Gmail did not name a new draft; the old draft ${draftId} was kept`);

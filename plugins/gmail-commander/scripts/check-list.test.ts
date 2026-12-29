@@ -49,7 +49,7 @@ test("every line that is wrong is named by its number and by what is wrong with 
 });
 
 test("it finds a fault exactly where a program would refuse the list", async () => {
-  for (const line of ["boss@example.com", "BOSS@Example.com ", "boss", "@example.com", "boss@example.com,", "'boss@example.com'", "visible-address  desk@example.com", "visible-addresses desk@example.com", "no-ai-domain corp.example.", "no-ai-domain a b.example", "a@example.com before 2026-12-01", "a@example.com BEFORE 2026-12-01T00:00Z", "  # boss", "\ufeffboss@example.com"]) {
+  for (const line of ["boss@example.com", "BOSS@Example.com ", "boss", "@example.com", "boss@example.com,", "'boss@example.com'", "visible-address  desk@example.com", "visible-addresses desk@example.com", "no-ai-domain corp.example.", "no-ai-domain a b.example", "a@example.com before 2026-12-01", "a@example.com before 2026-02-30T00:00:00Z", "a@example.com before 2028-02-29T00:00:00Z", "a@example.com BEFORE 2026-12-01T00:00Z", "  # boss", "\ufeffboss@example.com"]) {
     put(candidate, [line, "more@example.org"]); // a candidate of comments alone is empty, see below
     let good = true;
     try {
@@ -58,6 +58,15 @@ test("it finds a fault exactly where a program would refuse the list", async () 
       good = false;
     }
     expect([line, (await check()).code]).toEqual([line, good ? 0 : 1]);
+  }
+});
+
+test("a cut-off on a day that does not exist is refused, by the check and by the programs", async () => {
+  for (const [day, good] of [["2026-02-30T00:00:00Z", false], ["2027-02-29T10:00Z", false], ["2026-04-31T00:00:00.000Z", false], ["2026-12-01T24:00:00Z", false], ["2028-02-29T00:00:00Z", true], ["2026-12-31T23:59:59.999Z", true]] as const) {
+    put(candidate, [`a@example.com before ${day}`]);
+    expect([day, (await check()).code]).toEqual([day, good ? 0 : 1]);
+    if (good) expect(parsePrivateAddresses(`a@example.com before ${day}`).entries).toHaveLength(1);
+    else expect(() => parsePrivateAddresses(`a@example.com before ${day}`)).toThrow("line 1");
   }
 });
 

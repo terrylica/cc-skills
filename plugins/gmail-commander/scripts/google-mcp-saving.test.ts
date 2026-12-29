@@ -358,7 +358,7 @@ describe("the store", () => {
 });
 
 /** A case with a time limit of its own: Bun's five seconds are too few for hundreds of runs on a busy computer. */
-const within30s = (name: string, what: () => unknown) => test(name, what, 30_000);
+const within30s = (name: string, what: () => void | Promise<void>) => test(name, what, 30_000);
 
 describe("a change during the run", () => {
   const test = within30s;

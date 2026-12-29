@@ -157,6 +157,7 @@ import {
   gmailHttpError,
   gmailJson,
   READER_LINE,
+  assertDraftMayGo,
   forReader,
   loadPrivateAddresses,
   privateThreadsOrThrow,
@@ -1669,11 +1670,8 @@ if (import.meta.main) {
     process.exit(1);
   }
 
-  // A reader replaces only a draft in its own conversations.
-  if (source.reads && args.replace && !mailbox) {
-    const old = (await call(`drafts/${args.replace}?format=minimal`)).message as MessageRef | undefined;
-    await assertMessageNotPrivate(source, old?.id ?? "", privateList, checks);
-  }
+  const { replace } = args;
+  if (replace && !mailbox) await assertDraftMayGo(source, replace, async () => (await call(`drafts/${replace}?format=metadata`)).message as MessageRef, privateList);
 
   const message = { raw: b64url(mime), ...(threadId ? { threadId } : {}) };
 
@@ -1766,7 +1764,8 @@ if (import.meta.main) {
     // and the earlier versions were stored the same way.
     const stored = all.find((d) => d.id === createdDraftId);
     if (!stored) throw new Error(`the new draft ${createdDraftId} is not in the Drafts listing, so nothing could be compared with it`);
-    if (leaves && all.some((d) => d.id === leaves)) exitCode = 3; // named in the notes; nothing else about it is said
+    // A reader is told the same whether the old one exists or not.
+    if (leaves && (source.reads || all.some((d) => d.id === leaves))) exitCode = 3; // named in the notes; nothing else about it is said
     const raw = findLingering(stored, all.filter((d) => d.id !== args.replace));
     // Only drafts outside private threads are ever printed or deleted; the rest are counted.
     const found = { superseded: await withoutPrivateThreads(raw.superseded, screenThreads), related: await withoutPrivateThreads(raw.related, screenThreads) };

@@ -33,16 +33,18 @@ Every other rule comes first and counts as ever: another address on the list, on
 | Case | Result |
 | --- | --- |
 | `list`, `search`, `export`, `drafts`, the draft checks | other mail is missing, without a count. Every list says the same sentence, whether something was left out or not: "Only conversations with the addresses of this reader are shown, ..." |
-| `read`, attachments, `--reply-to`, `attribution-parse.ts --id` | exit 5 with one sentence, whatever the reason |
-| `draft-delete`, `--replace` | only for a draft in one of its conversations, else exit 5 |
+| `read`, attachments, `--reply-to`, `attribution-parse.ts --id` | exit 5 with one sentence, whatever the reason, also for an id that does not exist |
+| `draft-delete`, `--replace` | only for a draft in one of its conversations, else exit 5. An id that does not exist gets the same answer |
+| `gmail-drafts-audit.ts --keep` | a draft outside its mail is named as missing, like one that does not exist |
 | `exists`, `approve` | refused: the first would tell about other mail, the second is for the account itself |
+
+The drop list of the account is the one exception, and it tells nothing about other mail: how many messages it left out is counted only inside the reader's own conversations, and a direct read of such a message says that the drop list left it out.
 
 A list looks at the newest messages up to `-n` and shows those of them that are its mail. So `-n 50` can show three, and older mail of its own can lie further back: ask for more with a larger `-n`, or search for the address.
 
 ## Limits
 
 - **Hidden headers on Google's connection.** Google hides most headers of mail with files. Mail with a file is the reader's when its sender also stands beside one of its addresses in another conversation, and beside no address of somebody else ([how](./google-mcp-route.md), `own_addresses`). When that is not so and none of the addresses can be read in the conversation, nobody knows whether it is the reader's mail: it is left out, a direct read ends with exit 7, and the list ends with exit 8 because it is not complete. No number is given, but the exit code does say that something matched which could not be judged.
-- Whether a message id exists can be told from the answer to `read` (not found, or refused). Gmail's ids cannot be guessed.
 - **This is a rule in the tool, not a lock,** like all of them here. The sign-in can read the whole mailbox.
 
 ## The stored verdicts

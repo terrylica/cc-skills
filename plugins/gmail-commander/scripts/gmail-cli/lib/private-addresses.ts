@@ -264,6 +264,8 @@ export class DropUncheckedError extends UncheckedThreadError {
 interface Listed {
   /** Normalized full address. */
   norm: string;
+  /** As it stands in the file, in small letters, when that is not the same: a search looks for what is written. */
+  written?: string;
   /** Whether the listed local part carries a +tag (then only an exact match counts). */
   tagged: boolean;
   /** Epoch ms: when set, the address is private only for mail Gmail received before this time. */
@@ -350,7 +352,8 @@ function normalize(address: string): string {
 
 const listed = (address: string): Listed => {
   const norm = normalize(address);
-  return { norm, tagged: norm.slice(0, norm.lastIndexOf("@")).includes("+") };
+  const written = address.trim().toLowerCase();
+  return { norm, ...(written === norm ? {} : { written }), tagged: norm.slice(0, norm.lastIndexOf("@")).includes("+") };
 };
 /** A list of these addresses and nothing else: no line of it is a comment or a rule. */
 export const listOf = (addresses: readonly string[]): PrivateAddresses => ({ path: "", entries: addresses.map(listed) });
@@ -368,7 +371,8 @@ function readLine(raw: string): { domain?: string; entry?: Listed; not?: string 
   const cut = visible ? null : BEFORE_LINE.exec(line);
   const address = visible ? (visible[1] ?? "") : cut ? cut[1]! : line;
   const before = cut ? Date.parse(cut[2]!) : undefined;
-  if (cut && (!UTC_TIME.test(cut[2]!) || !Number.isFinite(before))) return { not: "has a cut-off that is not an ISO-8601 UTC time" };
+  // Written back it has to be the same day: 2026-02-30 would silently count as the 2nd of March.
+  if (cut && (!UTC_TIME.test(cut[2]!) || !Number.isFinite(before) || new Date(before!).toISOString().slice(0, 10) !== cut[2]!.slice(0, 10))) return { not: "has a cut-off that is not an ISO-8601 UTC time" };
   if (!BARE_ADDRESS.test(address)) return { not: `is not one bare email address${visible ? " after visible-address" : ""}` };
   return { entry: { ...listed(address), ...(before !== undefined ? { before } : {}), ...(visible ? { visible: true as const } : {}) } };
 }
@@ -1066,7 +1070,10 @@ async function linksVerdict(src: ThreadSource, threadId: string, messages: Map<s
       if (src.unseen && other !== threadId) await send(() => src.unseen!(other));
       if (list.reads && !seen.mine) {
         seen.mine = [...h.values()].some((m) => headersName(m, list.reads!));
-        seen.hides ||= (await src.hides?.(other)) ?? false;
+        const hides = (await src.hides?.(other)) ?? false;
+        seen.hides ||= hides;
+        // An answer to such mail is closed for the others like the mail itself, so it is the reader's too.
+        if (hides && !seen.mine) seen.mine = (await src.bySender?.(other)) ?? false;
       }
     } catch (e) {
       failed.push(e);
@@ -1347,7 +1354,8 @@ export async function assertMessageNotPrivate(src: ThreadSource, messageId: stri
   } catch (e) {
     if (e instanceof RunStoppedError) throw e;
     // "No such message" is an answer about the id; anything else means that the check could not finish.
-    throw failureOf(e).status === 404 ? e : new UncheckedThreadError(messageId, e);
+    if (failureOf(e).status !== 404) throw new UncheckedThreadError(messageId, e);
+    throw list.reads ? new PrivateMessageError(messageId, "reader") : e; // a reader is not told whether other mail exists
   }
   const v = await threadVerdict(src, threadId, [messageId], list, send);
   src.decided?.();
@@ -1357,6 +1365,26 @@ export async function assertMessageNotPrivate(src: ThreadSource, messageId: stri
   if (v.state === "unchecked") throw new UncheckedThreadError(messageId, v.cause);
   await closedLabelsConfirmed(src, send);
   return threadId;
+}
+
+/**
+ * Before a draft is deleted or replaced by its id: a reader does that only with drafts in its own conversations, and nobody
+ * with one that the drop list leaves out. `get` asks for the draft's message with its headers. A reader is told the same
+ * whether another draft exists or not, and no message id.
+ */
+export async function assertDraftMayGo(src: ThreadSource, draftId: string, get: () => Promise<Shown>, addresses: PrivateAddresses | null): Promise<void> {
+  if (!src.reads && !src.drops) return;
+  let message: Shown;
+  try {
+    message = await get();
+    if (src.reads) await assertMessageNotPrivate(src, message?.id ?? "", addresses);
+  } catch (e) {
+    if (src.reads && (e instanceof PrivateMessageError || failureOf(e).status === 404)) throw new PrivateMessageError(draftId, "reader");
+    throw e;
+  }
+  const verdict = src.drops?.judge(message) ?? "shown";
+  if (verdict === "dropped") throw new PrivateMessageError(draftId, "drop");
+  if (verdict === "unchecked") throw new DropUncheckedError(draftId);
 }
 
 /** Why a thread stayed unchecked: headers that Google hides beside files, an approval that is missing, a parent that was not found; or a passing fault. */

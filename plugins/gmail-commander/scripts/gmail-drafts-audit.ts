@@ -114,7 +114,7 @@ if (import.meta.main) {
   let found: Awaited<ReturnType<typeof auditScreened>>;
   try {
     const checks = screeningRun(); // one time budget for both screenings
-    found = await auditScreened(drafts, keep, (refs) => privateThreadsOrThrow(source, refs, privateList, checks));
+    found = await auditScreened(drafts, keep, (refs) => privateThreadsOrThrow(source, refs, privateList, checks), !!source.reads);
   } catch (e) {
     console.error(`could not check the Drafts folder, nothing was listed or deleted: ${(e as Error).message}`);
     process.exit(2);
@@ -131,7 +131,7 @@ if (import.meta.main) {
   let lingering = flagged;
   if (args.prune && found.missingKept.length > 0) {
     console.error(
-      `REFUSED --prune: ${found.missingKept.length} kept id(s) are not in the Drafts folder (${found.missingKept.join(", ")}). ` +
+      `REFUSED --prune: ${found.missingKept.length} kept id(s) are not ${source.reads ? "among the drafts of this reader" : "in the Drafts folder"} (${found.missingKept.join(", ")}). ` +
         `If one was redrafted, its replacement is among the flagged drafts below and would be deleted. Correct the keep list, then re-run. Nothing was deleted.`,
     );
     for (const d of flagged) console.error(`flagged     ${describe(d)}`);
@@ -147,7 +147,7 @@ if (import.meta.main) {
   }
   for (const s of found.superseded) console.error(`superseded  ${describe(s.draft)}\n            by ${describe(s.by)}`);
   for (const d of found.outOfPlay) console.error(`out of play ${describe(d)}`);
-  for (const id of found.missingKept) console.error(`kept but not in the folder: ${id}`);
+  for (const id of found.missingKept) console.error(`kept but not ${source.reads ? "among the drafts of this reader" : "in the folder"}: ${id}`);
   if (pruned.length > 0) console.error(`pruned ${pruned.length}: ${pruned.join(", ")}`);
   console.log(
     JSON.stringify({

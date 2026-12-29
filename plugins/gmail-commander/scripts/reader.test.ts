@@ -141,6 +141,31 @@ describe.each([...ROUTES])("a reader on the route %s", (route) => {
     expect(g.drafts.map((d) => d.id)).toEqual(["r2"]);
   });
 
+  test("whether an id outside its mail exists is not said: a draft to keep, to delete or to replace, and a message", async () => {
+    g.drafts = [{ id: "r1000000000001", msg: { id: "md", thread: "D", from: "me@example.net", to: "ann@example.net" } }, { id: "r1000000000002", msg: { id: "od", thread: "O", from: "me@example.net", to: "ann@example.net" } }];
+    const says = async (make: (id: string) => string[], there: string, gone: string) => {
+      const drafts = [...g.drafts];
+      const a = await run("work-reader", make(there));
+      g.drafts = [...drafts];
+      const b = await run("work-reader", make(gone));
+      g.drafts = drafts;
+      const without = (r: typeof a, id: string) => [r.code, r.all.replaceAll(id, "ID").replace(/"(?:draftId|threadId)":"[^"]*"/g, "").replace(/n9+\d*|r9+\d*/g, "NEW")];
+      expect(without(a, there)).toEqual(without(b, gone));
+      return a;
+    };
+    const [there, gone] = ["r1000000000002", "r1000000000009"];
+    const audit = await says((id) => ["gmail-drafts-audit.ts", "--account", "work-reader", "--keep", id], there, gone);
+    expect(audit.stdout).toContain(`"missingKept":["${there}"]`);
+    if (route === "direct") {
+      expect((await says((id) => ["gmail-drafts-audit.ts", "--account", "work-reader", "--keep", id, "--prune"], there, gone)).code).toBe(1);
+      expect((await says((id) => [CLI, "draft-delete", id], there, gone)).code).toBe(5);
+    }
+    await says((id) => ["gmail-draft.ts", "--account", "work-reader", "--body", join(dir, "body.md"), "--from", "Me <me@example.net>", "--to", DESK, "--subject", "s", "--replace", id], there, gone);
+    expect((await says((id) => [CLI, "read", id], "o1", "zz")).code).toBe(5);
+    const own = await run("work-reader", ["gmail-drafts-audit.ts", "--account", "work-reader", "--keep", "r1000000000001"]);
+    expect(own.stdout).toContain('"missingKept":[]');
+  });
+
   test("mail to its address that joins another conversation makes that its own, and nothing stored hides it", async () => {
     for (const _run of twice) expect((await shown("work-reader")).ids).not.toContain("o1");
     expect((await shown("work")).ids).toBe("o1 o2");

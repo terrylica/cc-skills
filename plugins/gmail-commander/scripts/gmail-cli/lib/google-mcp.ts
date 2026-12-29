@@ -684,51 +684,58 @@ export class McpMailbox {
     });
   }
   async #askFor(people: Array<[person: string, waits: PromiseWithResolvers<Standings>]>): Promise<void> {
+    const names = people.map(([p]) => p);
+    const formsOf = (entries: ReadonlyArray<{ norm: string; written?: string }> = []) => [...new Set(entries.flatMap((e) => [e.norm, ...(e.written ? [e.written] : [])]))];
     try {
-      const names = people.map(([p]) => p);
-      const lines = (this.#o.list?.entries ?? []).filter((e) => e.visible).map((e) => e.norm);
-      const [others, own] = await Promise.all([this.#beside(names, lines), this.#beside(names, (this.#o.list?.reads?.entries ?? []).map((e) => e.norm))]);
-      for (const [person, waits] of people) waits.resolve({ others: others.get(person) ?? [], own: own.get(person) ?? [] });
+      const [others, own] = await Promise.all([this.#beside(names, formsOf(this.#o.list?.entries.filter((e) => e.visible))), this.#beside(names, formsOf(this.#o.list?.reads?.entries))]);
+      for (const [person, waits] of people) {
+        const [a, b] = [others.get(person), own.get(person)];
+        if (a && b) waits.resolve({ others: a, own: b });
+        else waits.reject(new IncompleteAnswerError());
+      }
     } catch (e) {
       for (const [, waits] of people) waits.reject(e);
     }
   }
   /**
-   * Where these people stand beside one of these addresses, by one search for all of them. Google names at most five
-   * messages of a conversation, so it can stay open whom a hit is about. Then those who were not named are searched for
-   * again, without the others, and in the end one by one: nobody is closed for a hit that is about somebody else.
+   * Where each of these people stands beside one of these addresses: in one message, whose sender or recipients name both or
+   * whose text names the address. The answer for a person is the one that a search for that person alone gives, whoever
+   * else is asked about in the run. A search for several only saves requests: when it finds nothing, that holds for all of
+   * them, and when a message that Google names shows both, that is sure. A hit says nothing more, because Google names only
+   * five messages of a conversation and no text, so those who are still open are asked about again in smaller groups, and
+   * in the end alone. No entry: nobody can say, because the search did not come to an end.
    */
   async #beside(people: string[], addresses: string[]): Promise<Map<string, Standing[]>> {
     const out = new Map<string, Standing[]>();
-    if (addresses.length === 0) return out;
+    if (addresses.length === 0) return new Map(people.map((p) => [p, []]));
     const anywhere = (address: string) => ["from", "to", "cc", "bcc"].map((op) => `${op}:${address}`);
     const group = (terms: string[]) => `(${terms.join(" OR ")})`;
-    const wanted = listOf(addresses);
-    const ask = async (who: string[]) => {
+    const ask = async (who: string[]): Promise<void> => {
       const { found, all } = await this.#pages(`${group(who.flatMap(anywhere))} ${group(addresses.flatMap((a) => [...anywhere(a), `"${a}"`]))}`, "THREAD_VIEW_METADATA_ONLY");
-      if (!all && found.length === 0) throw new IncompleteAnswerError();
-      let sure = all;
-      for (const t of found) {
-        const messages = objects(t.messages);
-        const named = messages.flatMap((m) => [text(m.sender), ...strings(m.toRecipients), ...strings(m.ccRecipients), ...strings(m.bccRecipients)]);
-        const here = who.length === 1 ? who : who.filter((p) => named.some((a) => isListed(a, listOf([p]))));
-        if (here.length === 0 || Number(t.messageCount) !== messages.length) sure = false;
-        for (const p of here) out.set(p, [...(out.get(p) ?? []), { threadId: text(t.id), seen: named.some((a) => isListed(a, wanted)) }]);
+      if (found.length === 0 && all) return who.forEach((p) => out.set(p, []));
+      const named = found.map((t) => ({ threadId: text(t.id), messages: objects(t.messages).map((m) => new Set([text(m.sender), ...strings(m.toRecipients), ...strings(m.ccRecipients), ...strings(m.bccRecipients)].map((a) => a.toLowerCase()))) }));
+      // Letter for letter as it was searched for: another form would be sure here and unknown to a search for one alone.
+      const together = (messages: Array<Set<string>>, person: string) => messages.some((m) => m.has(person) && addresses.some((a) => m.has(a)));
+      const [one] = who;
+      if (who.length === 1 && one) {
+        if (found.length > 0) out.set(one, named.map((t) => ({ threadId: t.threadId, seen: together(t.messages, one) })));
+        return;
       }
-      return sure;
+      for (const p of who) {
+        const sure = named.filter((t) => together(t.messages, p)).map((t) => ({ threadId: t.threadId, seen: true }));
+        if (sure.length > 0) out.set(p, sure);
+      }
+      const open = who.filter((p) => !out.has(p));
+      if (open.length === 0) return;
+      if (open.length < who.length) return ask(open);
+      const half = Math.ceil(open.length / 2);
+      await Promise.all([ask(open.slice(0, half)), ask(open.slice(half))]);
     };
-    for (let left = people; left.length > 0; ) {
-      const sure = await ask(left);
-      const rest = left.filter((p) => !out.has(p));
-      if (sure || left.length === 1) break;
-      if (rest.length === left.length) {
-        for (const p of rest) await ask([p]);
-        break;
-      }
-      left = rest;
-    }
+    await ask(people);
     return out;
   }
+  /** Whether the rules in force ask about senders at all; the key of the store covers what this depends on. */
+  #asksSenders = () => !!this.#o.list && (!!this.#o.list.reads || this.#o.list.entries.some((e) => e.visible));
   /**
    * What the senders of the mail with hidden headers in a thread say about it: `closed`, because one of them stands beside
    * a visible address elsewhere; for a reader `mine`, when that is its own address and no other. Undefined: nothing sure.
@@ -736,8 +743,8 @@ export class McpMailbox {
    */
   async #bySender(threadId: string, messages: readonly Message[]): Promise<"closed" | "mine" | undefined> {
     const hidden = messages.filter((m) => !m.whole && !m.draftId);
-    const { entries = [], reads, own } = this.#o.list ?? {};
-    if (hidden.length === 0 || (!reads && !entries.some((e) => e.visible))) return undefined;
+    const { own } = this.#o.list ?? {};
+    if (hidden.length === 0 || !this.#asksSenders()) return undefined;
     if (!own) {
       this.#o.warn?.(NOT_CHECKED_BY_SENDER);
       return undefined;
@@ -770,8 +777,10 @@ export class McpMailbox {
    * The second check after a change reads it.
    */
   async #passes(threadId: string): Promise<string | undefined> {
-    const entry = this.#threads.has(threadId) || this.#second || this.#o.reads ? undefined : this.#o.store?.get(threadId);
-    if (entry && typeof entry !== "string") return stateOf(entry);
+    const stored = this.#threads.has(threadId) || this.#second || this.#o.reads ? undefined : this.#o.store?.get(threadId);
+    // Not when it holds mail with hidden headers: who sent that is asked about in every run.
+    const entry = stored && typeof stored !== "string" && !stored.files?.some(([t]) => t === threadId) ? stored : undefined;
+    if (entry) return stateOf(entry);
     return (await this.#mayBeLinked(threadId)) ? this.#held.get(threadId) : undefined;
   }
 
@@ -818,6 +827,8 @@ export class McpMailbox {
     const listed = this.#fromList.has(threadId);
     if (!entry) return undefined;
     if (typeof entry === "string") return listed ? entry : undefined;
+    // Whether mail with hidden headers is a reader's own can change with every mail of its sender: checked in full.
+    if (entry.files && this.#o.reads) return undefined;
     this.#fromList.delete(threadId);
     const wanted = [...new Set(asked)];
     if (wanted.some((id) => !entry.ids.includes(id))) return undefined;
@@ -826,14 +837,20 @@ export class McpMailbox {
     const [readers] = await Promise.all([entry.readers, whole].map((ids) => Promise.all(ids.map((id) => this.#content(id, false, { threadId })))));
     const rests = new Map([[threadId, stateOf(entry)], ...entry.links]);
     if (readers!.length > 0 && !(await this.#linksStillHold(threadId, readers!, rests))) return undefined;
-    const now = objects((await this.#lastLook(threadId, rests, new Set([threadId, ...entry.links.map(([t]) => t)]))).get(threadId)!.messages);
+    const looked = await this.#lastLook(threadId, rests, new Set([threadId, ...entry.links.map(([t]) => t)]));
+    const now = objects(looked.get(threadId)!.messages);
     // The link to a mail that was not found counts only when every answer is old enough for the search, by the clock of now.
     if (readers!.length > 0 && !now.every((m) => oldEnough(text(m.internalDate)))) return undefined;
     if (entry.other) return "other";
     const messages = await Promise.all(now.map(async (m) => (whole.includes(text(m.id)) ? this.#content(text(m.id), false, { threadId, ...m }) : this.#visible({ threadId, ...m }))));
     if (messages.some((m) => m.threadId !== threadId || !headerOf(m.headers, "From"))) return undefined;
     // Who sent mail with hidden headers is asked about in every run: that person can have written to a visible address since.
-    if (entry.files && (this.#o.reads || (await this.#bySender(threadId, messages.filter((m) => entry.files!.includes(m.id)).map((m) => ({ ...m, whole: false })))))) return undefined;
+    // The same for the mail that the conversation answers. All these questions wait for each other and go into one search.
+    const senders = (entry.files ?? []).map(([t, ids]) => {
+      const mail = objects(looked.get(t)?.messages).filter((m) => ids.includes(text(m.id)));
+      return mail.length === ids.length ? this.#bySender(t, mail.map((m) => this.#visible({ threadId: t, ...m }))) : Promise.resolve("closed" as const);
+    });
+    if ((await Promise.all(senders)).some(Boolean)) return undefined;
     if (visiblyPrivate(messages.map((m) => ({ headers: this.#screened(m), texts: m.texts.map((t) => t.text) })), this.#o.list!)) return undefined;
     this.#cleared.set(threadId, frozen(messages));
     return "clear";
@@ -870,10 +887,15 @@ export class McpMailbox {
     const leaving = [...new Set(messages.flatMap((m) => referencedIds(m.headers)))].filter((id) => !own.has(id));
     const links = new Set(leaving.flatMap((id) => [...(this.#leadsTo.get(id) ?? [])]).filter((t) => t !== threadId));
     if ([...links].some((t) => this.#drafted.has(t))) return store.set(threadId, undefined);
+    // Every sender that was asked about on the way counts: in this conversation, and in those that it answers.
+    const files = (this.#asksSenders() ? [threadId, ...links] : []).flatMap((t): Array<[string, string[]]> => {
+      const hidden = (t === threadId ? messages : (this.#threads.get(t) ?? [])).filter((m) => !m.whole && !m.draftId).map((m) => m.id);
+      return hidden.length > 0 ? [[t, hidden]] : [];
+    });
     store.set(threadId, {
       ids: messages.map((m) => m.id).sort(),
       ...(other ? { other: true as const } : {}),
-      ...(messages.some((m) => !m.whole) ? { files: messages.filter((m) => !m.whole).map((m) => m.id) } : {}),
+      ...(files.length > 0 ? { files } : {}),
       links: [...links].map((t) => [t, this.#held.get(t) ?? ""]),
       ...(leaving.some((id) => !this.#surelyFound.has(id)) ? { gone: true as const } : {}),
       // The first message that names an id names the fewest others.

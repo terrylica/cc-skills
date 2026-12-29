@@ -3,7 +3,7 @@
 //
 // Run: bun test plugins/gmail-commander/scripts/file-sender.test.ts
 import { afterAll, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -87,13 +87,18 @@ describe("mail with a file from somebody in a closed conversation", () => {
     g.msgs = [{ ...CASE, ...over }, mail("f", "F", { files: pdf })];
     expect(await says(["F"])).toBe("closed");
   });
-  test("one search for all senders of a run, none without mail with a file, and none without a visible-address line", async () => {
+  test("few searches for all senders of a run, none without mail with a file, and none without a visible-address line", async () => {
     g.msgs = [CASE, ...Array.from({ length: 12 }, (_, i) => mail(`f${i}`, `F${i}`, { from: `p${i % 6}@example.net`, files: pdf })), mail("f", "F", { files: pdf })];
     const threads = [...Array.from({ length: 12 }, (_, i) => `F${i}`), "F"];
     for (let i = 0; i < 2; i++) {
       expect(await run(threads)).toBe(`${"open ".repeat(12)}closed`);
-      expect(searches.filter((q) => q.includes("from:"))).toHaveLength(1);
+      // One for all; as it found something, one more for those that it was not surely about. Then Ann's mail is known.
+      expect([i, searches.filter((q) => q.includes("from:")).length]).toEqual([i, 2 - i]);
     }
+    g.msgs = g.msgs.slice(1, 13);
+    rmSync(verdicts, { recursive: true, force: true });
+    await run(threads.slice(0, 12));
+    expect(searches.filter((q) => q.includes("from:"))).toHaveLength(1);
     g.msgs = [CASE, mail("o", "O")];
     expect([await run(["O"]), searches]).toEqual(["open", ["x"]]);
     g.msgs = [CASE, mail("f", "F", { files: pdf })];
@@ -149,6 +154,105 @@ describe("mail with a file from somebody in a closed conversation", () => {
     expect(await run(["F"])).toBe("unchecked");
     expect(searches.filter((q) => q.includes("OR (b"))).toEqual([]);
   });
+});
+
+// Ann wrote to the desk. Bob wrote only to the owner, in the same conversation: he and the address stand in no message together.
+const BESIDE: Record<string, Msg[]> = {
+  "in one message": [CASE],
+  "in two messages of one conversation": [CASE, mail("d2", "D", { from: "bob@example.net" })],
+  "the same, the other way round": [mail("d2", "D", { from: "bob@example.net", date: AT - 2 * HOUR }), CASE],
+  "the address answers only one of them": [mail("d0", "D"), mail("d2", "D", { from: "bob@example.net" }), mail("d3", "D", { from: DESK, to: "ann@example.net" })],
+  "named in the text by one of them": [mail("d0", "D", { body: `Ask ${DESK}.` }), mail("d2", "D", { from: "bob@example.net" })],
+  "a plus form of the address": [mail("d0", "D", { to: "desk+office@example.com" }), CASE, mail("d2", "D", { from: "bob@example.net", to: "desk+office@example.com" })],
+  "beside two addresses": [CASE, mail("d2", "D", { from: "bob@example.net", to: LEGAL }), mail("e", "E", { from: "cat@example.net", to: `${DESK}, ${LEGAL}` })],
+  "in a long conversation": [...Array.from({ length: 6 }, (_, i) => mail(`x${i}`, "D", { from: "bob@example.net", date: AT - 9 * HOUR + i })), CASE, mail("d9", "D", { from: "cat@example.net" })],
+  "beside nobody": [mail("d2", "D", { from: "bob@example.net" })],
+};
+const READERS: Record<string, Setting> = { "the account": {}, "a reader": { reads: [DESK] }, "a reader beside another address": { reads: [DESK], lines: [VISIBLE, `visible-address ${LEGAL}`] } };
+describe.each(Object.entries(READERS))("the verdict of a mail does not depend on what else is listed, for %s", (_who, o) => {
+  const FILES = ["ann", "bob", "cat"].map((who) => mail(who, who.toUpperCase(), { from: `${who}@example.net`, files: pdf }));
+  test.each(Object.entries(BESIDE))("%s", async (_name, told) => {
+    g.msgs = [...told, ...FILES];
+    const threads = ["ANN", "BOB", "CAT"];
+    const fresh = async (list: string[]) => {
+      rmSync(verdicts, { recursive: true, force: true });
+      return run(list, o);
+    };
+    const alone: string[] = [];
+    for (const t of threads) alone.push(await fresh([t]));
+    expect(await fresh(threads)).toBe(alone.join(" "));
+    expect(await fresh(threads.toReversed())).toBe(alone.toReversed().join(" "));
+    // In every pair, and with a store that a run about the others filled.
+    for (const [i, j] of [[0, 1], [1, 0], [1, 2], [2, 0]] as const) {
+      expect(await fresh([threads[i]!, threads[j]!])).toBe(`${alone[i]} ${alone[j]}`);
+      expect(await run(threads, o)).toBe(alone.join(" "));
+    }
+  });
+});
+test("Bob's mail stays as it is although Ann wrote to the address in a conversation that both stand in", async () => {
+  g.msgs = [...BESIDE["in two messages of one conversation"]!, mail("fa", "FA", { files: pdf }), mail("fb", "FB", { from: "bob@example.net", files: pdf })];
+  expect(await says(["FA", "FB"])).toBe("closed open");
+  expect(await says(["FA", "FB"], { reads: [DESK] })).toBe("open unchecked");
+});
+
+describe.each(Object.entries(READERS))("a stored verdict rests on every sender that was asked about on the way, for %s", (_who, o) => {
+  const f = mail("f", "F", { files: pdf });
+  const answers = (id: string, to: string, over: Partial<Msg> = {}) => mail(id, id.toUpperCase(), { from: "bob@example.net", refs: `<${to}@mail.example.net>`, ...over });
+  const boxes: Record<string, { mail: Msg[]; threads: string[] }> = {
+    "the mail itself": { mail: [f], threads: ["F"] },
+    "an answer to it": { mail: [f, answers("r", "f")], threads: ["R"] },
+    "both, the answer first": { mail: [f, answers("r", "f")], threads: ["R", "F"] },
+    "both, the answer last": { mail: [f, answers("r", "f")], threads: ["F", "R"] },
+    "two answers and a mail beside them": { mail: [f, answers("r", "f"), answers("s", "f"), answers("q", "gone")], threads: ["Q", "R", "S"] },
+    "an answer that has a file itself": { mail: [f, answers("r", "f", { files: pdf }), mail("r2", "R", { from: "cat@example.net", refs: "<f@mail.example.net>" })], threads: ["R"] },
+    "a file in the middle of the answered conversation": { mail: [mail("g0", "G", { from: "cat@example.net" }), mail("g1", "G", { files: pdf }), answers("r", "g0")], threads: ["R", "G"] },
+    "what the owner sent": { mail: [{ ...f, from: ME, to: "ann@example.net" }, answers("r", "f")], threads: ["R"] },
+  };
+  test.each(Object.entries(boxes))("%s", async (_name, { mail: box, threads }) => {
+    for (const later of [[CASE], [mail("l", "L", { to: LEGAL })], [CASE, mail("l", "L", { to: LEGAL })]]) {
+      g.msgs = box;
+      rmSync(verdicts, { recursive: true, force: true });
+      await run(threads, o);
+      await run(threads, o);
+      g.msgs = [...box, ...later];
+      const stored = await run(threads, o);
+      rmSync(verdicts, { recursive: true, force: true });
+      expect([later.map((m) => m.id), stored]).toEqual([later.map((m) => m.id), await run(threads, o)]);
+      if (later.includes(CASE) && !o.reads) expect(stored.split(" ").filter((v) => v === "closed").length).toBeGreaterThan(0);
+    }
+  });
+  test("also when the store knows only the answered mail, and the answer is new", async () => {
+    g.msgs = [f];
+    await run(["F"], o);
+    g.msgs = [f, CASE, answers("r", "f")];
+    const stored = await run(["R"], o);
+    rmSync(verdicts, { recursive: true, force: true });
+    expect(stored).toBe(await run(["R"], o));
+    expect(stored).toBe(o.reads ? "open" : "closed");
+  });
+  test("also when the sender was known to the address before, and then writes to another one or is no more beside it", async () => {
+    for (const later of [[f, CASE, mail("l", "L", { to: LEGAL })], [f], [f, answers("r", "f"), CASE, mail("l", "L", { to: LEGAL })]]) {
+      g.msgs = [f, CASE, answers("r", "f")];
+      rmSync(verdicts, { recursive: true, force: true });
+      for (let i = 0; i < 2; i++) expect(await run(["F", "R"], o)).toBe(o.reads ? "open open" : "closed closed");
+      if (!o.reads) continue; // what is closed for the account stays closed, as before
+      g.msgs = later;
+      const stored = await run(["F"], o);
+      rmSync(verdicts, { recursive: true, force: true });
+      expect(stored).toBe(await run(["F"], o));
+    }
+  });
+  test("and it keeps no address for that, only Google's ids", async () => {
+    g.msgs = [f, answers("r", "f")];
+    await run(["R", "F"], o);
+    const text = readdirSync(verdicts).filter((n) => n.endsWith(".json")).map((n) => readFileSync(join(verdicts, n), "utf-8")).join();
+    expect(text).not.toMatch(/@|example|ann|bob/i);
+  });
+});
+test("for a reader an answer to such mail is its mail, as it is closed for the account", async () => {
+  g.msgs = [CASE, mail("f", "F", { files: pdf }), mail("r", "R", { from: "bob@example.net", refs: "<f@mail.example.net>" })];
+  expect(await says(["R"])).toBe("closed");
+  expect(await says(["R"], { reads: [DESK] })).toBe("open");
 });
 
 describe("the owner's own addresses", () => {
