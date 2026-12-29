@@ -263,8 +263,9 @@ describe.each([...ROUTES])("a label that comes or goes, %s", (route) => {
     await search(route);
     start();
     expect((await search(route)).ids).toBe("a b");
-    // On the direct route the two messages are asked for last, at once, and each says its own labels.
-    const last = g.requests.length - (route === "direct" ? 2 : 1);
+    // The names of the labels are read last. Before them, on the direct route, come the two messages at once, and each
+    // says its own labels; on google-mcp the conversation as a whole.
+    const last = g.requests.length - 2;
     expect(last).toBeGreaterThan(1);
     for (let at = 1; at <= last; at++) {
       start();
@@ -335,6 +336,58 @@ describe.each([...ROUTES])("labels that cannot be judged, %s", (route) => {
   });
 });
 
+// The review of pull request 86: the map of names is a snapshot, and labels can be made and moved while a run goes on.
+describe.each([...ROUTES])("the names of the labels change during a run, %s", (route) => {
+  const talk = (): Msg[] => [{ ...a, labels: ["INBOX", "L5"] }, { id: "o", thread: "O" }];
+  test("a label is moved under a closed one, at any request of the run", async () => {
+    g.msgs = talk();
+    expect((await search(route)).ids).toBe("a o");
+    const requests = g.requests.length;
+    const start = () => {
+      Object.assign(g, { labels: LABELS, change: undefined, mcp: {} });
+      forgetVerdicts();
+    };
+    for (let at = 1; at < requests; at++) {
+      start();
+      let n = 0;
+      const step = () => {
+        if (++n === at) g.labels = LABELS.map((l) => (l.id === "L5" ? { ...l, name: `${CLOSED}/Moved` } : l));
+      };
+      g.change = step;
+      g.mcp.change = step;
+      const got = await search(route).then((r) => r.ids).catch((e: { exitCode?: number }) => String(e.exitCode));
+      expect([at, got.includes("a")]).toEqual([at, false]);
+    }
+  });
+  test("a label is made below a closed one and set, after the names were read: that conversation is left out, the other is shown", async () => {
+    g.msgs = [{ ...a, labels: ["INBOX", "L9"] }, { id: "o", thread: "O" }];
+    // The list never names it: made a moment later, or left out of the answer.
+    expect(await search(route)).toEqual({ ids: "o", left: [0, 1, 0] });
+    expect(await read(route)).toBe(7);
+  });
+  test("a name that goes away before the end stops the run", async () => {
+    g.msgs = talk();
+    let lists = 0;
+    const gone = () => {
+      if (++lists === 1) g.labels = LABELS.filter((l) => l.id !== "L1");
+    };
+    g.change = (what) => (what.startsWith("labels") ? gone() : undefined);
+    g.mcp.change = (tool) => (tool === "list_labels" ? gone() : undefined);
+    expect(await failure(search(route))).toBeInstanceOf(ClosedLabelsError);
+  });
+  test("a message that came with labels and comes without them a moment later is not taken for one without any", async () => {
+    g.msgs = talk();
+    const seen = new Map<string, number>();
+    const strip = (answer: Record<string, any>) => {
+      for (const m of [answer, ...(answer.messages ?? [])]) if (m.id === "a" && m.labelIds && seen.set("a", (seen.get("a") ?? 0) + 1).get("a")! > 1) delete m.labelIds;
+      return answer;
+    };
+    g.change = (_what, answer) => strip(answer);
+    g.mcp.change = (tool, _args, answer) => (tool === "search_threads" ? answer : strip(answer));
+    expect(await search(route)).toEqual({ ids: "o", left: [0, 1, 0] });
+  });
+});
+
 test("google-mcp: closed labels alone do not hide a conversation for its files, and an address does", async () => {
   const files = [{ filename: "plan.pdf", type: "application/pdf", content: "%PDF" }];
   g.msgs = [{ ...a, files }];
@@ -395,26 +448,26 @@ describe("requests", () => {
     expect(urls.filter((u) => u.includes("labelIds"))).toEqual([]);
     expect(await asked("google-mcp", [])).toEqual([...times(3, "mcp get_message RAW"), ...times(2, "mcp get_thread FULL_CONTENT"), ...times(2, "mcp get_thread METADATA_ONLY"), "mcp search_threads"]);
   });
-  test("on google-mcp the setting costs one request a run, one more for each draft, and eleven when no message shows a label", async () => {
+  test("on google-mcp the setting costs two requests a run, one more for each draft, and eleven when no message shows a label", async () => {
     list(`${BOSS}\n`);
     g.msgs = mail();
     const cost = async (names: string[]) => (await search("google-mcp", names), counted);
     const twice = async (names: string[]) => (forgetVerdicts(), [await cost(names), await cost(names)]);
     const [first, again] = await twice([]);
-    expect(await twice([CLOSED])).toEqual([first! + 1, again! + 1]);
+    expect(await twice([CLOSED])).toEqual([first! + 2, again! + 2]);
     g.drafts = [{ id: "r1", msg: { ...a, id: "d" } }];
     const [draft] = await twice([]);
-    expect((await twice([CLOSED]))[0]).toBe(draft! + 2);
+    expect((await twice([CLOSED]))[0]).toBe(draft! + 3);
     g.drafts = [];
     g.msgs = [{ ...a, labels: [] }, { id: "s", thread: "S", labels: ["SENT"], date: AT - 1 }];
     const one = async (names: string[]) => (forgetVerdicts(), await readEmail(open("google-mcp", names), "a"), counted);
-    expect(await one([CLOSED])).toBe((await one([])) + 12);
+    expect(await one([CLOSED])).toBe((await one([])) + 13);
   });
-  test("on the direct route it costs one request a run beside a list that is in force", async () => {
+  test("on the direct route it costs three requests a run beside a list that is in force", async () => {
     list(`${BOSS}\n`);
     g.msgs = mail();
     const before = await asked("direct", []);
     expect((await asked("direct", [CLOSED])).filter((r) => !r.startsWith("labels"))).toEqual(before);
-    expect(g.requests.length).toBe(before.length + 1);
+    expect(g.requests.length).toBe(before.length + 3);
   });
 });

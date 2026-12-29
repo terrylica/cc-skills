@@ -127,6 +127,47 @@ describe("google-mcp: beside a file, where Google hides headers", () => {
   });
 });
 
+// The review of pull request 86.
+const LINES: Record<string, string> = { "a visible-address line": VISIBLE, "an ordinary line": SEEN };
+describe.each(Object.entries(LINES))("spellings, %s", (_kind, line) => {
+  const Q = (s: string) => `=?UTF-8?Q?${s.replace("@", "=40")}?=`;
+  const B = (s: string) => `=?UTF-8?B?${Buffer.from(s).toString("base64")}?=`;
+  const cases: Array<[string, Partial<Msg>]> = [
+    ["two encoded words, white space between them", { subject: `${Q("de")} ${Q("sk@example.com")}` }],
+    ["a line end between them", { subject: `${B("de")}\r\n ${Q("sk@example.com")}` }],
+    ["three of them in a display name", { from: `${B("de")}  ${B("sk@exam")}\t${B("ple.com")} <x@example.net>` }],
+    ["a soft hyphen in the HTML", { html: `<p>${long}</p>de&shy;sk@example.com` }],
+    ["the same without its semicolon", { html: `<p>${long}</p>de&shysk@example.com` }],
+    ["a zero-width space by its name", { html: `<p>${long}</p>desk&ZeroWidthSpace;@example.com` }],
+    ["invisible characters in plain text", { body: `${long} d\u00ADe\u200Bs\u034Fk\uFE0F@example.com` }],
+    ["a header that no list names", { more: { "List-Unsubscribe": `<mailto:${SEEN}?subject=stop>` } }],
+  ];
+  for (const route of ROUTES) {
+    test.each(cases)(`${route}: %s`, async (_name, over) => {
+      g.msgs = mailWith(over);
+      expect(await verdict(route, line)).toBe("closed");
+    });
+  }
+  test.each([...ROUTES])("%s: words with white space of their own stay apart", async (route) => {
+    g.msgs = mailWith({ subject: `${Q("de_")} ${Q("sk@example.com")} de sk@example.com` });
+    expect(await verdict(route, line)).toBe("open");
+  });
+});
+test.each([...ROUTES])("an address with a cut-off does not count in a header that no list names, %s", async (route) => {
+  g.msgs = mailWith({ more: { "List-Unsubscribe": `<mailto:${BOSS}>` }, date: AT - 9000 * HOUR });
+  expect(await verdict(route, VISIBLE, CUT)).toBe("open");
+});
+test("google-mcp: Google's own snippet is checked beside the text, also for a stored verdict", async () => {
+  g.msgs = mailWith({ files: pdf, html: "<p>see the file</p>" });
+  expect(await verdict("google-mcp", VISIBLE)).toBe("open");
+  g.mcp.change = (_tool, _args, answer) => {
+    for (const m of [answer, ...(answer.messages ?? [])]) if (m.id === "b" && "snippet" in m) m.snippet = `ask ${SEEN}`;
+  };
+  expect(await verdict("google-mcp", VISIBLE)).toBe("closed"); // with the verdict of the first run
+  rmSync(verdicts, { recursive: true, force: true });
+  expect(await verdict("google-mcp", VISIBLE)).toBe("closed");
+});
+
 describe("the line in the list", () => {
   test("capitals and white space do not matter, and anything but one address after it refuses, by its line number", () => {
     for (const line of [`VISIBLE-Address   ${SEEN.toUpperCase()}`, `  visible-address\t${SEEN} `]) expect(parsePrivateAddresses(line).entries).toEqual([{ norm: SEEN, tagged: false, visible: true }]);

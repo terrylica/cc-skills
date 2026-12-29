@@ -27,14 +27,15 @@ import {
   IncompleteAnswerError,
   LINK_FIELDS,
   NO_SUCH_MESSAGE,
-  PrivateMessageError,
   SCREEN_HEADERS,
   UncheckedThreadError,
+  PrivateMessageError,
   assertMessageNotPrivate,
   assertStillOpen,
   byMessage,
   headersOf,
   loadPrivateAddresses,
+  notShown,
   openMessages,
   probeMessageId,
   rulesFor,
@@ -157,20 +158,17 @@ const report = (options: Pick<ListOptions, "onWithheld">, s: { withheld: number;
 
 /**
  * The parts of a list that were asked for after the check, without the conversations in which one of them came with a
- * closed label by then. `left` is told how many conversations those are.
+ * closed label by then, or with one that cannot be judged. `left` is told how many those are.
  */
-export async function stillOpen<T>(src: ThreadSource, items: T[], messageOf: (item: T) => gmail_v1.Schema$Message | null | undefined, left: { withheld: number }): Promise<T[]> {
+export async function stillOpen<T>(src: ThreadSource, items: T[], messageOf: (item: T) => gmail_v1.Schema$Message | null | undefined, left: { withheld: number; unchecked: number }): Promise<T[]> {
   if (!src.closed) return items;
-  const closed = new Set<unknown>();
-  for (const item of items) {
-    const m = messageOf(item);
-    await assertStillOpen(src, m).catch((e: unknown) => {
-      if (!(e instanceof PrivateMessageError)) throw e;
-      closed.add(m?.threadId);
-    });
-  }
+  const why = await notShown(src, items.map(messageOf));
+  const threadOf = (item: T) => messageOf(item)?.threadId;
+  const closed = new Set(items.filter((_, i) => why[i] instanceof PrivateMessageError).map(threadOf));
+  const unchecked = new Set(items.filter((item, i) => why[i] && !closed.has(threadOf(item))).map(threadOf));
   left.withheld += closed.size;
-  return items.filter((item) => !closed.has(messageOf(item)?.threadId));
+  left.unchecked += items.filter((item) => unchecked.has(threadOf(item))).length;
+  return items.filter((item) => !closed.has(threadOf(item)) && !unchecked.has(threadOf(item)));
 }
 
 /** The messages a list names. */

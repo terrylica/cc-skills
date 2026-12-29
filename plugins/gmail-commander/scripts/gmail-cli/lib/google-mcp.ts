@@ -127,6 +127,8 @@ interface Message {
   internalDate: string | null;
   headers: Header[];
   texts: Array<{ type: string; text: string }>;
+  /** Google's own short text, when the answer had one. It is checked beside ours, and ours is shown. */
+  snippet: string;
   files: Array<{ id: string; filename: string; type: string; partId: string; text?: string }>;
   /** False when Google refused the raw message, so some headers are hidden. */
   whole: boolean;
@@ -182,7 +184,7 @@ export class McpMailbox {
   constructor(options: MailboxOptions) {
     this.#o = options;
     const names = options.list?.closedLabels ?? [];
-    this.#closed = options.closed ?? (names.length > 0 ? new ClosedLabels(names, { all: () => this.#labels(), sent: () => this.#sentThread() }) : undefined);
+    this.#closed = options.closed ?? (names.length > 0 ? new ClosedLabels(names, { all: (again) => this.#labels(again), sent: () => this.#sentThread() }) : undefined);
     this.source = {
       closed: this.#closed,
       slots: Number.POSITIVE_INFINITY, // the client limits its requests itself
@@ -193,7 +195,7 @@ export class McpMailbox {
       ...(options.store && screening(options.list)
         ? { recall: (threadId: string, asked: Iterable<string>) => this.#recall(threadId, asked), remember: (threadId: string, v: ThreadVerdict) => this.#remember(threadId, v), decided: () => options.store!.save() }
         : {}),
-      snippets: async (threadId) => new Map((await this.#thread(threadId)).map((m) => [m.id, snippetOf(m)])),
+      snippets: async (threadId) => new Map((await this.#thread(threadId)).map((m) => [m.id, `${m.snippet}\n${snippetOf(m)}`])),
       payloads: async (threadId) => new Map((await this.#thread(threadId)).map((m) => [m.id, payloadOf({ ...m, texts: [...m.texts, ...m.files.flatMap((f) => (f.text === undefined ? [] : [{ type: f.type, text: f.text }]))], files: [] })])),
       attachment: () => Promise.reject(new IncompleteAnswerError()), // no text is ever left to fetch by id
       threadOf: async (id) => (await this.#locate(id)).threadId,
@@ -243,9 +245,9 @@ export class McpMailbox {
     throw new IncompleteAnswerError();
   }
 
-  /** All labels of the mailbox, asked for once in a run. */
-  async #labels(): Promise<Array<{ id: unknown; name: unknown }>> {
-    return objects((await this.#ask("list_labels", {})).labels).map((l) => ({ id: l.labelId, name: l.name }));
+  /** All labels of the mailbox: the first answer of the run, or `again` a new one. */
+  async #labels(again = false): Promise<Array<{ id: unknown; name: unknown }>> {
+    return objects((await (again ? this.#call("list_labels", {}) : this.#ask("list_labels", {}))).labels).map((l) => ({ id: l.labelId, name: l.name }));
   }
   /** The messages of a conversation that holds a sent one. */
   async #sentThread(): Promise<Json[]> {
@@ -319,6 +321,7 @@ export class McpMailbox {
         { type: "text/plain", text: text(m.plaintextBody) },
         { type: "text/html", text: text(m.htmlBody) },
       ].filter((t) => t.text),
+      snippet: text(m.snippet),
       files: objects(m.attachments).map((f) => ({ id: text(f.id), filename: text(f.filename), type: text(f.mimeType) || "application/octet-stream", partId: text(f.partId) })),
       whole: false,
     };
@@ -654,7 +657,7 @@ export class McpMailbox {
     if (readers!.length > 0 && !now.every((m) => oldEnough(text(m.internalDate)))) return undefined;
     const messages = await Promise.all(now.map(async (m) => (whole.includes(text(m.id)) ? this.#content(text(m.id), false, { threadId, ...m }) : this.#visible({ threadId, ...m }))));
     if (messages.some((m) => m.threadId !== threadId || !headerOf(m.headers, "From"))) return undefined;
-    if (visiblyPrivate(messages.map((m) => ({ headers: this.#screened(m), texts: m.texts.map((t) => t.text) })), this.#o.list!)) return undefined;
+    if (visiblyPrivate(messages.map((m) => ({ headers: this.#screened(m), texts: [m.snippet, ...m.texts.map((t) => t.text)] })), this.#o.list!)) return undefined;
     this.#cleared.set(threadId, frozen(messages));
     return "clear";
   }

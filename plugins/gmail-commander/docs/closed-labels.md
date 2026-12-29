@@ -34,18 +34,19 @@ It counts beside all rules of the private-address list, and without a list too. 
 
 - **Direct route:** each of the up to three answers about a conversation (`metadata`, `minimal`, `full`) carries the labels of all its messages. The messages that are then fetched to be shown are judged by their own labels once more.
 - **google-mcp:** when a conversation is read, and in the last look at the very end. For a stored `clear`, that last look is also the answer that is shown, so a stored verdict never stands for labels. A `hidden` for a label is never stored, because the owner can take the label off. Google's list of drafts names no labels, so the last look asks for each draft of the conversation by itself.
-- **A message without `labelIds`:** Gmail leaves the field out for a message that has no label, such as one that is read and archived. That looks the same as an answer that lost its labels. So a missing field means "no label" only after another message of the same run came with labels. When none did, a sent message is asked for, because it always carries SENT. If that shows no label either, nothing of the account is shown. A draft always carries DRAFT, so on google-mcp a draft without the field stops the run at once.
+- **The names are a snapshot**, because a label can be made, moved or renamed while a run goes on. So a label id on a message that the names do not hold leaves that conversation unchecked (exit 7, or counted in a list). Gmail's own labels, such as INBOX, are known by their form. And once something is to be shown, the names are read again as the last request: when a label that was seen on open mail is closed by then, or a closed name is gone, the run ends with exit 7 and shows nothing. The draft checks read them again after each screening.
+- **A message without `labelIds`:** Gmail leaves the field out for a message that has no label, such as one that is read and archived. That looks the same as an answer that lost its labels. So a missing field means "no label" only after another message of the same run came with labels. When none did, a sent message is asked for, because it always carries SENT. If that shows no label either, nothing of the account is shown. A message that came with labels before in the same run is unchecked when it comes without them. A draft always carries DRAFT, so on google-mcp a draft without the field stops the run at once.
 
 ## Cost
 
 | Route | Requests more |
 | --- | --- |
-| direct | 1 a run (`labels.list`), and 2 once a run when no message shows a label. An account without a private-address list was not checked before, so it now also pays for the check: 2 for each conversation, one more for each reply link, and 1 for a direct read |
-| google-mcp | 1 a run (`list_labels`), 1 for each draft in a conversation that is looked at, and 11 once a run when no message shows a label. An account without a list pays for the check here too |
+| direct | 3 a run that shows something (`labels.list` at the start, after the check and after the messages were fetched), 1 when nothing is shown, and 2 once a run when no message shows a label. An account without a private-address list was not checked before, so it now also pays for the check: 2 for each conversation, one more for each reply link, and 1 for a direct read |
+| google-mcp | 2 a run that shows something (`list_labels` at the start and at the very end), 1 when nothing is shown, 1 for each draft in a conversation that is looked at, and 11 once a run when no message shows a label. An account without a list pays for the check here too |
 
 ## Limits
 
-- A label that is set after the last answer about a conversation works at the next read. On the direct route the messages are fetched after that answer; each is judged by its own labels, but a label set at that very moment on another message of the conversation alone is not seen. Downloads carry no labels.
+- A label that is set on a message after the last answer about a conversation works at the next read. On the direct route the messages are fetched after that answer; each is judged by its own labels, but a label set at that very moment on another message of the conversation alone is not seen. Downloads carry no labels.
 - A tool outside this plugin that builds its own `restThreadSource(get)` has no closed labels unless it passes them, because a source does not know its account.
 - This is a rule in the tool, not a lock: the sign-in can still read everything.
 - Not proved on a real mailbox yet: that Gmail leaves `labelIds` out only for a message without labels, on both routes; that `get_draft` gives the labels of a draft; that a nested name comes as `Parent/Child` from `list_labels`; how fast a label set in Gmail shows in `get_thread`.

@@ -9,7 +9,8 @@
  *   2. reply links  the threads this one answers
  *   3. snippets
  *   4. text         every message's text parts, searched for a listed address (a sentence, a quoted
- *                   line, a forwarded copy, a signature) and for the reply line
+ *                   line, a forwarded copy, a signature) and for the reply line; and for the address
+ *                   every other header that comes with them, such as List-Unsubscribe
  * The first private result ends it, so no text of a thread is fetched that its headers already hide.
  * One message that names a listed address anywhere hides the whole thread (owner, 2026-12-28).
  *
@@ -447,7 +448,9 @@ function receivedAt(headers: Header[]): number {
 
 /** Decode RFC 2047 encoded-words (B and Q) so an address hidden in an encoded display name is seen. */
 export function decodeEncodedWords(value: string): string {
-  return value.replace(/=\?([^?]+)\?([BbQq])\?([^?]*)\?=/g, (_m, _charset: string, enc: string, data: string) => {
+  // White space between two encoded words is no part of the text (RFC 2047, section 6.2).
+  const joined = value.replace(/(=\?[^?\s]+\?[BbQq]\?[^?]*\?=)\s+(?==\?[^?\s]+\?[BbQq]\?[^?]*\?=)/g, "$1");
+  return joined.replace(/=\?([^?]+)\?([BbQq])\?([^?]*)\?=/g, (_m, _charset: string, enc: string, data: string) => {
     try {
       if (enc.toUpperCase() === "B") return Buffer.from(data, "base64").toString("utf-8");
       const bytes = data.replace(/_/g, " ").replace(/=([0-9A-Fa-f]{2})/g, (_x, h: string) => String.fromCharCode(parseInt(h, 16)));
@@ -459,6 +462,10 @@ export function decodeEncodedWords(value: string): string {
 }
 
 const NAMED_ENTITIES: Record<string, string> = { lt: "<", gt: ">", quot: '"', apos: "'", amp: "&", nbsp: " ", commat: "@", period: ".", plus: "+" };
+
+/** Characters that a reader does not see, wherever they stand, and their names in HTML (`&shy` counts without its semicolon too). */
+const INVISIBLE = /[\p{Cf}\p{Default_Ignorable_Code_Point}]/gu;
+const INVISIBLE_ENTITY = /&(?:shy;?|(?:zwn?j|lrm|rlm|ZeroWidthSpace|NoBreak|Negative\w{1,12}Space);)/gi;
 
 /** `&#64;`, `&#x40;` or either with more zeros or without the semicolon, as browsers read them. No character: a space. */
 const withoutNumbers = (text: string): string =>
@@ -493,9 +500,10 @@ function decoded(text: string, signs: Record<string, string> = {}): string {
 /** A text as a reader sees it, for the search for addresses: `&#64;` and `%40` are an at sign, and invisible characters are gone. */
 function readable(text: string): string {
   return withoutNumbers(text)
+    .replace(INVISIBLE_ENTITY, "")
     .replace(/&([a-z]{2,6});/gi, (whole, name: string) => NAMED_ENTITIES[name.toLowerCase()] ?? whole)
     .replace(/%([2-7][0-9a-f])/gi, (_m, h: string) => String.fromCharCode(parseInt(h, 16)))
-    .replace(/\p{Cf}/gu, "");
+    .replace(INVISIBLE, "");
 }
 
 /**
@@ -641,6 +649,12 @@ export function textParts(payload: unknown): TextPart[] {
   if (!type.startsWith("text/")) return [];
   if (!p.body || (!p.body.data && p.body.attachmentId && (p.body.size ?? 0) > MAX_TEXT_PART_BYTES)) throw new IncompleteAnswerError();
   return [p.body];
+}
+
+/** Every header of a payload and of its parts, except the reply links: what the text rules read beside the text. */
+function headerValues(payload: unknown): string[] {
+  const p = (payload ?? {}) as { headers?: Header[] | null; parts?: unknown[] | null };
+  return [...(p.headers ?? []).flatMap((h) => (h?.value && !LINKS.has((h.name ?? "").toLowerCase()) ? [h.value] : [])), ...(p.parts ?? []).flatMap(headerValues)];
 }
 
 /**
@@ -990,7 +1004,8 @@ async function threadChecks(src: ThreadSource, threadId: string, asked: Iterable
     rule = "text";
     const payloads = sameMessages(messages, await send(() => src.payloads(threadId)));
     const texts = await Promise.all([...payloads].map(([id, p]) => messageText(src, id, p, send)));
-    if (texts.some((t) => textIsPrivate(t, list))) return hiddenBy(rule);
+    // Every header that came with the text too: an address can stand in one that SCREEN_HEADERS does not name.
+    if ([...texts, ...[...payloads.values()].flatMap(headerValues)].some((t) => textIsPrivate(t, list))) return hiddenBy(rule);
     return replyLine && texts.some(bodyIsPrivate) ? hiddenBy("reply line") : CLEAR;
   } catch (cause) {
     return failedBy(rule, cause);
@@ -1010,15 +1025,45 @@ export interface ScreenedThreads {
 async function closedLabelsKnown(src: ThreadSource, send: Send): Promise<void> {
   if (!src.closed) return;
   try {
-    await send(() => src.closed!.ids());
+    await send(() => src.closed!.find());
+  } catch (e) {
+    throw e instanceof RunStoppedError ? e : new ClosedLabelsError();
+  }
+}
+/** The last request before something is shown: the names of the labels are read again. */
+async function closedLabelsConfirmed(src: ThreadSource, send: Send): Promise<void> {
+  try {
+    await send(async () => src.closed?.confirm());
   } catch (e) {
     throw e instanceof RunStoppedError ? e : new ClosedLabelsError();
   }
 }
 
-/** For a route that asks for a message again to show it: that answer must carry no closed label either. */
-export async function assertStillOpen(src: ThreadSource, message: (Labelled & { id?: string | null | undefined }) | null | undefined): Promise<void> {
-  if (await src.closed?.holds([message ?? {}])) throw new PrivateMessageError(message?.id ?? "", "labels");
+type Shown = { id?: string | null | undefined; threadId?: string | null | undefined; labelIds?: unknown } | null | undefined;
+/**
+ * For a route that asks for messages again to show them (one without `unchanged`): those answers must carry no closed
+ * label either, by the names as they are after the last of them. Says for each message why it may not be shown.
+ */
+export async function notShown(src: ThreadSource, messages: Shown[]): Promise<Array<PrivateMessageError | UncheckedThreadError | undefined>> {
+  if (!src.closed || src.unchanged) return messages.map(() => undefined);
+  const { closed } = src;
+  const out = await Promise.all(
+    messages.map(async (m) => {
+      try {
+        return (await closed.holds([m ?? {}])) ? new PrivateMessageError(m?.id ?? "", "labels") : undefined;
+      } catch (e) {
+        if (e instanceof RunStoppedError) throw e;
+        return new UncheckedThreadError(m?.id ?? "", e);
+      }
+    }),
+  );
+  if (out.includes(undefined)) await closedLabelsConfirmed(src, screeningRun());
+  return out;
+}
+/** The same for one message, which is then refused. */
+export async function assertStillOpen(src: ThreadSource, message: Shown): Promise<void> {
+  const [why] = await notShown(src, [message]);
+  if (why) throw why;
 }
 
 /** Screen the threads of these messages, each once. A thread in neither result may be shown. */
@@ -1037,6 +1082,7 @@ export async function screenThreads(src: ThreadSource, refs: Iterable<MessageRef
     }),
   );
   src.decided?.();
+  if (threads.size > out.private.size + out.unchecked.size + out.hidden.size) await closedLabelsConfirmed(src, send);
   return out;
 }
 
@@ -1109,6 +1155,7 @@ export async function assertMessageNotPrivate(src: ThreadSource, messageId: stri
   if (v.state === "hidden") throw new UncheckedThreadError(messageId, new IncompleteAnswerError());
   if (v.state === "private") throw new PrivateMessageError(messageId, v.rule);
   if (v.state === "unchecked") throw new UncheckedThreadError(messageId, v.cause);
+  await closedLabelsConfirmed(src, send);
   return threadId;
 }
 

@@ -185,8 +185,9 @@ TWO ROUTES:
   A search finds conversations and lists up to five messages of each. Google hides
   most headers of a message with attachments. So a thread with one is shown only
   when every listed private address has a cut-off time, or stands on a
-  visible-address line, and everything in the thread came after the latest cut-off. Files are named, never opened. A draft with a file is
-  not shown and hides its conversation.
+  visible-address line, and everything in the thread came after the latest
+  cut-off. Files are named, never opened. A draft with a file is not shown then
+  and hides its conversation.
   Google allows 5,000 requests a day, or what gmail-routes.json names for the
   account; the CLI stops before that and says so.
 
