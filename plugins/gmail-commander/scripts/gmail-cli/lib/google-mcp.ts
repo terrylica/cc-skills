@@ -20,9 +20,15 @@
  *   nothing is asked for again, so what changes in the mailbox later cannot be shown by mistake.
  *
  * ONLY WHAT IS COMPLETE IS SHOWN
- *   Drafts are listed before and after, and the thread is asked for before and after, so a message that Google
- *   holds back, and one that comes or goes during the check, is always noticed. Anything Google says it omitted,
- *   a page that cannot be read and an error mean unchecked.
+ *   At the very end every conversation a verdict rests on is seen once more, itself and all that its links lead to
+ *   (`#lastLook`), and must hold the same messages and drafts. So a message that Google holds back, and one that comes
+ *   or goes during the check, is noticed. A difference means one fresh check, and a second one means unchecked.
+ *   Anything Google says it omitted, a page that cannot be read and an error mean unchecked.
+ *
+ * LITTLE IS ASKED (Google counts every request; docs/google-mcp-route.md)
+ *   One search serves the reply links of all conversations of a run (`#searchTogether`), and an earlier full check of
+ *   the same messages is used again (`#recall`). What is shown then is judged again, from the answer it comes from. A
+ *   search only names conversations and says whether a Message-ID is known; what they hold comes from get_thread alone.
  *
  * MESSAGES WHOSE HEADERS GOOGLE HIDES (owner, 2026-12-28: new ones after every possible check, older ones hidden)
  *   A listed address could stand in a header that Google does not show, and no search finds it there (measured,
@@ -37,9 +43,11 @@ import type { gmail_v1 } from "@googleapis/gmail";
 import { DayCount, McpClient, ToolRefusedError, type Tool } from "./google-mcp-client.ts";
 import { headerOf, readMime, type MimeFile, type MimeMessage } from "./mime.ts";
 import {
+  ChangedError,
   GmailHttpError,
   IncompleteAnswerError,
   NO_SUCH_MESSAGE,
+  RunStoppedError,
   SCREEN_HEADERS,
   bodyIsPrivate,
   decodeEncodedWords,
@@ -51,10 +59,22 @@ import {
   type Header,
   type PrivateAddresses,
   type ThreadSource,
+  type ThreadVerdict,
+  visiblyPrivate,
 } from "./private-addresses.ts";
+import { dayLimitOf } from "./route.ts";
+import { VerdictStore, type ClearEntry } from "./verdict-store.ts";
 
 /** A message that Google's search does not find counts as not in the mailbox only when its answers are at least this old and their conversation is found. Measured live on 2026-12-28: 1.3 seconds. */
 export const SEARCH_SAFE_DELAY_MS = 3_600_000;
+
+/** So many Message-IDs go into one search; measured live on 2026-12-28 for `rfc822msgid:a OR rfc822msgid:b`, with a mail in each of 20 positions. */
+export const JOINT_TERMS = 20;
+/** Message-IDs whose signs mean nothing in a search with OR. Any other is searched for alone. */
+const PLAIN_RFC_ID = /^[A-Za-z0-9._+=$%/-]+@[A-Za-z0-9._-]+$/;
+
+/** A file below mail from before a cut-off: no later look can change that. */
+class StaysHiddenError extends IncompleteAnswerError {}
 
 /** Something the Google MCP route has no way to do. */
 export class RouteCannotError extends Error {
@@ -85,6 +105,8 @@ const flat = (s: string) => s.replace(/\s+/g, " ").trim();
 /** Whether Google says, anywhere in an answer, that it left something out. */
 const omits = (v: unknown): boolean => typeof v === "object" && v !== null && (Object.hasOwn(v, "omittedContent") || Object.values(v).some(omits));
 const MAX_PAGES = 4;
+/** Google's time as a mail writes it, for the programs that read Date headers; always UTC. */
+const mailDate = (v: string) => (Number.isNaN(Date.parse(v)) ? v : new Date(v).toUTCString().replace("GMT", "+0000"));
 
 /** One message or draft as one answer of Google gave it. Never changed after it was made. */
 interface Message {
@@ -101,9 +123,21 @@ interface Message {
   whole: boolean;
 }
 
+/** Message-IDs to look for on behalf of one conversation. */
+interface Lookup {
+  threadId: string;
+  ids: string[];
+  /** A mail of the conversation that the search has to find, so that finding nothing else means something. */
+  control: string;
+  done: (found: Set<string> | undefined) => void;
+  failed: (e: unknown) => void;
+}
+
 export interface MailboxOptions {
   client: McpClient;
   list: PrivateAddresses | null;
+  /** Verdicts of earlier runs; without one every conversation is checked in full. */
+  store?: VerdictStore | undefined;
 }
 
 export class McpMailbox {
@@ -115,22 +149,35 @@ export class McpMailbox {
   readonly #answers = new Map<string, Promise<unknown>>();
   readonly #threads = new Map<string, readonly Message[]>();
   /** The threads whose check ended in `clear`, with exactly the content that was judged. */
-  readonly #cleared = new Map<string, readonly Message[]>();
+  #cleared = new Map<string, readonly Message[]>();
   /** Drafts that held a file at any time in this run. */
   readonly #withFile = new Set<string>();
+  /** The conversations that held a draft. */
+  readonly #drafted = new Set<string>();
   /** Which messages and drafts each thread held when it was read. */
   readonly #held = new Map<string, string>();
-  /** The conversations a reply link was found to lead to. */
+  /** The conversations a reply link was found to lead to, by any search of this run. */
   readonly #leadsTo = new Map<string, Set<string>>();
   /** The thread of each message a list named. */
   readonly #listed = new Map<string, string>();
+  /** The conversations a list named, until they are cleared: only a list leaves one out by a stored `hidden`. */
+  readonly #fromList = new Set<string>();
+  /** Other conversations that a verdict rests on, each in the state that passed. Those in #leadsTo count too. */
+  readonly #rests = new Map<string, Map<string, string>>();
+  /** This mailbox checks one conversation a second time, because something changed. */
+  #second = false;
 
   constructor(options: MailboxOptions) {
     this.#o = options;
     this.source = {
+      slots: Number.POSITIVE_INFINITY, // the client limits its requests itself
       headers: async (threadId) => new Map((await this.#thread(threadId)).map((m) => [m.id, this.#screened(m)])),
       unseen: (threadId) => this.#unseen(threadId),
       unchanged: (threadId) => this.#unchanged(threadId),
+      again: () => this.#again(),
+      ...(options.store && screening(options.list)
+        ? { recall: (threadId: string, asked: Iterable<string>) => this.#recall(threadId, asked), remember: (threadId: string, v: ThreadVerdict) => this.#remember(threadId, v), decided: () => options.store!.save() }
+        : {}),
       snippets: async (threadId) => new Map((await this.#thread(threadId)).map((m) => [m.id, snippetOf(m)])),
       payloads: async (threadId) => new Map((await this.#thread(threadId)).map((m) => [m.id, payloadOf({ ...m, texts: [...m.texts, ...m.files.flatMap((f) => (f.text === undefined ? [] : [{ type: f.type, text: f.text }]))], files: [] })])),
       attachment: () => Promise.reject(new IncompleteAnswerError()), // no text is ever left to fetch by id
@@ -151,23 +198,29 @@ export class McpMailbox {
   }
   /** A fresh answer that leaves nothing out, or it throws. */
   async #call(tool: Tool, args: Json): Promise<Json> {
-    const r = await this.#o.client.call(tool, args);
-    if (omits(r)) throw new IncompleteAnswerError();
-    return r;
+    this.#asking++;
+    try {
+      const r = await this.#o.client.call(tool, args);
+      if (omits(r)) throw new IncompleteAnswerError();
+      return r;
+    } finally {
+      this.#asking--;
+      this.#goOnWhenQuiet();
+    }
   }
   #ask(tool: Tool, args: Json): Promise<Json> {
     return this.#once(`${tool} ${JSON.stringify(args)}`, () => this.#call(tool, args));
   }
 
   /** Every thread a search finds, with the messages Google names. Complete, or it throws. */
-  async #search(q: string, view = "THREAD_VIEW_IDS_ONLY"): Promise<Array<{ id: string; messages: Json[] }>> {
-    const out: Array<{ id: string; messages: Json[] }> = [];
+  async #search(q: string, view = "THREAD_VIEW_IDS_ONLY"): Promise<Json[]> {
+    const out: Json[] = [];
     let pageToken = "";
     for (let page = 0; page < MAX_PAGES; page++) {
       const r = await this.#ask("search_threads", { query: q, pageSize: 50, includeTrash: true, view, ...(pageToken ? { pageToken } : {}) });
       for (const t of objects(r.threads)) {
         if (!text(t.id)) throw new IncompleteAnswerError();
-        out.push({ id: text(t.id), messages: objects(t.messages) });
+        out.push(t);
       }
       pageToken = text(r.nextPageToken);
       if (!pageToken) return out;
@@ -224,7 +277,7 @@ export class McpMailbox {
       Cc: written(strings(m.ccRecipients)),
       Bcc: written(strings(m.bccRecipients)),
       Subject: text(m.subject),
-      Date: text(m.date),
+      Date: mailDate(text(m.date)),
     }).flatMap(([name, value]) => (value ? [{ name, value }] : []));
     return {
       id,
@@ -244,32 +297,34 @@ export class McpMailbox {
 
   /**
    * The content of a message or draft: read once in a run and frozen, raw when Google gives that, else as far as
-   * it is visible. `outline` is what the thread's list says about a received message, for the fields that an
-   * answer leaves out: a received message never changes under its id. A draft does, so it gets none.
+   * it is visible. `outline` is what the thread says about a received message, for the fields that an answer
+   * leaves out: a received message never changes under its id. A draft does, so it gets none.
    */
-  #content(id: string, draft: boolean, outline: Json = {}): Promise<Message> {
-    return this.#once(`content ${id}`, async () => {
+  async #content(id: string, draft: boolean, outline: Json = {}): Promise<Message> {
+    const { r, raw } = await this.#once(`content ${id}`, async () => {
       const read = async (messageFormat: string) => {
         const r = await this.#call(draft ? "get_draft" : "get_message", { [draft ? "draftId" : "messageId"]: id, messageFormat });
         if (r.id !== id) throw new IncompleteAnswerError();
-        return { ...outline, ...r };
+        return r;
       };
-      let m: Message;
       try {
         const r = await read("RAW");
-        const { headers, texts, files } = readMime(r.raw);
-        m = { ...this.#visible(r, draft), headers, texts, files: files.map((f, i) => ({ id: "", filename: f.filename, type: f.type, partId: String(i), ...(f.text === undefined ? {} : { text: f.text }) })), whole: true };
+        return { r, raw: readMime(r.raw) };
       } catch (e) {
         if (!(e instanceof ToolRefusedError) || !["", "INVALID_ARGUMENT"].includes(e.reason)) throw e;
         if (draft) this.#withFile.add(id);
-        const r = await read("FULL_CONTENT");
-        m = this.#visible(r, draft);
-        // A message can have no text at all; one that has a snippet but no text was not sent whole.
-        if (m.texts.length === 0 && text(r.snippet).trim()) throw new IncompleteAnswerError();
-        if (!draft && !headerOf(m.headers, "From")) throw new IncompleteAnswerError();
+        return { r: await read("FULL_CONTENT"), raw: undefined };
       }
-      return frozen(m);
     });
+    const m = this.#visible({ ...outline, ...r }, draft);
+    if (raw) {
+      const { headers, texts, files } = raw;
+      return frozen({ ...m, headers, texts, files: files.map((f, i) => ({ id: "", filename: f.filename, type: f.type, partId: String(i), ...(f.text === undefined ? {} : { text: f.text }) })), whole: true });
+    }
+    // A message can have no text at all; one that has a snippet but no text was not sent whole.
+    if (m.texts.length === 0 && text(r.snippet).trim()) throw new IncompleteAnswerError();
+    if (!draft && !headerOf(m.headers, "From")) throw new IncompleteAnswerError();
+    return frozen(m);
   }
 
   /** The headers the rules look at, with the received time. */
@@ -284,8 +339,13 @@ export class McpMailbox {
    */
   async #thread(threadId: string): Promise<readonly Message[]> {
     return this.#once(`thread ${threadId}`, async () => {
-      const drafts = (await this.#drafts()).filter((d) => d.threadId === threadId); // before the thread, see #unchanged
-      const t = await this.#call("get_thread", { threadId, messageFormat: "METADATA_ONLY" });
+      let t = await this.#call("get_thread", { threadId, messageFormat: "METADATA_ONLY" });
+      let drafts: Json[] = [];
+      if (!holdsNoDraft(t)) {
+        this.#drafted.add(threadId);
+        drafts = (await this.#drafts()).filter((d) => d.threadId === threadId); // before the thread, see #lastLook
+        t = await this.#call("get_thread", { threadId, messageFormat: "METADATA_ONLY" });
+      }
       const messages = objects(t.messages);
       this.#held.set(threadId, heldBy(threadId, t, drafts));
       const outline = [...messages.map((m) => this.#visible({ threadId, ...m })), ...drafts.map((d) => this.#visible({ ...d, messageId: text(d.messageId) || "unknown" }, true))];
@@ -298,19 +358,47 @@ export class McpMailbox {
     });
   }
 
-  /**
-   * The last step of a check: the thread, those its reply links lead to and their drafts are asked for once
-   * more and must be the same. With the drafts known to be the same before the first and after the last
-   * answer, messageCount can only fit when Google returned every message. Only then is the content cleared.
-   */
+  /** The last step of a full check. Only then is the content cleared. */
   async #unchanged(threadId: string): Promise<void> {
-    const links = (this.#threads.get(threadId) ?? []).flatMap((m) => referencedIds(m.headers));
-    const all = [...new Set([threadId, ...links.flatMap((id) => [...(this.#leadsTo.get(id) ?? [])])])];
-    const threads = await Promise.all(all.map((id) => this.#call("get_thread", { threadId: id, messageFormat: "METADATA_ONLY" })));
-    const drafts = await this.#draftsNow();
-    if (all.some((id, i) => heldBy(id, threads[i]!, drafts.filter((d) => d.threadId === id)) !== this.#held.get(id))) throw new IncompleteAnswerError();
     const judged = this.#threads.get(threadId);
+    const links = (judged ?? []).flatMap((m) => referencedIds(m.headers)).flatMap((id) => [...(this.#leadsTo.get(id) ?? [])]);
+    await this.#lastLook(new Map([...(this.#rests.get(threadId) ?? []), ...[threadId, ...links].map((t) => [t, this.#held.get(t) ?? ""] as const)]));
     if (judged) this.#cleared.set(threadId, judged);
+  }
+
+  /**
+   * The one last look, for a full check and for a stored verdict: after the last other request for the conversation,
+   * everything its verdict rests on is asked for once more, itself included, and holds what it held when it passed.
+   * What a conversation holds is only ever taken from get_thread: a search can lag behind. Google leaves drafts out of
+   * a thread and counts them (measured 2026-12-28), so a messageCount that equals the messages returned says that there
+   * is no draft and that none was held back. When it does not, the drafts are listed after the threads, and
+   * messageCount can only fit when Google returned every message.
+   */
+  async #lastLook(rests: Map<string, string>): Promise<Map<string, Json>> {
+    const threads = new Map(await Promise.all([...rests.keys()].map(async (t) => [t, await this.#look(t)] as const)));
+    const drafts = [...threads.values()].every(holdsNoDraft) ? [] : await this.#draftsNow();
+    for (const [t, held] of rests) {
+      const own = drafts.filter((d) => d.threadId === t);
+      const now = threads.get(t)!;
+      if (Number(now.messageCount) !== objects(now.messages).length + own.length || heldBy(t, now, own) !== held) throw new ChangedError();
+    }
+    return threads;
+  }
+  /** The last looks that wait for a quiet moment, so that conversations which rest on the same one share it. */
+  #looks = new Map<string, PromiseWithResolvers<Json>>();
+  /** The thread as it is after this call. */
+  #look(threadId: string): Promise<Json> {
+    const look = this.#looks.get(threadId) ?? Promise.withResolvers<Json>();
+    this.#looks.set(threadId, look);
+    this.#goOnWhenQuiet();
+    return look.promise;
+  }
+  /** For the one fresh check after a change: a mailbox that knows nothing yet and clears for this one. */
+  #again(): ThreadSource {
+    const next = new McpMailbox(this.#o);
+    next.#cleared = this.#cleared;
+    next.#second = true;
+    return next.source;
   }
 
   /** The content a command may use: that of a cleared thread, or, when no list is in force, of the thread as it is read. */
@@ -342,21 +430,31 @@ export class McpMailbox {
   /**
    * The messages a reply link leads to. One that the judged thread carries itself is judged there, in the open, so
    * nothing is searched for; a second copy elsewhere is a named limit (docs/google-mcp-route.md). Any other is
-   * searched for, once in a run.
+   * searched for: together with those of the other conversations of the run, else alone.
    */
   async #linked(rfcId: string, threadId = ""): Promise<unknown> {
     if (/[{}()"]/.test(rfcId)) throw new IncompleteAnswerError(); // signs that mean something in a search: what it finds is no answer
     const here = this.#threads.get(threadId)?.find((m) => !m.draftId && rfcIdOf(m) === rfcId);
     if (here) return { messages: [{ id: here.id, threadId }] };
+    const { old, youngest } = this.#answersTo(rfcId, threadId);
+    const control = old && youngest ? rfcIdOf(youngest) : "";
+    if (control && PLAIN_RFC_ID.test(rfcId) && PLAIN_RFC_ID.test(control)) {
+      const found = await this.#lookUp({ threadId, ids: [rfcId], control });
+      if (found) return this.#leads(rfcId, threadId, found);
+    }
+    return this.#linkedAlone(rfcId, threadId);
+  }
+  async #linkedAlone(rfcId: string, threadId: string): Promise<unknown> {
     const messages = (await this.#search(`rfc822msgid:${rfcId}`, "THREAD_VIEW_METADATA_ONLY")).flatMap((t) => {
-      if (t.messages.length === 0) throw new IncompleteAnswerError();
-      return t.messages.map((m) => ({ id: text(m.id), threadId: t.id }));
+      const named = objects(t.messages);
+      if (named.length === 0) throw new IncompleteAnswerError();
+      return named.map((m) => ({ id: text(m.id), threadId: text(t.id) }));
     });
     if (messages.length === 0) {
       if (!(await this.#searchKnowsAnswers(rfcId, threadId))) throw new IncompleteAnswerError();
       return NO_SUCH_MESSAGE;
     }
-    this.#leadsTo.set(rfcId, new Set(messages.map((m) => m.threadId)));
+    this.#leadTo(rfcId, messages.map((m) => m.threadId));
     return { messages };
   }
 
@@ -367,12 +465,181 @@ export class McpMailbox {
    * search has to find the thread by the youngest of them. Nothing vouches for a draft.
    */
   async #searchKnowsAnswers(rfcId: string, threadId: string): Promise<boolean> {
+    const { old, youngest } = this.#answersTo(rfcId, threadId);
+    const own = old && youngest && rfcIdOf(youngest);
+    return !!own && (await this.#search(`rfc822msgid:${own}`)).some((t) => t.id === threadId);
+  }
+
+  /** The messages of a thread that answer `rfcId`: whether each is old enough for the search, and the youngest. */
+  #answersTo(rfcId: string, threadId: string): { old: boolean; youngest: Message | undefined } {
     const answers = (this.#threads.get(threadId) ?? []).filter((m) => referencedIds(m.headers).includes(rfcId));
     const received = (m: Message) => (m.internalDate ? Number(m.internalDate) : Number.NaN);
-    if (!answers.every((m) => !m.draftId && Date.now() - received(m) >= SEARCH_SAFE_DELAY_MS)) return false;
-    const [youngest] = answers.toSorted((a, b) => received(b) - received(a));
-    const own = youngest && rfcIdOf(youngest);
-    return !!own && (await this.#search(`rfc822msgid:${own}`)).some((t) => t.id === threadId);
+    return { old: answers.every((m) => !m.draftId && oldEnough(m.internalDate)), youngest: answers.toSorted((a, b) => received(b) - received(a))[0] };
+  }
+
+  // ── one search for the reply links of several conversations ─────────────────────────────────────
+
+  #asking = 0;
+  #lookups: Lookup[] = [];
+  /** The conversations that the joint search found. Nothing: it proves nothing for this one. */
+  #lookUp(l: Omit<Lookup, "done" | "failed">): Promise<Set<string> | undefined> {
+    return new Promise((done, failed) => {
+      this.#lookups.push({ ...l, done, failed });
+      this.#goOnWhenQuiet();
+    });
+  }
+  /** Once no other answer is awaited: the search for the links of all conversations, and after the last search the last looks. */
+  #goOnWhenQuiet(): void {
+    if (this.#lookups.length + this.#looks.size === 0) return;
+    setTimeout(() => {
+      if (this.#asking > 0) return;
+      if (this.#lookups.length === 0) {
+        const looks = this.#looks;
+        this.#looks = new Map();
+        for (const [threadId, look] of looks) this.#call("get_thread", { threadId, messageFormat: "FULL_CONTENT" }).then(look.resolve, look.reject);
+        return;
+      }
+      const waiting = this.#lookups;
+      this.#lookups = [];
+      const size = (group: Lookup[]) => new Set(group.flatMap((l) => [...l.ids, l.control])).size;
+      // Where a Message-ID is hidden, a joint search cannot tell why it found the conversation (see `known` below), so
+      // that conversation gets a search of its own.
+      const kinds = Map.groupBy(waiting, (l) => (this.#threads.get(l.threadId)?.some((m) => !rfcIdOf(m)) ? l.threadId : ""));
+      for (const kind of kinds.values()) {
+        const groups: Lookup[][] = [];
+        for (const l of kind) {
+          const open = groups.at(-1);
+          if (open && size([...open, l]) <= JOINT_TERMS) open.push(l);
+          else groups.push([l]);
+        }
+        for (const group of groups) void this.#searchTogether(group);
+      }
+    }, 0);
+  }
+  /**
+   * `rfc822msgid:a OR rfc822msgid:b ...`. The controls stand last, so a search that Google cuts off is noticed.
+   * It only says which conversations to look at, never what they hold.
+   */
+  async #searchTogether(group: Lookup[]): Promise<void> {
+    try {
+      const controls = new Set(group.map((l) => l.control));
+      const terms = [...new Set(group.flatMap((l) => l.ids))].filter((id) => !controls.has(id));
+      const found = new Set((await this.#search([...terms, ...controls].map((id) => `rfc822msgid:${id}`).join(" OR "))).map((t) => text(t.id)));
+      // Found through its own control, and not because another conversation answers one of its messages.
+      const known = (l: Lookup) => {
+        const others = group.some((o) => o.threadId !== l.threadId);
+        const messages = this.#threads.get(l.threadId) ?? [];
+        return found.has(l.threadId) && (!others || (messages.length > 0 ? messages.every((m) => rfcIdOf(m) && !terms.includes(rfcIdOf(m))) : group.every((o) => found.has(o.threadId))));
+      };
+      for (const l of group) l.done(known(l) ? found : undefined);
+    } catch (e) {
+      for (const l of group) l.failed(e);
+    }
+  }
+  /** Whether a conversation that a joint search found may be linked to: the header rules, asked once in a run. */
+  #mayBeLinked(threadId: string): Promise<boolean> {
+    return this.#once(`linked ${threadId}`, async () => {
+      const messages = await this.#thread(threadId);
+      if (messages.some((m) => headersArePrivate(this.#screened(m), this.#o.list))) return false;
+      await this.#unseen(threadId);
+      return true;
+    });
+  }
+  /**
+   * What a conversation that a joint search found holds, when it may be linked to; undefined when it may not. A stored
+   * verdict says so without reading it, for exactly the messages it held then: the last look proves that it still does.
+   * The second check after a change reads it.
+   */
+  async #passes(threadId: string): Promise<string | undefined> {
+    const entry = this.#threads.has(threadId) || this.#second ? undefined : this.#o.store?.get(threadId);
+    if (entry && entry !== "hidden") return stateOf(entry);
+    return (await this.#mayBeLinked(threadId)) ? this.#held.get(threadId) : undefined;
+  }
+
+  /**
+   * What a joint search found, for one Message-ID. It does not say which id led where, so the verdict rests on every
+   * conversation it found, also on those that ask. If one may not be linked to, the id is searched for alone, so that
+   * no other conversation is hidden for it.
+   */
+  async #leads(rfcId: string, threadId: string, found: Set<string>): Promise<unknown> {
+    const rests = this.#rests.get(threadId) ?? new Map<string, string>();
+    this.#rests.set(threadId, rests);
+    for (const t of found) {
+      if (t === threadId) continue;
+      const held = await this.#passes(t).catch((e: unknown) => rethrowStop(e));
+      if (!held) return this.#linkedAlone(rfcId, threadId);
+      rests.set(t, held);
+      const messages = this.#threads.get(t) ?? [];
+      if (messages.some((m) => !rfcIdOf(m) || rfcIdOf(m) === rfcId)) this.#leadTo(rfcId, [t]);
+    }
+    return NO_SUCH_MESSAGE; // none that is private: each passed, and gets its last look
+  }
+  #leadTo(rfcId: string, threads: string[]): void {
+    this.#leadsTo.set(rfcId, new Set([...(this.#leadsTo.get(rfcId) ?? []), ...threads]));
+  }
+
+  // ── verdicts of earlier runs ────────────────────────────────────────────────────────────────────
+
+  /**
+   * Whether an earlier full check of this conversation still holds. Its links are searched for again, because the mail
+   * they name can arrive late, and all that this rests on gets the same last look as in a full check: it has to hold
+   * exactly the same messages and no draft. Everything that is then shown comes from that last answer and has passed
+   * every rule that needs no request. The stored verdict stands only for the headers this answer does not show, and for
+   * the links. A changed conversation throws ChangedError; nothing means: check in full.
+   */
+  async #recall(threadId: string, asked: Iterable<string>): Promise<"clear" | "hidden" | undefined> {
+    const entry = this.#o.store!.get(threadId);
+    const listed = this.#fromList.has(threadId);
+    if (!entry) return undefined;
+    if (entry === "hidden") return listed ? "hidden" : undefined;
+    this.#fromList.delete(threadId);
+    const wanted = [...new Set(asked)];
+    if (wanted.some((id) => !entry.ids.includes(id))) return undefined;
+    // A message that is read by its id is shown with all its headers: Reply-To counts for an answer.
+    const whole = listed ? [] : wanted;
+    const [readers] = await Promise.all([entry.readers, whole].map((ids) => Promise.all(ids.map((id) => this.#content(id, false, { threadId })))));
+    const rests = new Map([[threadId, stateOf(entry)], ...entry.links]);
+    if (readers!.length > 0 && !(await this.#linksStillHold(threadId, readers!, rests))) return undefined;
+    const now = objects((await this.#lastLook(rests)).get(threadId)!.messages);
+    // The link to a mail that was not found counts only when every answer is old enough for the search, by the clock of now.
+    if (readers!.length > 0 && !now.every((m) => oldEnough(text(m.internalDate)))) return undefined;
+    const messages = await Promise.all(now.map(async (m) => (whole.includes(text(m.id)) ? this.#content(text(m.id), false, { threadId, ...m }) : this.#visible({ threadId, ...m }))));
+    if (messages.some((m) => m.threadId !== threadId || !headerOf(m.headers, "From"))) return undefined;
+    if (visiblyPrivate(messages.map((m) => ({ headers: this.#screened(m), texts: m.texts.map((t) => t.text) })), this.#o.list!)) return undefined;
+    this.#cleared.set(threadId, frozen(messages));
+    return "clear";
+  }
+  /** Search again for what the links name, and add every conversation found to what the verdict rests on. */
+  async #linksStillHold(threadId: string, readers: Message[], rests: Map<string, string>): Promise<boolean> {
+    const ids = [...new Set(readers.flatMap((m) => referencedIds(m.headers)))];
+    const control = rfcIdOf(readers[0]!);
+    if (readers.some((m) => !m.whole || m.threadId !== threadId) || ![...ids, control].every((id) => PLAIN_RFC_ID.test(id)) || new Set([...ids, control]).size > JOINT_TERMS) return false;
+    const found = await this.#lookUp({ threadId, ids, control });
+    if (!found) return false;
+    for (const t of found) {
+      const held = rests.get(t) ?? (await this.#passes(t));
+      if (!held) return false;
+      rests.set(t, held);
+    }
+    return true;
+  }
+  #remember(threadId: string, v: ThreadVerdict): void {
+    const store = this.#o.store!;
+    const messages = this.#cleared.get(threadId);
+    // A draft can be the reason, and a draft goes away; so a conversation that holds one, or leads to one, is checked each time.
+    const lasts = v.state === "private" ? (v.rule === "links" ? this.#drafted.size === 0 : !this.#drafted.has(threadId)) : v.state === "unchecked" && v.cause instanceof StaysHiddenError && !this.#drafted.has(threadId);
+    if (lasts) return store.set(threadId, "hidden");
+    if (v.state !== "clear" || !messages || messages.some((m) => m.draftId)) return store.set(threadId, undefined);
+    const own = new Set(messages.map(rfcIdOf));
+    const leaving = [...new Set(messages.flatMap((m) => referencedIds(m.headers)))].filter((id) => !own.has(id));
+    const links = new Set(leaving.flatMap((id) => [...(this.#leadsTo.get(id) ?? [])]).filter((t) => t !== threadId));
+    if ([...links].some((t) => this.#drafted.has(t))) return store.set(threadId, undefined);
+    store.set(threadId, {
+      ids: messages.map((m) => m.id).sort(),
+      links: [...links].map((t) => [t, this.#held.get(t) ?? ""]),
+      // The first message that names an id names the fewest others.
+      readers: [...new Set(leaving.map((id) => messages.find((m) => referencedIds(m.headers).includes(id))!.id))],
+    });
   }
 
   // ── what a refused raw message hides ────────────────────────────────────────────────────────────
@@ -387,7 +654,7 @@ export class McpMailbox {
     // In whole seconds, as Gmail shows them: the second of the cut-off itself does not count as later.
     const later = (m: Message) => entries.every((e) => e.before !== undefined && /^\d+$/.test(m.internalDate ?? "") && Math.floor(Number(m.internalDate) / 1000) > Math.floor(e.before / 1000));
     // A draft without a file was read whole: the shared rules judge it, and count its missing time as earlier.
-    if (!messages.every((m) => m.draftId || later(m))) throw new IncompleteAnswerError();
+    if (!messages.every((m) => m.draftId || later(m))) throw new StaysHiddenError();
     if (noAiDomains.length === 0) return;
     const noAi = hidden.some((m) => subjectIsPrivate(decodeEncodedWords(headerOf(m.headers, "Subject"))));
     if (noAi || messages.some((m) => m.texts.some((t) => bodyIsPrivate(t.text)))) throw new IncompleteAnswerError();
@@ -431,6 +698,7 @@ export class McpMailbox {
       });
       for (const c of objects((r.omittedContent as Json | undefined)?.omittedReasonCounts)) omitted += Number(c.omittedCount) || 0;
       for (const t of objects(r.threads)) {
+        this.#fromList.add(text(t.id));
         for (const m of objects(t.messages)) {
           if (!text(m.id) || !text(t.id)) throw new IncompleteAnswerError();
           out.push({ id: text(m.id), threadId: text(t.id), date: text(m.date) });
@@ -566,7 +834,19 @@ export const mailboxOf = (client: object): McpMailbox | undefined => MAILBOXES.g
 
 /** The mailbox of an account on the `google-mcp` route; `token` is the plugin's own sign-in. */
 export const openMcpMailbox = (account: string, token: () => Promise<string>, list: PrivateAddresses | null): McpMailbox =>
-  new McpMailbox({ client: new McpClient({ token, day: new DayCount(account) }), list });
+  new McpMailbox({ client: new McpClient({ token, day: new DayCount(account, undefined, undefined, dayLimitOf(account)) }), list, store: list ? new VerdictStore(account, list) : undefined });
+
+/** Whether messageCount says that the messages in an answer are all, and that there is no draft. */
+const holdsNoDraft = (t: Json) => Number(t.messageCount) === objects(t.messages).length;
+/** What a conversation held when its full check passed, as `heldBy` writes it. */
+const stateOf = (entry: ClearEntry) => entry.ids.toSorted().join("\n");
+/** Whether the search would know a message by now. Not without a time, and not when the time is still to come. */
+const oldEnough = (internalDate: string | null) => !!internalDate && Date.now() - Number(internalDate) >= SEARCH_SAFE_DELAY_MS;
+/** For a check that may fail without ending the run: only a fault of the whole run goes on. */
+const rethrowStop = (e: unknown): false => {
+  if (e instanceof RunStoppedError) throw e;
+  return false;
+};
 
 /** The messages and drafts of a thread as one string. Throws unless messageCount says that these are all. */
 function heldBy(threadId: string, t: Json, drafts: Json[]): string {

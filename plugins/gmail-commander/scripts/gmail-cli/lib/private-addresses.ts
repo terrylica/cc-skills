@@ -626,12 +626,25 @@ export interface MessageRef {
  * thread is keyed by message id, so the check can see that all of them are about the same messages.
  */
 export interface ThreadSource {
+  /** How many steps of a check may run at the same time, for a connection that limits its requests itself; MAX_SCREEN_REQUESTS when not set. */
+  slots?: number;
   /** Each message's screened headers, fetched with format=metadata and no snippet. */
   headers(threadId: string): Promise<Map<string, Header[]>>;
   /** Only for a connection that hides headers of some messages: called when those it shows passed; throws when a hidden one could make the thread private. */
   unseen?(threadId: string): Promise<void>;
   /** Only for a connection that cannot give a whole thread at once: the last step before `clear`; throws when the thread changed during the check. */
   unchanged?(threadId: string): Promise<void>;
+  /** Only beside `unchanged`: what to ask for the one fresh check after a ChangedError. */
+  again?(): ThreadSource;
+  /**
+   * Only for a connection where every check is dear: whether an earlier full check of the same messages still holds
+   * (`clear`), or the thread stays hidden and is only left out of a list (`hidden`). Nothing: check in full.
+   */
+  recall?(threadId: string, asked: Iterable<string>): Promise<"clear" | "hidden" | undefined>;
+  /** Told how each full check ended. */
+  remember?(threadId: string, verdict: ThreadVerdict): void;
+  /** Told when all threads of a list or a read are decided. */
+  decided?(): void;
   /** Each message's snippet; called only after the headers passed. */
   snippets(threadId: string): Promise<Map<string, string>>;
   /** The thread a message belongs to (format=minimal, id and threadId only). */
@@ -678,6 +691,9 @@ export class IncompleteAnswerError extends Error {
     this.name = "IncompleteAnswerError";
   }
 }
+
+/** Something a verdict rests on changed while it was checked. */
+export class ChangedError extends IncompleteAnswerError {}
 
 /** The JSON of a REST answer that is ok. Its errors never quote the answer. */
 export async function gmailJson(res: Response): Promise<Record<string, unknown>> {
@@ -781,9 +797,10 @@ export function screeningRun(slots = MAX_SCREEN_REQUESTS): Send {
 
 /**
  * What the check says about a thread. Only `clear` may be shown. `unchecked` means a request failed, so
- * nobody knows whether the thread is private: it is refused too, but never called private.
+ * nobody knows whether the thread is private: it is refused too, but never called private. `hidden`: an earlier
+ * check hid it for a reason that lasts, and a list leaves it out without asking again.
  */
-export type ThreadVerdict = { state: "clear" } | { state: "private"; rule: ThreadRule } | { state: "unchecked"; rule: ThreadRule; cause: unknown };
+export type ThreadVerdict = { state: "clear" } | { state: "hidden" } | { state: "private"; rule: ThreadRule } | { state: "unchecked"; rule: ThreadRule; cause: unknown };
 
 const CLEAR: ThreadVerdict = { state: "clear" };
 const hiddenBy = (rule: ThreadRule): ThreadVerdict => ({ state: "private", rule });
@@ -852,10 +869,35 @@ async function messageText(src: ThreadSource, id: string, payload: unknown, send
  * THE decision for one thread; every path in the plugin gets its answer here. The cheap checks come
  * first, a later one is asked only when the earlier ones passed, and the first private result ends it.
  * Every step must be about the same messages, those the caller asks about (`asked`) included: a thread
- * that changes while it is checked is unchecked. The answer names the kind of rule that decided, never
+ * that changes while it is checked is checked anew once where `again` allows it, else unchecked. The answer names the kind of rule that decided, never
  * an address, a subject or a text.
  */
 async function threadVerdict(src: ThreadSource, threadId: string, asked: Iterable<string>, list: PrivateAddresses, send: Send): Promise<ThreadVerdict> {
+  let from = src;
+  let changed = false;
+  if (src.recall) {
+    const known = await send(() => src.recall!(threadId, asked)).catch((e: unknown) => {
+      if (e instanceof RunStoppedError) throw e;
+      changed = e instanceof ChangedError;
+      return undefined; // what cannot be confirmed is checked in full
+    });
+    if (known) return { state: known };
+  }
+  let v: ThreadVerdict | undefined;
+  if (!changed) {
+    v = await wholeCheck(src, threadId, asked, list, send);
+    changed = v.state === "unchecked" && v.cause instanceof ChangedError;
+  }
+  // After a change one fresh check, and no other: a second change leaves the thread unchecked.
+  if (!v || (changed && src.again)) {
+    from = src.again?.() ?? src;
+    v = await wholeCheck(from, threadId, asked, list, send);
+  }
+  from.remember?.(threadId, v);
+  return v;
+}
+
+async function wholeCheck(src: ThreadSource, threadId: string, asked: Iterable<string>, list: PrivateAddresses, send: Send): Promise<ThreadVerdict> {
   let v = await threadChecks(src, threadId, asked, list, send);
   if (v.state === "clear" && src.unchanged) {
     try {
@@ -866,6 +908,16 @@ async function threadVerdict(src: ThreadSource, threadId: string, asked: Iterabl
   }
   if (v.state === "unchecked" && v.cause instanceof RunStoppedError) throw v.cause;
   return v;
+}
+
+/**
+ * The rules that need no request, over what one answer shows of a whole thread. For a thread that an earlier check
+ * cleared, whose headers are not all shown again: true sends it back to the full check.
+ */
+export function visiblyPrivate(messages: Array<{ headers: Header[]; texts: string[] }>, list: PrivateAddresses): boolean {
+  const domains = list.noAiDomains ?? [];
+  const company = domains.length > 0 && messages.some((m) => involvesNoAiDomain(m.headers, domains));
+  return messages.some((m) => headersArePrivate(m.headers, list) || m.texts.some((t) => textIsPrivate(t, list) || (company && bodyIsPrivate(t))));
 }
 
 async function threadChecks(src: ThreadSource, threadId: string, asked: Iterable<string>, list: PrivateAddresses, send: Send): Promise<ThreadVerdict> {
@@ -901,31 +953,36 @@ export interface ScreenedThreads {
   private: Map<string, ThreadRule>;
   /** Threads that could not be checked: never shown, and never reported as private. */
   unchecked: Map<string, Extract<ThreadVerdict, { state: "unchecked" }>>;
+  /** Threads that an earlier check hid: left out of a list without another look. */
+  hidden: Set<string>;
 }
 
 /** Screen the threads of these messages, each once. A thread in neither result may be shown. */
-export async function screenThreads(src: ThreadSource, refs: Iterable<MessageRef>, list: PrivateAddresses | null | undefined, send: Send = screeningRun()): Promise<ScreenedThreads> {
-  const out: ScreenedThreads = { private: new Map(), unchecked: new Map() };
+export async function screenThreads(src: ThreadSource, refs: Iterable<MessageRef>, list: PrivateAddresses | null | undefined, send: Send = screeningRun(src.slots)): Promise<ScreenedThreads> {
+  const out: ScreenedThreads = { private: new Map(), unchecked: new Map(), hidden: new Set() };
   if (!screening(list)) return out;
   await Promise.all(
     [...byThread(refs)].map(async ([t, asked]) => {
       const v = await threadVerdict(src, t, asked, list, send);
       if (v.state === "private") out.private.set(t, v.rule);
       else if (v.state === "unchecked") out.unchecked.set(t, v);
+      else if (v.state === "hidden") out.hidden.add(t);
     }),
   );
+  src.decided?.();
   return out;
 }
 
 /** The items of a list that may be shown, and how many were left out for each reason. Without a list: all, and no request. */
-export async function screenItems<T>(src: ThreadSource, items: T[], refOf: (item: T) => MessageRef, list: PrivateAddresses | null | undefined): Promise<{ shown: T[]; withheld: number; unchecked: number }> {
-  if (!screening(list)) return { shown: items, withheld: 0, unchecked: 0 };
-  const out = { shown: [] as T[], withheld: 0, unchecked: 0 };
+export async function screenItems<T>(src: ThreadSource, items: T[], refOf: (item: T) => MessageRef, list: PrivateAddresses | null | undefined): Promise<{ shown: T[]; withheld: number; unchecked: number; hidden: number }> {
+  const out = { shown: [] as T[], withheld: 0, unchecked: 0, hidden: 0 };
+  if (!screening(list)) return { ...out, shown: items };
   const s = await screenThreads(src, items.map(refOf), list);
   for (const item of items) {
     const { id, threadId } = refOf(item);
     if (!id || !threadId || s.unchecked.has(threadId)) out.unchecked++;
     else if (s.private.has(threadId)) out.withheld++;
+    else if (s.hidden.has(threadId)) out.hidden++;
     else out.shown.push(item);
   }
   return out;
@@ -935,7 +992,7 @@ export async function screenItems<T>(src: ThreadSource, items: T[], refOf: (item
 export async function privateThreadsOrThrow(src: ThreadSource, refs: MessageRef[], list: PrivateAddresses | null | undefined, send?: Send): Promise<Set<string>> {
   if (!screening(list)) return new Set();
   const s = await screenThreads(src, refs, list, send);
-  const open = s.unchecked.size + refs.filter((r) => !r.id || !r.threadId).length;
+  const open = s.unchecked.size + s.hidden.size + refs.filter((r) => !r.id || !r.threadId).length;
   if (open > 0) throw new Error(uncheckedLine(open, "draft thread"));
   return new Set(s.private.keys());
 }
@@ -951,7 +1008,7 @@ export async function privateThreads(
   concurrency = MAX_SCREEN_REQUESTS,
 ): Promise<Set<string>> {
   const s = await screenThreads(src, [...threadIds].map((threadId) => ({ threadId })), list, screeningRun(concurrency));
-  const hidden = new Set(s.private.keys());
+  const hidden = new Set([...s.private.keys(), ...s.hidden]);
   for (const [t, v] of s.unchecked) {
     if ((v.rule === "headers" || v.rule === "snippets") && !(v.cause instanceof IncompleteAnswerError)) throw v.cause;
     hidden.add(t);
@@ -974,6 +1031,8 @@ export async function assertMessageNotPrivate(src: ThreadSource, messageId: stri
     throw failureOf(e).status === 404 ? e : new UncheckedThreadError(messageId, e);
   }
   const v = await threadVerdict(src, threadId, [messageId], list, send);
+  src.decided?.();
+  if (v.state === "hidden") throw new UncheckedThreadError(messageId, new IncompleteAnswerError());
   if (v.state === "private") throw new PrivateMessageError(messageId, v.rule);
   if (v.state === "unchecked") throw new UncheckedThreadError(messageId, v.cause);
   return threadId;
@@ -987,6 +1046,11 @@ export function uncheckedLine(count: number, noun = "message"): string {
 /** The one line a list or search prints about what it left out: a count, never a subject or sender. */
 export function withheldLine(count: number, noun = "message"): string {
   return `${count} ${noun}${count === 1 ? "" : "s"} left out: in a conversation that involves a private address (only the owner reads them).`;
+}
+
+/** The one line about what a list left out because an earlier check hid it. Why is not kept, so it is not said. */
+export function hiddenLine(count: number, noun = "message"): string {
+  return `${count} ${noun}${count === 1 ? "" : "s"} left out: an earlier check hid the conversation, and that lasts. Reading one of them says why.`;
 }
 
 type RestGet = (path: string) => Promise<Record<string, unknown>>;

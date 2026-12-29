@@ -5,6 +5,8 @@
  * headers a call must carry, the answer in `structuredContent`, RAW as the whole message in base64url, RAW
  * refused for mail with files, drafts left out of get_thread but counted in messageCount, an empty object for
  * no result, and a reply draft that lands in the right thread without a reply link that could be read back.
+ * Also from live runs: a search names up to five messages of the whole conversation and its messageCount, drafts
+ * counted; Message-IDs can be joined with OR, and in braces find nothing.
  * A search is only as good here as the route needs it: Message-IDs, labels, and everything else matches.
  */
 import { MinuteLimit } from "../gmail-cli/lib/google-mcp-client.ts";
@@ -79,6 +81,8 @@ export async function answerMcp(g: FakeGmail, defaults: { subject: string; date:
     return op === "in" || op === "is" ? (m.labels ?? ["INBOX"]).includes(value.toUpperCase()) : true;
   };
   const find = (q: string, mail: Msg[]) => {
+    if (/^rfc822msgid:\S+( OR rfc822msgid:\S+)+$/.test(q)) return mail.filter((m) => q.split(" OR ").some((t) => matches(m, t)));
+    if (q.includes("rfc822msgid:") && /[{}]/.test(q)) return []; // seen live on 2026-12-28
     const any = [...q.matchAll(/\{([^}]*)\}/g)].map((x) => x[1]!.match(/[a-z0-9]+:"[^"]*"|"[^"]*"|\S+/g) ?? []);
     const all = q.replace(/\{[^}]*\}/g, " ").replace(/[()]/g, " ").match(/[a-z0-9]+:"[^"]*"|"[^"]*"|\S+/g) ?? [];
     return mail.filter((m) => all.every((t) => matches(m, t)) && any.every((group) => group.some((t) => matches(m, t))));
@@ -86,6 +90,8 @@ export async function answerMcp(g: FakeGmail, defaults: { subject: string; date:
 
   const drafts = () => g.drafts.map((d) => d.msg);
   const received = () => g.msgs.filter((m) => !drafts().includes(m));
+  /** Google counts drafts although it leaves them out. */
+  const count = (t: string) => [...received(), ...drafts()].filter((m) => threadOf(m) === t).length;
   const visible = () => received().filter((m) => !g.mcp.heldBack?.includes(m.id));
   // Google's schema of a draft has no internalDate and no list of its files.
   const draft = (d: { id: string; msg: Msg }, format: string) => {
@@ -112,22 +118,29 @@ export async function answerMcp(g: FakeGmail, defaults: { subject: string; date:
       files: (args.attachments ?? []).map((a: Json) => ({ filename: a.filename, type: a.mimeType, content: Buffer.from(a.content, "base64").toString() })),
     };
   };
+  const search = (): Json => {
+    const hits = find(args.query ?? "", visible());
+    const threads = [...new Set(hits.map(threadOf))].map((t) => ({
+      id: t,
+      ...(args.view === "THREAD_VIEW_IDS_ONLY" ? {} : { messageCount: count(t), messages: visible().filter((m) => threadOf(m) === t).slice(0, 5).map((m) => show(m, args.view === "THREAD_VIEW_MINIMAL" ? "MINIMAL" : "METADATA_ONLY")) }),
+    }));
+    const from = Number(args.pageToken ?? 0);
+    const size = args.pageSize ?? 20;
+    return threads.length ? { threads: threads.slice(from, from + size), ...(threads.length > from + size ? { nextPageToken: String(from + size) } : {}) } : {};
+  };
   const tools: Record<string, () => Json> = {
     search_threads: () => {
-      const hits = find(args.query ?? "", visible());
-      const threads = [...new Set(hits.map(threadOf))].map((t) => ({
-        id: t,
-        ...(args.view === "THREAD_VIEW_IDS_ONLY" ? {} : { messages: hits.filter((m) => threadOf(m) === t).slice(0, 5).map((m) => show(m, "METADATA_ONLY")) }),
-      }));
-      const from = Number(args.pageToken ?? 0);
-      const size = args.pageSize ?? 20;
-      return threads.length ? { threads: threads.slice(from, from + size), ...(threads.length > from + size ? { nextPageToken: String(from + size) } : {}) } : {};
+      const now = { msgs: g.msgs, drafts: g.drafts };
+      Object.assign(g, g.mcp.searchSees ?? now);
+      try {
+        return search();
+      } finally {
+        Object.assign(g, now);
+      }
     },
     get_thread: () => {
-      const all = received().filter((m) => threadOf(m) === args.threadId);
-      const count = all.length + drafts().filter((m) => threadOf(m) === args.threadId).length;
-      if (count === 0) throw new Refused("NOT_FOUND");
-      return { id: args.threadId, messageCount: count, messages: visible().filter((m) => threadOf(m) === args.threadId).map((m) => show(m, args.messageFormat)) };
+      if (count(args.threadId) === 0) throw new Refused("NOT_FOUND");
+      return { id: args.threadId, messageCount: count(args.threadId), messages: visible().filter((m) => threadOf(m) === args.threadId).map((m) => show(m, args.messageFormat)) };
     },
     get_message: () => {
       const m = received().find((x) => x.id === args.messageId);

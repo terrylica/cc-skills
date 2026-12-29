@@ -7,7 +7,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { DAY_STOP, DayCount, McpClient } from "./gmail-cli/lib/google-mcp-client.ts";
+import { DayCount, dayStop, McpClient } from "./gmail-cli/lib/google-mcp-client.ts";
 import { McpMailbox } from "./gmail-cli/lib/google-mcp.ts";
 import { parsePrivateAddresses, screenThreads } from "./gmail-cli/lib/private-addresses.ts";
 import { limitWithoutWaiting } from "./testing/fake-google-mcp.ts";
@@ -68,7 +68,7 @@ test("6: a private answer arrives while the thread is checked", async () => {
   g.mcp.change = (tool) => {
     if (tool === "get_message" && g.msgs.length === 1) g.msgs.push({ id: "b", from: BOSS });
   };
-  expect(await verdict()).toBe("unchecked");
+  expect(await verdict()).toBe("private");
 });
 
 test("6: a private message arrives in the conversation that a reply link leads to", async () => {
@@ -77,7 +77,7 @@ test("6: a private message arrives in the conversation that a reply link leads t
   g.mcp.change = (tool, a) => {
     if (tool === "get_thread" && a.threadId === "o" && ++read === 1) g.msgs.push({ id: "q", thread: "o", from: BOSS });
   };
-  expect(await verdict()).toBe("unchecked");
+  expect(await verdict()).toBe("private");
 });
 
 test("9: a list of empty pages ends", async () => {
@@ -154,7 +154,7 @@ test("14: two programs that count at the same moment stay under the day's limit"
   const usage = join(dir, "usage");
   const now = () => new Date();
   const [a, b] = [new DayCount("home", now, usage), new DayCount("home", now, usage)];
-  a.add(DAY_STOP - 10);
+  a.add(dayStop() - 10);
   let accepted = 0;
   const add = (c: DayCount) => {
     try {

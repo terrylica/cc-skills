@@ -67,6 +67,8 @@ export interface McpBehaviour {
   change?: (tool: string, args: Record<string, any>, result: Record<string, any>, id: number) => unknown;
   /** Ids of messages Google holds back: counted, not returned. */
   heldBack?: string[];
+  /** What the search still knows, when it lags behind. */
+  searchSees?: { msgs: Msg[]; drafts: FakeGmail["drafts"] };
   /** Whether the search knows a message; new mail may not be known yet. */
   indexed?: (m: Msg) => boolean;
   /** A reply draft names the message it answers. The live run could not confirm that it does. */

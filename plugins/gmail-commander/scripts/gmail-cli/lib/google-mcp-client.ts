@@ -6,12 +6,13 @@
  *   they could repeat a query or mail.
  * - Only the tools below can be called, so this client cannot send, delete or relabel mail.
  * - Limits (https://developers.google.com/workspace/gmail/api/reference/quota, read 2026-12-28): 5,000
- *   requests a day per Cloud project, some tools counting as 10, and 15,000 cost units a minute per user.
+ *   requests a day per Cloud project (more on the paid tier, see route.ts), some tools counting as 10, and 15,000 cost units a minute per user.
  */
 import { appendFileSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { GmailHttpError, IncompleteAnswerError, RunStoppedError } from "./private-addresses.ts";
+import { DAY_LIMIT } from "./route.ts";
 
 export const GOOGLE_MCP_URL = "https://gmailmcp.googleapis.com/mcp/v1";
 const PROTOCOL = "2026-07-28";
@@ -28,9 +29,8 @@ export const TOOLS = {
 } as const;
 export type Tool = keyof typeof TOOLS;
 
-export const DAY_LIMIT = 5000;
-/** The run stops here, so that Google never has to refuse. */
-export const DAY_STOP = 4900;
+/** A run stops here, so that Google never has to refuse: 2 % below the limit, 4,900 of 5,000. */
+export const dayStop = (limit = DAY_LIMIT) => Math.floor(limit * 0.98);
 const MINUTE_LIMIT = 13_000;
 const AT_ONCE = 8;
 
@@ -72,6 +72,8 @@ export class DayCount {
     account: string,
     private readonly now: () => Date = () => new Date(),
     private readonly dir = join(homedir(), ".claude", "tools", "gmail-mcp-usage"),
+    /** What Google allows the project of this account; it must serve no other account, because this count does not see that. */
+    private readonly limit = DAY_LIMIT,
   ) {
     this.#name = `${encodeURIComponent(account)}.`;
     mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -94,9 +96,9 @@ export class DayCount {
   /** Counts first and looks afterwards, so of two programs at the same moment at least one sees both. */
   add(units: number): void {
     appendFileSync(this.#file, ".".repeat(units), { mode: 0o600 });
-    if (this.used > DAY_STOP) {
+    if (this.used > dayStop(this.limit)) {
       throw new RunStoppedError(
-        `Stopped: this account has used ${DAY_STOP} of the ${DAY_LIMIT.toLocaleString("en-US")} requests Google allows its Gmail MCP connection per day. The count starts again at midnight Pacific time.`,
+        `Stopped: this account has used ${dayStop(this.limit).toLocaleString("en-US")} of the ${this.limit.toLocaleString("en-US")} requests Google allows its Gmail MCP connection per day. The count starts again at midnight Pacific time.`,
       );
     }
   }

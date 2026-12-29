@@ -80,14 +80,14 @@ export interface ListOptions {
   maxResults: number;
   labelIds?: string[];
   /** Told how many messages were left out as private, and how many because they could not be checked (default: one stderr line each). */
-  onWithheld?: (count: number, unchecked: number) => void;
+  onWithheld?: (count: number, unchecked: number, hidden: number) => void;
 }
 
 export interface SearchOptions {
   query: string;
   maxResults: number;
   /** Told how many messages were left out as private, and how many because they could not be checked (default: one stderr line each). */
-  onWithheld?: (count: number, unchecked: number) => void;
+  onWithheld?: (count: number, unchecked: number, hidden: number) => void;
 }
 
 export interface ExportOptions {
@@ -95,5 +95,5 @@ export interface ExportOptions {
   outputPath: string;
   maxResults: number;
   /** Told how many messages were left out as private, and how many because they could not be checked (default: one stderr line each). */
-  onWithheld?: (count: number, unchecked: number) => void;
+  onWithheld?: (count: number, unchecked: number, hidden: number) => void;
 }

@@ -23,6 +23,7 @@ beforeEach(() => {
   g.reset();
   writeFileSync(routes, '{"home":"google-mcp"}');
   rmSync(usage, { recursive: true, force: true });
+  rmSync(join(dir, ".claude", "tools", "gmail-mcp-verdicts"), { recursive: true, force: true });
 });
 afterAll(() => {
   g.stop();
@@ -70,7 +71,7 @@ describe("every program, for an account on Google's MCP server", () => {
     expect(direct.map((r) => [r.name, r.code])).toEqual(direct.map((r) => [r.name, 5]));
     const lists = await every(LISTS);
     expect(lists.map((r) => [r.name, r.code])).toEqual(lists.map((r) => [r.name, 0]));
-    for (const r of lists) expect(r.stderr).toContain("in a conversation that involves a private address");
+    for (const r of lists) expect(r.stderr).toMatch(/in a conversation that involves a private address|an earlier check hid the conversation/); // these run at the same time
     for (const r of [...direct, ...lists]) for (const s of [SECRET, BOSS, "ann@example.net", "ordinary answer"]) expect(r.all).not.toContain(s);
     expect([rest(), writes()]).toEqual([[], []]);
   });
@@ -281,13 +282,13 @@ describe("the route and the day's limit", () => {
     g.msgs = [a];
     await gmail("read", "a");
     const [day] = readdirSync(usage);
-    expect(statSync(join(usage, day!)).size).toBe(24);
+    expect(statSync(join(usage, day!)).size).toBe(4);
     mkdirSync(usage, { recursive: true });
     writeFileSync(join(usage, day!), ".".repeat(4900));
     g.forget();
     for (const r of await every({ ...DIRECT, ...LISTS, audit: ["gmail-drafts-audit.ts", "--account", "home"] })) {
       expect([r.name, r.code !== 0]).toEqual([r.name, true]);
-      expect(r.stderr).toContain("has used 4900 of the 5,000 requests");
+      expect(r.stderr).toContain("has used 4,900 of the 5,000 requests");
       expect(r.stderr).not.toContain("could not be checked");
       expect(r.stderr).not.toContain("    at ");
     }

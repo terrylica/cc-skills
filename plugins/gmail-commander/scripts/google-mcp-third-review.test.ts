@@ -133,7 +133,7 @@ test("3: only a Message-ID that no message of the thread carries is searched for
   const queries: string[] = [];
   g.mcp.change = (tool, a) => void (tool === "search_threads" && queries.push(a.query));
   expect(await verdicts(BOSS, ["t1"])).toEqual(["clear"]);
-  expect(queries).toEqual(["rfc822msgid:p@mail.example.net"]);
+  expect(queries).toEqual(["rfc822msgid:p@mail.example.net OR rfc822msgid:a@mail.example.net"]); // a is the control: the youngest answer, here the first of two
   // A private copy on the second page counts.
   g.msgs.push({ id: "p2", thread: "o2", from: BOSS });
   g.mcp.change = (tool, a, r) => {
