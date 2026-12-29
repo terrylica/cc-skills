@@ -358,7 +358,7 @@ const UNREAD_SUBJECT = /=\?[^?\s]+\?[bq]\?|\uFFFD/iu;
  */
 export function subjectIsPrivate(subject: unknown): boolean {
   if (typeof subject !== "string") return true;
-  const s = subject.normalize("NFKC").replace(/\p{Cf}/gu, "");
+  const s = readable(subject).normalize("NFKC");
   return UNREAD_SUBJECT.test(s) || NO_AI.test(s);
 }
 
@@ -413,12 +413,15 @@ export function decodeEncodedWords(value: string): string {
   });
 }
 
-const NAMED_ENTITIES: Record<string, string> = { lt: "<", gt: ">", quot: '"', apos: "'", amp: "&", nbsp: " ", commat: "@", period: ".", plus: "+" };
+const NAMED_ENTITIES: Record<string, string> = { lt: "<", gt: ">", quot: '"', apos: "'", amp: "&", nbsp: " ", ensp: " ", emsp: " ", thinsp: " ", commat: "@", period: ".", plus: "+" };
 
-/** A text as a reader sees it: `&#64;` and `%40` are an at sign, and invisible characters are gone. */
+/**
+ * A text as a reader sees it: `&#64;` and `%40` are an at sign, `&#32;` is a space, and invisible characters are
+ * gone. Every rule that looks for words or addresses reads through this one function.
+ */
 function readable(text: string): string {
   return text
-    .replace(/&(?:#x([0-9a-f]{1,6})|#(\d{1,7})|([a-z]{2,6}));/gi, (whole, hex?: string, dec?: string, name?: string) => {
+    .replace(/&(?:#x([0-9a-f]{1,6});?|#(\d{1,7});?|([a-z]{2,6});)/gi, (whole, hex?: string, dec?: string, name?: string) => {
       if (name) return NAMED_ENTITIES[name.toLowerCase()] ?? whole;
       const code = hex ? parseInt(hex, 16) : Number(dec);
       return code <= 0x10ffff ? String.fromCodePoint(code) : whole;
@@ -472,9 +475,7 @@ const LINE_KEYS = REPLY_LINES.map(squash);
 /** Whether a message text (plain, or HTML) quotes the reply line. Decided in this process; nothing is printed. */
 export function bodyIsPrivate(text: string | undefined | null): boolean {
   if (!text) return false;
-  const plain = text.replace(/<br\s*\/?>|<\/(p|div|blockquote|li)>/gi, "\n").replace(/<[^<>]+>/g, " ")
-    .replace(/&gt;/gi, ">").replace(/&lt;/gi, "<").replace(/&nbsp;|&#160;/gi, " ").replace(/&amp;/gi, "&");
-  const flat = squash(plain);
+  const flat = squash(readable(text.replace(/<br\s*\/?>|<\/(p|div|blockquote|li)>/gi, "\n").replace(/<[^<>]+>/g, " ")));
   return LINE_KEYS.some((k) => flat.includes(k));
 }
 

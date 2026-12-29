@@ -27,23 +27,27 @@ The private-address rules are not copied. `ThreadSource` has two optional steps 
 
 ## What the check does here
 
-- `get_message` RAW gives the whole message, so its headers and text go through the shared rules. What is shown is the copy that was checked.
+- `get_message` RAW gives the whole message, so its headers and text go through the shared rules.
+- **Only what was judged is shown.** A message or draft is read once in a run, from one answer that holds its content and its ids together, and is frozen. The check judges these objects, and when it ends in `clear` every command prints, exports and answers from them alone. After the verdict nothing is asked for again. A draft whose own message id or thread is not the one that the Drafts folder names leaves the thread unchecked.
 - **Complete, and the same at the end.** Drafts are listed before the thread is read, and the thread and the drafts are asked for once more at the end. The ids must be the same both times and `messageCount` must be exactly their number. So a message that Google holds back is noticed, and so is one that arrives, or a draft that comes or goes, during the check. Any `omittedContent` anywhere in an answer leaves the thread unchecked.
-- For the reply links to messages of the same run, one search per conversation looks for other copies of those messages, because a copy can have gone to a private address. A link with braces, parentheses or quotes in it cannot be searched for reliably, so it leaves the thread unchecked. One that Google does not find counts as not in the mailbox only when every message of the judged thread that answers it is at least `SEARCH_SAFE_DELAY_MS` old (one hour) by its `internalDate`, and the search finds the thread by it. A search names messages of the whole conversation, so a hit alone does not say which one is indexed; the age does, because the measured delay was 1.3 seconds. An answer in another thread or a draft proves nothing. A conversation whose messages are all older than an hour is shown. Otherwise the thread is unchecked.
+- Every Message-ID in a reply link is searched for by itself, once in a run and at most 50 for a thread, also when the message is at hand, because a second copy can have gone to a private address. A link with braces, parentheses or quotes in it cannot be searched for reliably, so it leaves the thread unchecked. One that Google does not find counts as not in the mailbox only when every message of the judged thread that answers it is at least `SEARCH_SAFE_DELAY_MS` old (one hour) by its `internalDate`, and the search finds the thread by it. A search names messages of the whole conversation, so a hit alone does not say which one is indexed; the age does, because the measured delay was 1.3 seconds. An answer in another thread or a draft proves nothing. A conversation whose messages are all older than an hour is shown. Otherwise the thread is unchecked.
 
 ### Messages with attachments: new ones are shown, older ones stay hidden
 
-Google refuses RAW for a message with attachments, inline images or an invitation, so most of its headers are hidden, and its search does not find an address in most of them (measured, see below). The owner decided on 2026-12-28: "New ones after every possible check; older ones stay hidden". So a thread that holds such a message, or such a draft, is shown only when all of this holds. Otherwise it "could not be checked".
+Google refuses RAW for a message with attachments, inline images or an invitation, so most of its headers are hidden, and its search does not find an address in most of them (measured, see below). The owner decided on 2026-12-28: "New ones after every possible check; older ones stay hidden". So a thread that holds such a message is shown only when all of this holds. Otherwise it "could not be checked".
 
-1. Every address on the private-address list has a cut-off time. A list that holds only `no-ai-domain` lines passes too.
-2. Every message and draft of the thread came later than the latest cut-off, by its `internalDate` and in whole seconds: the second of the cut-off itself is not later. A date that is missing or cannot be read hides the thread. Then no listed address can apply to anything in it.
+1. Every address on the private-address list has a cut-off time. A list that holds only `no-ai-domain` lines passes too, and then no date is asked for, on purpose: without an address there is nothing to compare it with.
+2. Every message and draft of the thread came later than the latest cut-off, by its `internalDate` and in whole seconds: the second of the cut-off itself is not later. A date that is missing or cannot be read hides the thread. A draft never has one, because Google's schema of a draft holds no received time, so a thread with both an attachment and a draft stays hidden. Then no listed address can apply to anything in it.
 3. All that is visible passes the shared rules: sender, recipients, subject, text and the reply links of the other messages. A conversation that such a link leads to must pass the same rule.
 4. No message whose headers are hidden says NO AI in its subject, and no message of the thread holds the reply line, while a `no-ai-domain` is listed. A hidden header could name the company, so this counts even when no company address is visible.
+
+A draft that holds a file, or held one at any time in the run, always "could not be checked", whatever the list: Google names neither its files nor its time.
 
 Limits that stay:
 
 - **What such a message answers is not known.** One that answers a private conversation from before the cut-off is shown, "Re:" included. The owner accepted this gap.
 - **The company's address in a hidden header alone** is not seen. It matters only for NO AI and the reply line, and point 4 hides the thread then.
+- **A second old copy of a reply that the search does not know**, more than an hour after it arrived, is not noticed. The measured delay is 1.3 seconds, and the age is the evidence.
 - **File content is never fetched**, so NO AI, the reply line or an address that stands only inside a file, or in a message attached as a file, is not seen. The output names the files at most.
 
 ### What the owner notices
@@ -53,6 +57,8 @@ Limits that stay:
 | an address without a cut-off is listed | agents cannot show or answer any conversation with an attachment, inline image or invitation: exit 7, or a count in a list |
 | one message from before the latest cut-off | a conversation with an attachment stays hidden for good, also when the attachment is new |
 | NO AI or the reply line beside hidden headers | the conversation is left out although no company address is visible |
+| a draft beside an attachment | the conversation is hidden from the moment the draft is made until it is sent or deleted, also when the agent made the draft |
+| drafts with files | `gmail drafts` leaves them out, and a conversation that holds one is hidden |
 | drafts of an answer | when the draft names an older message that is not in the mailbox, its conversation is left out until the draft is sent or deleted |
 | search delay | an answer younger than an hour whose older message is not in the mailbox is left out until the hour is over |
 | nothing may change during the check | a conversation in which mail or a draft arrives at that moment is left out; the next try shows it |
@@ -73,7 +79,7 @@ Google offers no way to change a draft only if nobody else has just changed it, 
 
 ## Limits
 
-Google allows 5,000 requests a day per Cloud project and counts a search or a draft listing as 10. Every program adds to one count per account in `~/.claude/tools/gmail-mcp-usage/` before it asks, and stops at 4,900 with a sentence of its own. Looking at a thread again at the end costs one request, and the drafts ten, shared by the threads that end at the same time: a ten-message thread counts 42. When an older message is not in the mailbox, each message that answers it costs a search of 10 more. Two accounts that share a Cloud project share Google's limit but not this count. Within a run, requests wait for Google's per-minute limit.
+Google allows 5,000 requests a day per Cloud project and counts a search or a draft listing as 10. Every program adds to one count per account in `~/.claude/tools/gmail-mcp-usage/` before it asks, and stops at 4,900 with a sentence of its own. Looking at a thread again at the end costs one request, and the drafts ten, shared by the threads that end at the same time: a ten-message thread counts 122, because each of its nine reply links is a search. When an older message is not in the mailbox, each message that answers it costs one search more. Google's per-minute limit allows about 18 searches, so a list of many long conversations waits, and says so. Two accounts that share a Cloud project share Google's limit but not this count. Within a run, requests wait for Google's per-minute limit.
 
 ## What was measured
 
@@ -90,7 +96,7 @@ A live check with made-up mail on a test mailbox, run on 2026-12-28 at `38e0ddd6
 - New mail was found after 0.8 seconds by subject and 0.5 seconds later by an address in its headers. The route waits an hour.
 - A search for one of a conversation's two messages names not only that one.
 - A search for a Message-ID that stands in References finds nothing, as a phrase or with `header:`.
-- `internalDate` is there on messages. On drafts it was not looked at; without it, a thread with both a draft and an attachment stays hidden.
+- `internalDate` is there on messages. Google's schema gives drafts none, and no list of files either.
 - RAW of a message with an attachment is refused without a reason.
 - From an earlier run on the same day: drafts are in `messageCount`, and a stored reply draft's link to the message it answers could not be confirmed. If the first were wrong, conversations with a draft would stay hidden.
 

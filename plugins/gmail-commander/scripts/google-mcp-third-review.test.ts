@@ -138,6 +138,22 @@ test("3: another copy of the answered message is looked for, although one copy i
   expect(await verdicts(BOSS, ["t1"])).toEqual(["unchecked"]);
 });
 
+test("3: each Message-ID is searched for by itself, once in a run, on every page", async () => {
+  const mail = (id: string, thread: string, refs: string): Msg => ({ id, thread, refs });
+  g.msgs = [{ id: "p", thread: "t1" }, mail("a", "t1", "<p@mail.example.net>"), mail("b", "t1", "<p@mail.example.net> <a@mail.example.net>")];
+  const queries: string[] = [];
+  g.mcp.change = (tool, a) => void (tool === "search_threads" && queries.push(a.query));
+  expect(await verdicts(BOSS, ["t1"])).toEqual(["clear"]);
+  expect(queries.sort()).toEqual(["rfc822msgid:a@mail.example.net", "rfc822msgid:p@mail.example.net"]);
+  // A private copy on the second page counts.
+  g.msgs.push({ id: "p2", thread: "o", from: BOSS });
+  g.mcp.change = (tool, a, r) => {
+    if (tool !== "search_threads" || !a.query.includes("p@")) return;
+    return a.pageToken ? { threads: [{ id: "o", messages: [{ id: "p2" }] }] } : { ...r, nextPageToken: "2" };
+  };
+  expect(await verdicts(BOSS, ["t1"])).toEqual(["private"]);
+});
+
 test("5: only an account on Google's route needs a plain name; any other is as before", () => {
   const set = (routes: string) => writeFileSync((process.env[ROUTES_ENV] = join(dir, "routes5.json")), routes);
   try {

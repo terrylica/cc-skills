@@ -595,12 +595,21 @@ describe("the NO AI subject", () => {
     "RE: Fw: no-ai",
     "(no ai)",
     "NO\u200bAI", // zero-width space
+    "NO&#32;AI", // entities, as text or in a preview made from HTML
+    "NO&nbsp;AI",
+    "NO&#xA0;AI",
+    "NO&#32AI", // browsers read a number without its semicolon too
+    "NO&ensp;AI",
+    "&#78;&#79; &#x41;&#x49;",
+    "NO\u2003AI", // em space
+    "NO\u202fAI", // narrow no-break space
+    "NO%20AI",
     "NO   AI",
     "no ai 2026",
     "\u039d\u039f \u0391\u0399", // Greek look-alikes
   ];
   for (const s of yes) test(`private: ${JSON.stringify(s)}`, () => expect(subjectIsPrivate(s)).toBe(true));
-  const no = ["noair", "piano aid", "Casino AI", "snow ai", "No aid needed", "nonai", "Lunch", "NO A I", ""];
+  const no = ["noair", "piano aid", "Casino AI", "snow ai", "No aid needed", "nonai", "Lunch", "NO A I", "", "piano&nbsp;aid", "Q&A NO. 5"];
   for (const s of no) test(`ordinary: ${JSON.stringify(s)}`, () => expect(subjectIsPrivate(s)).toBe(false));
   test("an unreadable subject counts as NO AI", () => {
     expect(subjectIsPrivate("=?x-unknown?B?AAAA?=")).toBe(true);
@@ -849,6 +858,11 @@ describe("the reply line", () => {
     "please keep no ai in the subject line",
     "<blockquote>Please keep <b>NO AI</b> in the<br>subject line</blockquote>",
     "<div>Please keep NO&nbsp;AI in the subject line</div>",
+    "<div>Please keep NO&#32;AI in the subject line</div>",
+    "Please keep NO&#x20;AI in the subject&#10;line",
+    "Please&#160;keep&nbsp;NO&emsp;AI in the subject line",
+    "Please keep &#78;&#79;&#8239;AI in the subject line",
+    "回复时请保留邮件主题中的 NO&#12288;AI",
     "回复时请保留邮件主题中的 NO AI。",
     "> 回复时请保留邮件主\n> 题中的 NO AI。",
     "回覆時請保留郵件主旨中的 NO AI。",

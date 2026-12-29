@@ -182,7 +182,8 @@ TWO ROUTES:
   A search finds conversations and lists up to five messages of each. Google hides
   most headers of a message with attachments. So a thread with one is shown only
   when every listed private address has a cut-off time and everything in the thread
-  came after the latest one; files are named, never opened.
+  came after the latest one, and while no draft stands in it. Files are named,
+  never opened. A draft with a file is not shown.
   Google allows 5,000 requests a day; the CLI stops before that and says so.
 
 EXIT CODES:

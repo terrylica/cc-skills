@@ -31,6 +31,7 @@ export async function answerMcp(g: FakeGmail, defaults: { subject: string; date:
           From: m.from ?? "Ann <ann@example.net>",
           To: m.to ?? mailbox,
           Subject: m.subject ?? defaults.subject,
+          Date: new Date(m.date ?? defaults.date).toUTCString(),
           "Message-ID": `<${m.id}@mail.example.net>`,
           ...(m.refs ? { References: m.refs } : {}),
           ...(m.cc ? { Cc: m.cc } : {}),
@@ -86,7 +87,11 @@ export async function answerMcp(g: FakeGmail, defaults: { subject: string; date:
   const drafts = () => g.drafts.map((d) => d.msg);
   const received = () => g.msgs.filter((m) => !drafts().includes(m));
   const visible = () => received().filter((m) => !g.mcp.heldBack?.includes(m.id));
-  const draft = (d: { id: string; msg: Msg }, format: string) => ({ ...show(d.msg, format), id: d.id, messageId: d.msg.id });
+  // Google's schema of a draft has no internalDate and no list of its files.
+  const draft = (d: { id: string; msg: Msg }, format: string) => {
+    const { internalDate: _date, attachments: _files, ...shown } = show(d.msg, format);
+    return { ...shown, id: d.id, messageId: d.msg.id };
+  };
   const written = (parent: Msg | undefined): Msg => {
     const n = String(g.requests.length).padStart(13, "9");
     const headers: Json = {

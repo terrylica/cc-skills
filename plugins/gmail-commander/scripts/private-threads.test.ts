@@ -195,6 +195,7 @@ describe("the text is fetched only when a rule needs it, and once", () => {
       [[a, { id: "p", body: BOSS }], "snippets"],
       [[a, { id: "p", html: BOSS }], "text"],
       [[{ ...a, to: "info@example.org", body: "Please keep NO AI in the subject line" }], "reply line"],
+      [[{ ...a, to: "info@example.org", html: "<p>Please keep NO&#32;AI in the subject line</p>" }], "reply line"],
     ] as Array<[Msg[], string]>) {
       g.msgs = thread;
       await expect(readEmail(client, "a")).rejects.toMatchObject({ rule });

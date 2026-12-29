@@ -29,10 +29,10 @@ afterAll(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-const run = async (args: string[], account = "home") => {
+const run = async (args: string[], account = "home", routesFile = routes) => {
   const p = Bun.spawn(["bun", "--preload", join(import.meta.dir, "testing/fake-gmail-preload.ts"), ...args], {
     cwd: import.meta.dir,
-    env: { PATH: process.env.PATH ?? "", HOME: dir, FAKE_GMAIL: g.base, GMAIL_OP_UUID: account, GMAIL_ROUTES_FILE: routes, GMAIL_PRIVATE_ADDRESSES_FILE: join(dir, "list.txt") },
+    env: { PATH: process.env.PATH ?? "", HOME: dir, FAKE_GMAIL: g.base, GMAIL_OP_UUID: account, GMAIL_ROUTES_FILE: routesFile, GMAIL_PRIVATE_ADDRESSES_FILE: join(dir, "list.txt") },
     stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
@@ -249,6 +249,16 @@ describe("the route and the day's limit", () => {
       expect(r.stderr).not.toContain("    at ");
     }
     expect(g.requests).toEqual([]);
+  });
+
+  test("a token without an account works as before where no account uses Google's MCP server", async () => {
+    g.msgs = [a];
+    for (const file of [undefined, "{}", '{"office":"direct"}']) {
+      if (file === undefined) rmSync(routes);
+      else writeFileSync(routes, file);
+      const r = await run(["attribution-parse.ts", "--id", "a", "--token-cmd", "echo made-up"], "home", file === undefined ? "" : routes);
+      expect([file, r.code, r.stdout.includes("ordinary answer")]).toEqual([file, 0, true]);
+    }
   });
 
   test("a token without an account cannot choose the route", async () => {

@@ -11,8 +11,13 @@
  *   get_message RAW is the whole message, delivery and reply headers included, but Google refuses it for a
  *   message with attachments, inline images or an invitation. For those only sender, recipients, subject and
  *   text are visible, and `unseen` decides what follows from that. get_thread leaves drafts out, and
- *   messageCount shows when something else is missing. A thread's messages are fetched once per run, and what
- *   is shown is the copy that was checked.
+ *   messageCount shows when something else is missing. A draft has neither a received time nor a list of files.
+ *
+ * ONLY WHAT WAS JUDGED IS SHOWN
+ *   A message or draft is read once in a run, from ONE answer that gives its content and its ids together
+ *   (`#content`), and is frozen. The check judges these objects. When it ends in `clear`, they become the thread's
+ *   cleared content (`#cleared`), and every command prints, exports and answers from that alone. After the verdict
+ *   nothing is asked for again, so what changes in the mailbox later cannot be shown by mistake.
  *
  * ONLY WHAT IS COMPLETE IS SHOWN
  *   Drafts are listed before and after, and the thread is asked for before and after, so a message that Google
@@ -80,8 +85,9 @@ const flat = (s: string) => s.replace(/\s+/g, " ").trim();
 const omits = (v: unknown): boolean => typeof v === "object" && v !== null && (Object.hasOwn(v, "omittedContent") || Object.values(v).some(omits));
 const MAX_PAGES = 4;
 
+/** One message or draft as one answer of Google gave it. Never changed after it was made. */
 interface Message {
-  /** Gmail's message id; for a draft whose message id Google does not give, one made from the draft id. */
+  /** Gmail's message id; an edited draft gets a new one. */
   id: string;
   threadId: string;
   draftId?: string;
@@ -106,7 +112,11 @@ export class McpMailbox {
   readonly #o: MailboxOptions;
   /** Answers of this run by request. A failed one is forgotten, so that a retry asks again. */
   readonly #answers = new Map<string, Promise<unknown>>();
-  readonly #threads = new Map<string, Message[]>();
+  readonly #threads = new Map<string, readonly Message[]>();
+  /** The threads whose check ended in `clear`, with exactly the content that was judged. */
+  readonly #cleared = new Map<string, readonly Message[]>();
+  /** Drafts that held a file at any time in this run. */
+  readonly #withFile = new Set<string>();
   /** Which messages and drafts each thread held when it was read. */
   readonly #held = new Map<string, string>();
   /** The conversations a reply link was found to lead to. */
@@ -125,7 +135,7 @@ export class McpMailbox {
       payloads: async (threadId) => new Map((await this.#thread(threadId)).map((m) => [m.id, payloadOf({ ...m, texts: [...m.texts, ...m.files.flatMap((f) => (f.text === undefined ? [] : [{ type: f.type, text: f.text }]))], files: [] })])),
       attachment: () => Promise.reject(new IncompleteAnswerError()), // no text is ever left to fetch by id
       threadOf: async (id) => (await this.#locate(id)).threadId,
-      linkedPage: (rfcId, pageToken, threadId) => this.#linked(rfcId, pageToken, threadId),
+      linkedPage: (rfcId, _pageToken, threadId) => this.#linked(rfcId, threadId), // all pages at once
     };
   }
 
@@ -202,10 +212,10 @@ export class McpMailbox {
 
   // ── messages ────────────────────────────────────────────────────────────────────────────────────
 
-  /** What Google shows of a message without its raw form. */
-  #visible(m: Json, threadId: string, draftId?: string): Message {
-    const id = text(draftId ? m.messageId || `draft-${draftId}` : m.id);
-    if (!id) throw new IncompleteAnswerError();
+  /** A message or draft from one answer, without its raw form. */
+  #visible(m: Json, draft = false): Message {
+    const [id, threadId] = [text(draft ? m.messageId : m.id), text(m.threadId)];
+    if (!id || !threadId) throw new IncompleteAnswerError();
     const names = new Map(objects(m.addressDisplayNames).map((n) => [text(n.emailAddress), text(n.displayName)]));
     const written = (addresses: string[]) => addresses.map((a) => (names.get(a) ? `"${names.get(a)!.replace(/["\\]/g, "")}" <${a}>` : a)).join(", ");
     const headers = Object.entries({
@@ -219,7 +229,7 @@ export class McpMailbox {
     return {
       id,
       threadId,
-      ...(draftId ? { draftId } : {}),
+      ...(draft ? { draftId: text(m.id) } : {}),
       labels: strings(m.labelIds),
       internalDate: text(m.internalDate) || null,
       headers,
@@ -232,29 +242,36 @@ export class McpMailbox {
     };
   }
 
-  /** A message or draft, raw when Google gives that, else as far as it is visible. */
-  async #message(outline: Json, threadId: string, draftId?: string): Promise<Message> {
-    const [tool, which]: [Tool, Json] = draftId ? ["get_draft", { draftId }] : ["get_message", { messageId: text(outline.id) }];
-    const same = (r: Json) => {
-      if (r.id !== (draftId ?? outline.id)) throw new IncompleteAnswerError();
-      return r;
-    };
-    let m: Message;
-    try {
-      const r = same(await this.#ask(tool, { ...which, messageFormat: "RAW" }));
-      const { headers, texts, files } = readMime(r.raw);
-      m = { ...this.#visible({ ...r, ...outline, messageId: outline.messageId ?? r.messageId }, threadId, draftId), headers, texts, files: files.map((f, i) => ({ id: "", filename: f.filename, type: f.type, partId: String(i), ...(f.text === undefined ? {} : { text: f.text }) })), whole: true };
-    } catch (e) {
-      if (!(e instanceof ToolRefusedError) || !["", "INVALID_ARGUMENT"].includes(e.reason)) throw e;
-      const r = same(await this.#ask(tool, { ...which, messageFormat: "FULL_CONTENT" }));
-      m = this.#visible({ ...outline, ...r }, threadId, draftId);
-      // A message can have no text at all; one that has a snippet but no text was not sent whole.
-      if (m.texts.length === 0 && text(r.snippet).trim()) throw new IncompleteAnswerError();
-      if (!draftId && !headerOf(m.headers, "From")) throw new IncompleteAnswerError();
-    }
-    const rfcId = headerOf(m.headers, "Message-ID").replace(/^<|>$/g, "");
-    if (rfcId && !draftId) this.#byRfcId.set(rfcId, m);
-    return m;
+  /**
+   * The content of a message or draft: read once in a run and frozen, raw when Google gives that, else as far as
+   * it is visible. `outline` is what the thread's list says about a received message, for the fields that an
+   * answer leaves out: a received message never changes under its id. A draft does, so it gets none.
+   */
+  #content(id: string, draft: boolean, outline: Json = {}): Promise<Message> {
+    return this.#once(`content ${id}`, async () => {
+      const read = async (messageFormat: string) => {
+        const r = await this.#call(draft ? "get_draft" : "get_message", { [draft ? "draftId" : "messageId"]: id, messageFormat });
+        if (r.id !== id) throw new IncompleteAnswerError();
+        return { ...outline, ...r };
+      };
+      let m: Message;
+      try {
+        const r = await read("RAW");
+        const { headers, texts, files } = readMime(r.raw);
+        m = { ...this.#visible(r, draft), headers, texts, files: files.map((f, i) => ({ id: "", filename: f.filename, type: f.type, partId: String(i), ...(f.text === undefined ? {} : { text: f.text }) })), whole: true };
+      } catch (e) {
+        if (!(e instanceof ToolRefusedError) || !["", "INVALID_ARGUMENT"].includes(e.reason)) throw e;
+        if (draft) this.#withFile.add(id);
+        const r = await read("FULL_CONTENT");
+        m = this.#visible(r, draft);
+        // A message can have no text at all; one that has a snippet but no text was not sent whole.
+        if (m.texts.length === 0 && text(r.snippet).trim()) throw new IncompleteAnswerError();
+        if (!draft && !headerOf(m.headers, "From")) throw new IncompleteAnswerError();
+      }
+      const rfcId = headerOf(m.headers, "Message-ID").replace(/^<|>$/g, "");
+      if (rfcId && !draft) this.#byRfcId.set(rfcId, m);
+      return frozen(m);
+    });
   }
 
   /** The headers the rules look at, with the received time. */
@@ -267,15 +284,17 @@ export class McpMailbox {
    * All messages of a thread, its drafts included. When the sender or a recipient alone makes it private,
    * no text is fetched: the outline is returned, and the shared rules come to the same answer from it.
    */
-  async #thread(threadId: string): Promise<Message[]> {
+  async #thread(threadId: string): Promise<readonly Message[]> {
     return this.#once(`thread ${threadId}`, async () => {
       const drafts = (await this.#drafts()).filter((d) => d.threadId === threadId); // before the thread, see #unchanged
       const t = await this.#call("get_thread", { threadId, messageFormat: "METADATA_ONLY" });
       const messages = objects(t.messages);
       this.#held.set(threadId, heldBy(threadId, t, drafts));
-      const outline = [...messages.map((m) => this.#visible(m, threadId)), ...drafts.map((d) => this.#visible(d, threadId, text(d.id)))];
+      const outline = [...messages.map((m) => this.#visible({ threadId, ...m })), ...drafts.map((d) => this.#visible({ ...d, messageId: text(d.messageId) || "unknown" }, true))];
       if (screening(this.#o.list) && outline.some((m) => m.headers.length > 0 && headersArePrivate(this.#screened(m), this.#o.list))) return outline;
-      const all = await Promise.all([...messages.map((m) => this.#message(m, threadId)), ...drafts.map((d) => this.#message(d, threadId, text(d.id)))]);
+      const all = await Promise.all([...messages.map((m) => this.#content(text(m.id), false, { threadId, ...m })), ...drafts.map((d) => this.#content(text(d.id), true))]);
+      // The content has to be of this thread and, for a draft, of the version that the list names.
+      if (all.some((m, i) => m.threadId !== threadId || m.id !== outline[i]!.id)) throw new IncompleteAnswerError();
       this.#threads.set(threadId, all);
       return all;
     });
@@ -284,7 +303,7 @@ export class McpMailbox {
   /**
    * The last step of a check: the thread, those its reply links lead to and their drafts are asked for once
    * more and must be the same. With the drafts known to be the same before the first and after the last
-   * answer, messageCount can only fit when Google returned every message.
+   * answer, messageCount can only fit when Google returned every message. Only then is the content cleared.
    */
   async #unchanged(threadId: string): Promise<void> {
     const links = (this.#threads.get(threadId) ?? []).flatMap((m) => referencedIds(m.headers));
@@ -292,6 +311,15 @@ export class McpMailbox {
     const threads = await Promise.all(all.map((id) => this.#call("get_thread", { threadId: id, messageFormat: "METADATA_ONLY" })));
     const drafts = await this.#draftsNow();
     if (all.some((id, i) => heldBy(id, threads[i]!, drafts.filter((d) => d.threadId === id)) !== this.#held.get(id))) throw new IncompleteAnswerError();
+    const judged = this.#threads.get(threadId);
+    if (judged) this.#cleared.set(threadId, judged);
+  }
+
+  /** The content a command may use: that of a cleared thread, or, when no list is in force, of the thread as it is read. */
+  async #shown(threadId: string): Promise<readonly Message[]> {
+    const m = screening(this.#o.list) ? this.#cleared.get(threadId) : await this.#thread(threadId);
+    if (!m) throw new IncompleteAnswerError();
+    return m;
   }
 
   /** The thread of a message, or of the message behind a draft. */
@@ -307,47 +335,30 @@ export class McpMailbox {
     } catch (e) {
       // Google's get_message does not know drafts.
       const unknown = e instanceof ToolRefusedError || (e instanceof GmailHttpError && e.status === 404);
-      const d = unknown ? (await this.#drafts()).find((x) => x.messageId === id || `draft-${text(x.id)}` === id) : undefined;
+      const d = unknown ? (await this.#drafts()).find((x) => x.messageId === id) : undefined;
       if (d) return { threadId: text(d.threadId) };
       throw e;
     }
   }
 
   /**
-   * Messages in other conversations with the Message-ID of one that this thread answers and that is at hand: a
-   * second copy can have been delivered to a private address. One search asks for all links of the thread.
+   * The messages a reply link leads to: every one that the search finds under its Message-ID, and the one that is
+   * at hand. A second copy can have gone to a private address, so the search is asked in any case, once in a run.
    */
-  async #copiesElsewhere(threadId: string): Promise<Array<{ id: string; threadId: string }>> {
-    const links = [...new Set((this.#threads.get(threadId) ?? []).flatMap((m) => referencedIds(m.headers)))].filter((id) => this.#byRfcId.has(id));
-    const groups = Array.from({ length: Math.ceil(links.length / 20) }, (_, i) => links.slice(i * 20, i * 20 + 20));
-    const hits = await Promise.all(groups.map((g) => this.#search(`{${g.map((id) => `rfc822msgid:${id}`).join(" ")}}`, "THREAD_VIEW_METADATA_ONLY")));
-    return hits.flat().filter((t) => t.id !== threadId).flatMap((t) => {
+  async #linked(rfcId: string, threadId = ""): Promise<unknown> {
+    if (/[{}()"]/.test(rfcId)) throw new IncompleteAnswerError(); // signs that mean something in a search: what it finds is no answer
+    const found = (await this.#search(`rfc822msgid:${rfcId}`, "THREAD_VIEW_METADATA_ONLY")).flatMap((t) => {
       if (t.messages.length === 0) throw new IncompleteAnswerError();
       return t.messages.map((m) => ({ id: text(m.id), threadId: t.id }));
     });
-  }
-
-  /** A reply link. One search about a Message-ID serves every thread, and a message of this run needs none of its own. */
-  async #linked(rfcId: string, pageToken?: string, threadId = ""): Promise<unknown> {
-    if (/[{}()"]/.test(rfcId)) throw new IncompleteAnswerError(); // signs that mean something in a search: what it finds is no answer
     const known = this.#byRfcId.get(rfcId);
-    if (known) {
-      const messages = [{ id: known.id, threadId: known.threadId }, ...(await this.#copiesElsewhere(threadId))];
-      this.#leadsTo.set(rfcId, new Set(messages.map((m) => m.threadId)));
-      return { messages };
-    }
-    const r = await this.#ask("search_threads", { query: `rfc822msgid:${rfcId}`, pageSize: 50, includeTrash: true, view: "THREAD_VIEW_METADATA_ONLY", ...(pageToken ? { pageToken } : {}) });
-    const messages = objects(r.threads).flatMap((t) => {
-      const found = objects(t.messages);
-      if (found.length === 0) throw new IncompleteAnswerError();
-      return found.map((m) => ({ id: m.id, threadId: t.id }));
-    });
-    if (messages.length === 0 && !r.nextPageToken && !pageToken) {
+    const messages = [...(known ? [{ id: known.id, threadId: known.threadId }] : []), ...found];
+    if (messages.length === 0) {
       if (!(await this.#searchKnowsAnswers(rfcId, threadId))) throw new IncompleteAnswerError();
       return NO_SUCH_MESSAGE;
     }
-    this.#leadsTo.set(rfcId, new Set([...(this.#leadsTo.get(rfcId) ?? []), ...messages.map((m) => text(m.threadId))]));
-    return { messages, nextPageToken: r.nextPageToken };
+    this.#leadsTo.set(rfcId, new Set(messages.map((m) => m.threadId)));
+    return { messages };
   }
 
   /**
@@ -373,6 +384,7 @@ export class McpMailbox {
   async #unseen(threadId: string): Promise<void> {
     const messages = await this.#thread(threadId);
     const hidden = messages.filter((m) => !m.whole);
+    if (messages.some((m) => m.draftId && this.#withFile.has(m.draftId))) throw new IncompleteAnswerError(); // Google names neither its files nor its time
     if (hidden.length === 0) return;
     const { entries = [], noAiDomains = [] } = this.#o.list ?? {};
     // In whole seconds, as Gmail shows them: the second of the cut-off itself does not count as later.
@@ -434,20 +446,29 @@ export class McpMailbox {
   }
 
   async getMessage(id: string): Promise<Json> {
-    const { threadId } = await this.#locate(id);
-    const m = (await this.#thread(threadId)).find((x) => x.id === id);
+    const m = (await this.#shown((await this.#locate(id)).threadId)).find((x) => x.id === id);
     if (!m) throw new IncompleteAnswerError();
     return resourceOf(m);
   }
 
   async listDrafts(): Promise<Json[]> {
-    return (await this.#drafts()).map((d) => ({ id: d.id, message: { id: text(d.messageId) || `draft-${text(d.id)}`, threadId: d.threadId } }));
+    return (await this.#drafts()).map((d) => ({ id: d.id, message: { id: d.messageId, threadId: d.threadId } }));
   }
 
+  /** A draft for a command to show. */
   async getDraft(draftId: string): Promise<Json> {
     const d = (await this.#drafts()).find((x) => x.id === draftId);
-    if (!d) throw new Error(`no draft ${draftId} in the Drafts folder`);
-    return { id: draftId, message: resourceOf(await this.#message(d, text(d.threadId), draftId)) };
+    const m = d && (await this.#shown(text(d.threadId))).find((x) => x.draftId === draftId);
+    if (!m) throw new IncompleteAnswerError();
+    return { id: draftId, message: resourceOf(m) };
+  }
+
+  /**
+   * A draft for the scripts, which compare drafts before they check the few they name: the object that the check
+   * will then judge.
+   */
+  async #draftToCompare(draftId: string): Promise<Json> {
+    return { id: draftId, message: resourceOf(await this.#content(draftId, true)) };
   }
 
   /**
@@ -457,7 +478,7 @@ export class McpMailbox {
   async writeDraft(message: { raw?: string | null | undefined; threadId?: string | null | undefined }): Promise<Json> {
     const mime = readMime(message.raw);
     const header = (name: string) => decodeEncodedWords(headerOf(mime.headers, name));
-    const answered = message.threadId ? this.#threads.get(message.threadId)?.find((m) => m.id === this.#answering) : undefined;
+    const answered = message.threadId ? (await this.#shown(message.threadId)).find((m) => m.id === this.#answering) : undefined;
     if (message.threadId && !answered) throw new Error("the message this reply answers was not read in this run; no draft was made");
 
     const body = mime.texts.find((t) => t.type === "text/plain")?.text;
@@ -471,13 +492,13 @@ export class McpMailbox {
       ...(htmlBody ? { htmlBody } : {}),
       ...(mime.files.length > 0 ? { attachments: mime.files.map(attachmentOf) } : {}),
     });
-    this.#threads.delete(text(made.threadId));
-    for (const key of [...this.#answers.keys()]) if (/^(?:drafts$|get_draft |get_thread |thread )/.test(key)) this.#answers.delete(key);
+    for (const known of [this.#threads, this.#cleared]) known.delete(text(made.threadId));
+    for (const key of ["drafts", `thread ${text(made.threadId)}`]) this.#answers.delete(key);
     const draftId = text(made.id);
     if (!draftId) throw new Error("Google did not name the draft it made; look in the Drafts folder before trying again");
 
     this.notes.length = 0;
-    const stored = await this.#readBack(draftId);
+    const stored = await this.#content(draftId, true).catch(() => undefined); // said in the notes: the draft exists whatever happened here
     if (stored && screening(this.#o.list) && headersArePrivate(this.#screened(stored), this.#o.list)) this.notes.push("The stored draft involves a private address, so nothing of it is shown. The owner must check it in Gmail before it is sent.");
     else if (stored) this.#judgeDraft(stored, mime.headers, answered, mime.files.length);
     else this.notes.push("The draft was made, but it could not be read back. Check sender, recipients and text in Gmail before it is sent.");
@@ -488,16 +509,6 @@ export class McpMailbox {
   #answering = "";
   answering(messageId: string): void {
     this.#answering = messageId;
-  }
-
-  async #readBack(draftId: string): Promise<Message | undefined> {
-    try {
-      const d = (await this.#drafts()).find((x) => x.id === draftId);
-      return d && (await this.#message(d, text(d.threadId), draftId));
-    } catch (e) {
-      if (e instanceof RouteCannotError) throw e;
-      return undefined; // said in the notes: the draft exists whatever happened here
-    }
   }
 
   #judgeDraft(stored: Message, sent: Header[], answered: Message | undefined, files: number): void {
@@ -560,7 +571,7 @@ export class McpMailbox {
     const [kind, id, more] = route.split("/");
     const message = (body as { message?: Json } | undefined)?.message ?? {};
     if (kind === "drafts" && more === undefined) {
-      if (method === "GET") return id ? this.getDraft(id) : { drafts: await this.listDrafts() };
+      if (method === "GET") return id ? this.#draftToCompare(id) : { drafts: await this.listDrafts() };
       if (method === "POST" && !id) return this.writeDraft(message);
       if (method === "PUT") throw new RouteCannotError("change a draft", IN_GMAIL);
       if (method === "DELETE") throw new RouteCannotError("delete a draft", IN_GMAIL);
@@ -589,6 +600,11 @@ function heldBy(threadId: string, t: Json, drafts: Json[]): string {
   const ids = [...objects(t.messages).map((m) => [text(m.id)]), ...drafts.map((d) => [text(d.id), text(d.messageId)])];
   if (t.id !== threadId || ids.length === 0 || Number(t.messageCount) !== ids.length || ids.some(([id]) => !id)) throw new IncompleteAnswerError();
   return ids.map((i) => i.join(" ")).sort().join("\n");
+}
+
+function frozen<T>(v: T): T {
+  if (typeof v === "object" && v !== null) for (const x of Object.values(Object.freeze(v))) frozen(x);
+  return v;
 }
 
 // ── Gmail's own shapes ───────────────────────────────────────────────────────────────────────────

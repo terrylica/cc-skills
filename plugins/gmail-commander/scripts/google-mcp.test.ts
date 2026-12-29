@@ -1,4 +1,4 @@
-// Google's Gmail MCP server as a second route: the check, the attachment search, drafts and limits, against
+// Google's Gmail MCP server as a second route: the check, messages with attachments, and the limits, against
 // a fake server on localhost with made-up mail. The real programs are started in google-mcp-programs.test.ts.
 //
 // Run: bun test plugins/gmail-commander/scripts/google-mcp.test.ts
@@ -214,17 +214,11 @@ describe("messages with attachments: new ones are shown, older ones stay hidden"
     }
   });
 
-  test("drafts count like messages, and one with a file is shown too", async () => {
+  test("a draft has no received time, so one beside an attachment hides the thread", async () => {
     g.msgs = [pdf()];
-    const draft = (date: number | null, over: Partial<Msg> = {}) => (g.drafts = [{ id: "r1", msg: { id: "d", from: "me@example.net", date, ...over } }]);
-    draft(CUT + 10 * day);
-    expect(await verdict(OWNER)).toBe("clear");
-    for (const date of [CUT - day, null]) {
-      draft(date);
-      expect(await verdict(OWNER)).toBe("unchecked");
-    }
-    g.msgs = [{ id: "a", date: CUT + day }];
-    draft(CUT + 10 * day, { files: [file] });
+    g.drafts = [{ id: "r1", msg: { id: "d", from: "me@example.net", date: CUT + 10 * day } }];
+    expect(await verdict(OWNER)).toBe("unchecked");
+    g.msgs = [{ id: "a", date: CUT + day }]; // no attachment: as ever
     expect(await verdict(OWNER)).toBe("clear");
   });
 
@@ -235,6 +229,8 @@ describe("messages with attachments: new ones are shown, older ones stay hidden"
 
   test("with a company domain alone there is no cut-off to pass", async () => {
     g.msgs = [pdf({ date: CUT - 900 * day })];
+    expect(await verdict("no-ai-domain corp.example")).toBe("clear");
+    g.msgs = [pdf({ date: null })]; // on purpose: there is nothing to compare a date with
     expect(await verdict("no-ai-domain corp.example")).toBe("clear");
   });
 
@@ -261,6 +257,11 @@ describe("messages with attachments: new ones are shown, older ones stay hidden"
     expect(await verdict(OWNER)).toBe("clear");
     g.msgs = [pdf({ subject: "NO AI", body: `> ${REPLY_LINES[0]}` })]; // no company is listed
     expect(await verdict(OWNER.split("\n")[0])).toBe("clear");
+    // Written with entities and other spaces, as a browser shows them.
+    for (const over of [{ subject: "NO&nbsp;AI" }, { subject: "NO\u2003AI" }, { body: REPLY_LINES[0]!.replace("NO AI", "NO&#32;AI") }]) {
+      g.msgs = [pdf(over)];
+      expect([over, await verdict(OWNER)]).toEqual([over, "unchecked"]);
+    }
   });
 
   test("the reply links that are known are followed, also to a conversation with older attachments", async () => {
@@ -281,15 +282,15 @@ describe("messages with attachments: new ones are shown, older ones stay hidden"
 });
 
 describe("speed and limits", () => {
-  test("a ten-message thread needs one search for all its reply links, and a second look asks only whether it changed", async () => {
+  test("a ten-message thread needs one search for each Message-ID, and a second look asks only whether it changed", async () => {
     g.msgs = Array.from({ length: 10 }, (_, i) => ({ id: `m${i}`, refs: Array.from({ length: i }, (_x, j) => `<m${j}@mail.example.net>`).join(" ") }));
     const mailbox = open();
     expect(await verdict(BOSS, "t", mailbox)).toBe("clear");
-    expect([asked("search_threads"), asked("get_message"), asked("list_drafts"), units]).toEqual([1, 10, 2, 42]);
+    expect([asked("search_threads"), asked("get_message"), asked("list_drafts"), units]).toEqual([9, 10, 2, 122]);
     await mailbox.getMessage("m3");
-    expect(units).toBe(42);
+    expect(units).toBe(122);
     expect(await verdict(BOSS, "t", mailbox)).toBe("clear");
-    expect(units).toBe(53);
+    expect(units).toBe(133);
   });
 
   test("the day's count is shared by all programs, starts anew each Pacific day and stops before Google does", () => {

@@ -32,7 +32,7 @@
 
 import { SCREEN_HEADERS, headersArePrivate, withInternalDate, type MessageRef, type PrivateAddresses } from "./gmail-cli/lib/private-addresses.ts";
 
-/** What the checks need to know about one draft. `date` is Gmail's internalDate in ms. */
+/** What the checks need to know about one draft. `date` is Gmail's internalDate in ms, or the Date header where a connection gives no internalDate for drafts. */
 export interface DraftMeta {
   /** Its own headers name a private address: never compared with, reported or flagged. */
   private?: boolean;
@@ -193,7 +193,7 @@ export async function listDraftMeta(api: Api, concurrency = 8, privateList: Priv
       const m = (d.message ?? {}) as { id?: string; threadId?: string; internalDate?: string; payload?: { headers?: Array<{ name: string; value: string }> } };
       const raw = m.payload?.headers ?? [];
       const h = Object.fromEntries(raw.map((x) => [x.name.toLowerCase(), x.value]));
-      const meta: DraftMeta = { id: d.id as string, messageId: m.id, threadId: m.threadId, from: h.from ?? "", to: h.to ?? "", cc: h.cc ?? "", subject: h.subject ?? "", date: Number(m.internalDate ?? 0) };
+      const meta: DraftMeta = { id: d.id as string, messageId: m.id, threadId: m.threadId, from: h.from ?? "", to: h.to ?? "", cc: h.cc ?? "", subject: h.subject ?? "", date: Number(m.internalDate) || Date.parse(h.date ?? "") || 0 };
       if (headersArePrivate(raw.length ? withInternalDate(raw, m.internalDate) : raw, privateList)) meta.private = true;
       out.push(meta);
     }
