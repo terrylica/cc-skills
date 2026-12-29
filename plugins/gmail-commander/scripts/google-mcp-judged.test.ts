@@ -33,7 +33,7 @@ afterAll(() => {
 });
 
 const toFake = ((_url: string, init?: RequestInit) => fetch(`${g.base}/mcp/v1`, init)) as typeof fetch;
-const open = () => new McpMailbox({ client: new McpClient({ token: async () => "made-up", day: { add: () => {} }, minute: limitWithoutWaiting(), fetch: toFake }), list: loadPrivateAddresses() });
+const open = () => new McpMailbox({ kind: "personal", client: new McpClient({ token: async () => "made-up", day: { add: () => {} }, minute: limitWithoutWaiting(), fetch: toFake }), list: loadPrivateAddresses() });
 const quiet = { onWithheld: () => {} };
 const out = join(dir, "out.json");
 const COMMANDS: Record<string, () => Promise<unknown>> = {

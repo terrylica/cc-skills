@@ -198,6 +198,22 @@ export class PrivateMessageError extends Error {
 /** A fault of the whole run (a day's limit is used up), not a verdict about a thread: it ends the program with its own words. */
 export class RunStoppedError extends Error {}
 
+/**
+ * Google's MCP server wants a person's approval for this call, or the administrator forbids it. It says nothing about
+ * whether there is mail, so it must never look like an empty result. Asking again changes nothing.
+ */
+export class ApprovalNeededError extends Error {
+  readonly exitCode = UNCHECKED_EXIT;
+  constructor(byAdmin = false) {
+    super(
+      byAdmin
+        ? "Not shown: an administrator does not let agents read this through Google's connection. This does not say whether there is mail."
+        : "Not shown: Google wants a person's approval before an agent reads this, and this tool cannot ask for it. This does not say whether there is mail. The owner can look in Gmail.",
+    );
+    this.name = "ApprovalNeededError";
+  }
+}
+
 /** One conversation carries a closed label. */
 export class ClosedLabelError extends Error {}
 /** A snippet of a conversation, in whatever answer it came, names a listed address. */
@@ -220,7 +236,7 @@ export class UncheckedThreadError extends Error {
   readonly exitCode = UNCHECKED_EXIT;
   constructor(readonly messageId: string, cause: unknown) {
     const { status } = failureOf(cause);
-    super(
+    super(cause instanceof ApprovalNeededError ? `Message ${messageId} could not be checked. ${cause.message}` :
       `Not shown: message ${messageId} could not be checked for private addresses (${status ? `Gmail answered HTTP ${status}` : "a request to Gmail failed"}). ` +
         `This does not say that it is private. Try again in a minute.`,
     );
@@ -709,9 +725,10 @@ export interface ThreadSource {
   again?(): ThreadSource;
   /**
    * Only for a connection where every check is dear: whether an earlier full check of the same messages still holds
-   * (`clear`), or the thread stays hidden and is only left out of a list (`hidden`). Nothing: check in full.
+   * (`clear`), or the thread is only left out of a list, by a rule (`hidden`) or because it can never be checked
+   * (`unseen`). Nothing: check in full.
    */
-  recall?(threadId: string, asked: Iterable<string>): Promise<"clear" | "hidden" | undefined>;
+  recall?(threadId: string, asked: Iterable<string>): Promise<"clear" | "hidden" | "unseen" | undefined>;
   /** Told how each full check ended. */
   remember?(threadId: string, verdict: ThreadVerdict): void;
   /** Told when all threads of a list or a read are decided. */
@@ -869,9 +886,10 @@ export function screeningRun(slots = MAX_SCREEN_REQUESTS): Send {
 /**
  * What the check says about a thread. Only `clear` may be shown. `unchecked` means a request failed, so
  * nobody knows whether the thread is private: it is refused too, but never called private. `hidden`: an earlier
- * check hid it for a reason that lasts, and a list leaves it out without asking again.
+ * check hid it for a reason that lasts, and a list leaves it out without asking again; `unseen`: the same, but no rule
+ * hid it: it could not be checked and never will be.
  */
-export type ThreadVerdict = { state: "clear" } | { state: "hidden" } | { state: "private"; rule: ThreadRule } | { state: "unchecked"; rule: ThreadRule; cause: unknown };
+export type ThreadVerdict = { state: "clear" } | { state: "hidden" | "unseen" } | { state: "private"; rule: ThreadRule } | { state: "unchecked"; rule: ThreadRule; cause: unknown };
 
 const CLEAR: ThreadVerdict = { state: "clear" };
 const hiddenBy = (rule: ThreadRule): ThreadVerdict => ({ state: "private", rule });
@@ -1032,6 +1050,8 @@ export interface ScreenedThreads {
   unchecked: Map<string, Extract<ThreadVerdict, { state: "unchecked" }>>;
   /** Threads that an earlier check hid: left out of a list without another look. */
   hidden: Set<string>;
+  /** Those of `hidden` that no rule hid: they could not be checked. */
+  unseen: Set<string>;
 }
 
 /** Finds the closed labels once, before anything else is asked: without them nothing of the account is shown. */
@@ -1085,7 +1105,7 @@ export async function assertStillOpen(src: ThreadSource, message: Shown, list: P
 /** Screen the threads of these messages, each once. A thread in neither result may be shown. */
 export async function screenThreads(src: ThreadSource, refs: Iterable<MessageRef>, addresses: PrivateAddresses | null | undefined, send: Send = screeningRun(src.slots)): Promise<ScreenedThreads> {
   const list = rulesFor(src, addresses);
-  const out: ScreenedThreads = { private: new Map(), unchecked: new Map(), hidden: new Set() };
+  const out: ScreenedThreads = { private: new Map(), unchecked: new Map(), hidden: new Set(), unseen: new Set() };
   if (!screening(list)) return out;
   const threads = byThread(refs);
   if (threads.size > 0) await closedLabelsKnown(src, send);
@@ -1094,7 +1114,10 @@ export async function screenThreads(src: ThreadSource, refs: Iterable<MessageRef
       const v = await threadVerdict(src, t, asked, list, send);
       if (v.state === "private") out.private.set(t, v.rule);
       else if (v.state === "unchecked") out.unchecked.set(t, v);
-      else if (v.state === "hidden") out.hidden.add(t);
+      else if (v.state !== "clear") {
+        out.hidden.add(t);
+        if (v.state === "unseen") out.unseen.add(t);
+      }
     }),
   );
   src.decided?.();
@@ -1104,19 +1127,21 @@ export async function screenThreads(src: ThreadSource, refs: Iterable<MessageRef
 
 /**
  * The items of a list that may be shown, and how many were left out for each reason. Without a list: all, and no request.
- * With closed labels `withheld` counts conversations, else items.
+ * With closed labels `withheld` counts conversations, else items. `unseen` counts those of `hidden` that no rule left out.
  */
-export async function screenItems<T>(src: ThreadSource, items: T[], refOf: (item: T) => MessageRef, addresses: PrivateAddresses | null | undefined): Promise<{ shown: T[]; withheld: number; unchecked: number; hidden: number }> {
+export async function screenItems<T>(src: ThreadSource, items: T[], refOf: (item: T) => MessageRef, addresses: PrivateAddresses | null | undefined): Promise<{ shown: T[]; withheld: number; unchecked: number; hidden: number; unseen: number }> {
   const list = rulesFor(src, addresses);
-  const out = { shown: [] as T[], withheld: 0, unchecked: 0, hidden: 0 };
+  const out = { shown: [] as T[], withheld: 0, unchecked: 0, hidden: 0, unseen: 0 };
   if (!screening(list)) return { ...out, shown: items };
   const s = await screenThreads(src, items.map(refOf), list);
   for (const item of items) {
     const { id, threadId } = refOf(item);
     if (!id || !threadId || s.unchecked.has(threadId)) out.unchecked++;
     else if (s.private.has(threadId)) out.withheld++;
-    else if (s.hidden.has(threadId)) out.hidden++;
-    else out.shown.push(item);
+    else if (s.hidden.has(threadId)) {
+      out.hidden++;
+      if (s.unseen.has(threadId)) out.unseen++;
+    } else out.shown.push(item);
   }
   if (src.closed) out.withheld = s.private.size;
   return out;
@@ -1168,7 +1193,7 @@ export async function assertMessageNotPrivate(src: ThreadSource, messageId: stri
   }
   const v = await threadVerdict(src, threadId, [messageId], list, send);
   src.decided?.();
-  if (v.state === "hidden") throw new UncheckedThreadError(messageId, new IncompleteAnswerError());
+  if (v.state === "hidden" || v.state === "unseen") throw new UncheckedThreadError(messageId, new IncompleteAnswerError());
   if (v.state === "private") throw new PrivateMessageError(messageId, v.rule);
   if (v.state === "unchecked") throw new UncheckedThreadError(messageId, v.cause);
   await closedLabelsConfirmed(src, send);

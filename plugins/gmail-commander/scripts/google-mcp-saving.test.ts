@@ -51,7 +51,7 @@ async function run<T>(what: (client: ReturnType<McpMailbox["client"]>) => Promis
     fetch: ((_u: string, init?: RequestInit) => (started(String(init?.body)), fetch(`${g.base}/mcp/v1`, init))) as typeof fetch,
   });
   const list = loadPrivateAddresses()!;
-  const mailbox = new McpMailbox({ client, list, store: o.store === false ? undefined : new VerdictStore("home", list, o.now, folder) });
+  const mailbox = new McpMailbox({ kind: "personal", client, list, store: o.store === false ? undefined : new VerdictStore("home", list, o.now, folder) });
   g.forget();
   const out = await what(mailbox.client());
   return { out, counted, units, asked: g.requests.map((r) => r.replace("mcp ", "")) };
@@ -265,6 +265,14 @@ describe("the store", () => {
     lines(readFileSync(join(dir, "list.txt"), "utf-8") + `ann@example.net\n`);
     expect(new VerdictStore("home", loadPrivateAddresses()!, undefined, folder).get("p")).toBeUndefined();
     expect((await run(search())).out).toEqual([]);
+  });
+  test("a clear that did not find the mail it answers counts on its own day only; any other for 30", async () => {
+    g.msgs = [...talks(1, 2, 1, "gone"), ...talks(1, 2, 0, "whole")];
+    await run(search());
+    const { threads } = JSON.parse(readFileSync(join(folder, readdirSync(folder).find((f) => f.endsWith(".json"))!), "utf-8"));
+    expect([threads.gone0[1].gone, threads.whole0[1].gone]).toEqual([true, undefined]);
+    const later = (days: number) => new VerdictStore("home", loadPrivateAddresses()!, () => Date.now() + days * DAY, folder);
+    expect([0, 1, 29, 30].map((d) => [!!later(d).get("gone0"), !!later(d).get("whole0")])).toEqual([[true, true], [false, true], [false, true], [false, false]]);
   });
   test("a stored clear is not made younger by being used", async () => {
     const soon = () => Date.now() + 20 * DAY;

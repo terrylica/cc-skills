@@ -34,4 +34,4 @@ export { getImageDir } from "./config.ts";
 export * from "./output.ts";
 export * from "./private-addresses.ts";
 export { RouteCannotError, CANNOT_DOWNLOAD, mailboxOf } from "./google-mcp.ts";
-export { clientThreadSource, threadSourceOf, messageExists, ProbeUsageError, PROBE_SYSTEM_LABELS, reportWithheld, type ExistsResult } from "./gmail.ts";
+export { clientThreadSource, incompleteOf, threadSourceOf, messageExists, ProbeUsageError, PROBE_SYSTEM_LABELS, reportWithheld, type ExistsResult } from "./gmail.ts";

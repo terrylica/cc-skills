@@ -171,6 +171,18 @@ export async function stillOpen<T>(src: ThreadSource, items: T[], messageOf: (it
   return items.filter((item) => !closed.has(threadOf(item)) && !unchecked.has(threadOf(item)));
 }
 
+/** What the lists of a run left out although no rule says so, by client. */
+const GAPS = new WeakMap<object, number>();
+export function noteGaps(client: object, left: { unchecked: number; unseen: number }): void {
+  GAPS.set(client, (GAPS.get(client) ?? 0) + left.unchecked + left.unseen);
+}
+/** Why the lists of this run cannot be called complete, or nothing. Mail that a rule leaves out is no reason: that is counted and said. */
+export function incompleteOf(client: object): string | undefined {
+  const gaps = GAPS.get(client) ?? 0;
+  const why = [...(gaps > 0 ? [`${gaps} item${gaps === 1 ? "" : "s"} could not be checked and ${gaps === 1 ? "is" : "are"} missing here, so this is not complete.`] : []), ...[mailboxOf(client)?.incomplete() ?? []].flat()];
+  return why.length > 0 ? why.join(" ") : undefined;
+}
+
 /** The messages a list names. */
 const listed = (messages: gmail_v1.Schema$Message[] | undefined) => (messages ?? []).filter((m) => m.id);
 
@@ -361,6 +373,7 @@ async function shownEmails(client: gmail_v1.Gmail, messages: gmail_v1.Schema$Mes
   const src = threadSourceOf(client);
   const screened = await screenItems(src, messages, (m) => m, list);
   const read = await stillOpen(src, await fetchMessages(client, screened.shown.map((m) => m.id!)), (m) => m, screened, list);
+  noteGaps(client, screened);
   report(options, screened, src);
   return read.map((m) => formatMessage(m));
 }
@@ -459,6 +472,7 @@ export async function exportEmails(
     read.push(msg.data);
   }
   const emails = (await stillOpen(src, read, (m) => m, screened, list)).map((m) => formatMessage(m, true));
+  noteGaps(client, screened);
   report(options, screened, src);
 
   await writeFile(options.outputPath, JSON.stringify(emails, null, 2), "utf-8");

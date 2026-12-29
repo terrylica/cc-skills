@@ -145,6 +145,7 @@ import {
   PRIVATE_LIST_EXIT,
   PrivateMessageError,
   RunStoppedError,
+  ApprovalNeededError,
   ClosedLabelsError,
   IncompleteAnswerError,
   UncheckedThreadError,
@@ -1532,7 +1533,7 @@ if (import.meta.main) {
   // A fault of the route (its setting, the day's limit, something Google cannot do) is one sentence, not a trace.
   process.on("uncaughtException", (e) => {
     const plain = e instanceof RunStoppedError || e instanceof RouteCannotError || e instanceof RouteConfigError;
-    const refused = e instanceof PrivateMessageError || e instanceof UncheckedThreadError || e instanceof ClosedLabelsError; // --replace of a draft that may not be read
+    const refused = e instanceof PrivateMessageError || e instanceof UncheckedThreadError || e instanceof ClosedLabelsError || e instanceof ApprovalNeededError; // --replace of a draft that may not be read
     console.error(plain || refused ? e.message : e);
     process.exit(refused ? e.exitCode : 1);
   });

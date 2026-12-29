@@ -20,6 +20,17 @@ An account on `google-mcp` can carry the limit that Google allows its Cloud proj
 
 The number is Google's limit, a whole number from 1,000 up; the programs stop 2 % below it. It changes nothing at Google: set it only after the project has the higher limit. **Condition: one Google Cloud project for each mailbox.** Google counts for each project, the programs count for each account, so two mailboxes in one project would share a limit that neither count sees. A version before this one refuses a file with such an entry, for all accounts, so update every machine first.
 
+Every account on `google-mcp` says what kind of mailbox it is, `personal` or `workspace`, because Google can leave out mail of a Workspace account without a sign of it (see "Partial results"):
+
+```json
+{
+  "my-personal-account": { "route": "google-mcp", "mailbox": "personal" },
+  "my-work-account": { "route": "google-mcp", "mailbox": "workspace" }
+}
+```
+
+An account that does not say it, the plain form `"google-mcp"` included, counts as one where that can happen: its lists end with exit 8 and a line that names the setting. The programs cannot find it out by themselves. Google's connection does not say which mailbox it is, and the proof in Google's sign-in, the `hd` claim of an ID token, needs the further right `openid`, which our sign-in does not ask for. Versions that do not know this setting refuse a file with such an entry, so update every machine first.
+
 Either route can also carry `closed_labels`, the names of labels that close a conversation: [closed-labels.md](./closed-labels.md).
 
 An account on `google-mcp` needs a sign-in from an OAuth client marked "Use this client for an AI-powered agent"; Google answers any other with HTTP 401. The [personal setup page](https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=desktop&isAgent=true) creates one. The scopes stay `gmail.readonly` and `gmail.compose`.
@@ -56,7 +67,7 @@ The private-address rules are not copied. `ThreadSource` has optional steps for 
 
 ### Verdicts of earlier runs
 
-`~/.claude/tools/gmail-mcp-verdicts/` holds one file for each account, named by a hash of the account's name. It keeps what a full check found, for at most 30 days from that check, by the clock at the moment of use; an entry from a day still to come does not count either. It holds Gmail's opaque ids, the word `hidden` and days, never an address, subject, text or Message-ID. The mode is 0600 and the folder has its own `.gitignore`. The whole file counts only for exactly the same private-address list and the same version of the rules; a file that is missing, damaged or for something else counts as empty. Then the next run costs as much as a first one, and nothing else happens.
+`~/.claude/tools/gmail-mcp-verdicts/` holds one file for each account, named by a hash of the account's name. It keeps what a full check found, for at most 30 days from that check, by the clock at the moment of use; an entry from a day still to come does not count either. It holds Gmail's opaque ids, the words `hidden`, `unseen` and `gone`, and days, never an address, subject, text or Message-ID. The mode is 0600 and the folder has its own `.gitignore`. The whole file counts only for exactly the same private-address list and the same version of the rules; a file that is missing, damaged or for something else counts as empty. Then the next run costs as much as a first one, and nothing else happens.
 
 **A stored `clear`** saves the full check of a conversation without a draft when all of this holds now:
 
@@ -65,7 +76,7 @@ The private-address rules are not copied. `ThreadSource` has optional steps for 
 3. Its reply links are searched for again, all of a run in one search, because the mail they name can arrive late. For that, the message that holds them is read again. When it has such links, all its messages must be an hour old by the clock of now, as in a full check.
 4. Everything that is shown comes from that same answer and passes every rule that needs no request. **The stored verdict stands only for the headers this answer does not show, and for the links.** A message that is read by its id is read whole.
 
-Anything else means a full check; after a change during the check it is the one fresh check. **A stored `hidden`** is used for lists only, to leave a conversation out without asking; it stands for private ones and for those with a file below mail from before a cut-off, because both last. One that holds a draft, or leads to one, is checked each time, because the draft can be the reason and goes away. The list says "an earlier check hid the conversation", and reading one of its messages checks in full and says why. A failure is never stored.
+Anything else means a full check; after a change during the check it is the one fresh check. A `clear` that did not find a mail it answers (`gone`) counts only until the end of its day (UTC), because that mail can lie in Spam. Asking in full in every run would cost 5 to 30 requests more for a list (70 instead of 40 for ten such conversations) and would find nothing that point 3 does not find. **A stored `hidden`** is used for lists only, to leave a private conversation out without asking, and `unseen` does the same for one with a file below mail from before a cut-off, which makes the list incomplete. Both last. One that holds a draft, or leads to one, is checked each time, because the draft can be the reason and goes away. The list says "an earlier check hid the conversation", and reading one of its messages checks in full and says why. A failure is never stored.
 
 `RULES_VERSION` is a hash over the files that hold the rules. A test fails when one of them changed and the version did not, so a stored verdict never outlives the rule that made it.
 
@@ -88,6 +99,8 @@ A draft that holds a file, or held one at any time in the run, always "could not
 
 Limits that stay:
 
+- **A mail that is answered and lies in Spam is not found.** Google's search has no way to look there: `includeTrash` covers the Trash, and our searches always set it, but emails "that are spam, confidential, encrypted, or suspicious are still filtered out", usually without a word in `omittedContent`. `get_message` takes only Gmail's own id, which nobody knows here, not a Message-ID. So on a personal account such a parent counts as "not in this mailbox", and a reply to it in another conversation is shown when nothing in the reply itself gives it away. The owner accepted this gap. The search is made again in every run, so the reply closes as soon as the parent leaves Spam.
+- **An address in angle brackets inside a comment** of a References or In-Reply-To header, for example `(Desk <desk@example.com>)`, is read as a message id and does not close mail, on both routes.
 - **What such a message answers is not known.** One that answers a private conversation from before the cut-off is shown, "Re:" included. The owner accepted this gap.
 - **The company's address in a hidden header alone** is not seen. It matters only for NO AI and the reply line, and point 4 hides the thread then.
 - **A second copy of a mail that the thread itself holds** is not looked for. It would matter only when that copy, in another conversation, is private because it was delivered to a private address. The same mail stands in the open here.
@@ -119,6 +132,45 @@ Limits that stay:
 | Verify a draft's attachments | the output says that they were sent but not verified |
 
 Google offers no way to change a draft only if nobody else has just changed it, so a draft is never changed in place. Google puts the answered message below the new text by itself, writes the reply headers itself, and drops display names from recipients. Every new draft is read back, and the output says in fixed words whether its recipients, subject and whole text are as asked; what Google puts below the text of a reply is not checked, and the output says so. Nothing that was read back is repeated, no address, subject or id, because somebody can change the draft at the same moment. A search finds conversations and lists up to five messages of each.
+
+## Partial results
+
+Google can want a person's approval before an agent reads something. For a Workspace account the default for mail "owned or shared by accounts outside the organization" is "Require user approval"; for a personal account "read requests run without confirmation" ([guide](https://developers.google.com/workspace/guides/mcp-elicitation), read 2026-12-28).
+
+**Which address we call:** `/mcp/v1`, and every request says that this client cannot show an approval form (`clientCapabilities: {}`).
+
+| What happens | `/mcp/v1` (ours) | `/mcp/v1self` |
+| --- | --- | --- |
+| a call needs an approval, and the client cannot ask for it | JSON-RPC error `-32021`, "MissingRequiredClientCapability" | the same |
+| the same, and the client can ask | an answer with `resultType: "input_required"` | the same |
+| an administrator blocks the call | `isError` with the reason `AdminPolicyBlock`; the structured part can be missing, then only a sentence is there | the same |
+| a search is shortened for want of an approval | the guide promises "full result sets" with the approval form, and does not say what a client without it gets | documented: search and list "return only the subset of results accessible without approval" |
+| **a sign that a list was shortened for this reason** | **none is documented** | **none is documented** |
+| Google's own filters left something out (spam, confidential, encrypted, suspicious, data-loss rules) | `omittedContent`, a lower bound: "a missing omittedContent does not mean that nothing was filtered" | the same field |
+
+So the programs do this:
+
+- **A refused call** ends with exit 7 and says that Google wants an approval, or that an administrator forbids it. It is never an empty result. When it concerns one conversation of a list, that one is left out and the list is not called complete.
+- **A list that may not be complete** ends with **exit 8**: `list`, `search`, `drafts` and `export`. A line says why. With `--json` the answer is `{"complete": false, "why": "...", "results": [...]}` instead of a plain array, so a program that expects the array stops instead of reading "nothing". The file of `export` keeps its form. There is no command that counts; the count that `drafts` prints follows the same rule.
+- **Whatever a run could not check** makes a list incomplete in the same way, on both routes: a conversation whose messages do not match Google's count, a link or a message that could not be read, an answer in which Google left something out anywhere, or a mail with a file whose hidden headers cannot be judged, also when a stored verdict says so. Mail that a rule leaves out (a private address, NO AI, a closed label) is counted and is no reason: exit 0.
+- **An answer that is incomplete as a whole** ends with exit 7 and says that this does not tell whether there is mail.
+- **An error is an error wherever it stands**, also inside the content of an answer that calls itself complete. Of Google's words only the known status words are printed, any other as "unknown".
+- **A Workspace account, and one that does not say what it is,** always ends this way, because nothing can prove that a list is complete.
+- **On such an account a search that finds nothing proves nothing.** With a private-address list or closed labels, a mail that answers one which is not found stays unchecked (exit 7), and the joint search is not used, so a run costs more requests.
+- **Any account** ends this way when Google sends `omittedContent`. Before, there was only a line on stderr.
+- A plain array and exit 0 mean that Google named nothing it left out, on an account that says it is a personal one. Mail that Google's security filters remove before a search is never named.
+
+The draft checks (`gmail-draft.ts`, `gmail-drafts-audit.ts`) look at the mailbox's own drafts. A refused call stops them with their own codes. They do not say that the list of drafts may be short on an account that is not a personal one.
+
+**Asking the owner (not built).** The plugin could show Google's question in a set-up run in a terminal. What it would take, roughly 150 lines with tests:
+
+1. A command of its own, such as `gmail approve`, that refuses to run without a person at a terminal. Only its calls declare `{"elicitation": {"form": {}}}`; all others stay as they are.
+2. It makes one reading call for each tool that reads mail of others: `search_threads`, `get_thread` and `get_message`. Google answers `resultType: "input_required"` with a message, a question and the choices (`enum` and `enumNames`), or simply the result when no approval is needed.
+3. It prints Google's words, clearly marked as Google's, and the choices as numbers, and sends the same call again with the unchanged arguments, the unchanged `requestState` and the answer in `inputResponses`. A question stays open for 7 days.
+
+**It helps only with a lasting choice.** "Allow once" counts for that one call. Choices such as `ALLOW_TOOL_ALWAYS` or `ALLOW_OWNER_ALWAYS` "pre-approve matching future calls from the same agent"; Google keeps them, and the user can take them back in Workspace Studio. Whether to allow such a choice is the owner's decision. An administrator can also switch the lasting choices off, and then every call would need a person. Google's guide does not say which lasting choices it offers for reading, nor whether a pre-approved search is then complete for a client without the form; both need a live test. Without any code, an administrator can set "External data access" to "Allow" under "User review for external agents".
+
+Not proved on a real mailbox: what a search of a client without the form returns on a Workspace account (an error, or a shorter list), and whether `messageCount` counts messages that were held back for this reason.
 
 ## Limits
 

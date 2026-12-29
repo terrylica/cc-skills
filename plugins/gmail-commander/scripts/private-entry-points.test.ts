@@ -83,7 +83,7 @@ describe("every program", () => {
     const direct = await every(DIRECT);
     expect(codes(direct)).toEqual(all(DIRECT, 7));
     const lists = await every(LISTS);
-    expect(codes(lists)).toEqual(all(LISTS, 0));
+    expect(codes(lists)).toEqual(all(LISTS, 8));
     for (const r of Object.values(lists)) expect(r.stderr).toContain("could not be checked");
     for (const r of [...Object.values(direct), ...Object.values(lists)]) for (const s of [SECRET, "mail.example.net", "rfc822msgid", "ordinary answer"]) expect(r.stdout + r.stderr).not.toContain(s);
     expect(writes()).toEqual([]);

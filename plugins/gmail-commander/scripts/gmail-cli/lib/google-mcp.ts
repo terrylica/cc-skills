@@ -30,6 +30,11 @@
  *   the same messages is used again (`#recall`). What is shown then is judged again, from the answer it comes from. A
  *   search only names conversations and says whether a Message-ID is known; what they hold comes from get_thread alone.
  *
+ * WHAT GOOGLE LEAVES OUT WITHOUT A WORD
+ *   On a Workspace account Google can want a person's approval for mail from outside the organisation, and its guide
+ *   names no sign of a list that was shortened for it. So only the list of an account that says it is a personal one
+ *   can be called complete (`incomplete`), and on any other a search that finds nothing proves nothing.
+ *
  * CLOSED LABELS
  *   The labels of a message are judged in every answer of get_thread: when a thread is read, and again in the last
  *   look, which is also the answer that a stored verdict shows from. Google's list of drafts names no labels, so the
@@ -73,7 +78,7 @@ import {
   type ThreadVerdict,
   visiblyPrivate,
 } from "./private-addresses.ts";
-import { closedLabelsOf, dayLimitOf } from "./route.ts";
+import { closedLabelsOf, dayLimitOf, mailboxKindOf, type MailboxKind } from "./route.ts";
 import { VerdictStore, type ClearEntry } from "./verdict-store.ts";
 
 /** A message that Google's search does not find counts as not in the mailbox only when its answers are at least this old and their conversation is found. Measured live on 2026-12-28: 1.3 seconds. */
@@ -115,6 +120,8 @@ const recipientsOf = (v: string): string[] =>
 const flat = (s: string) => s.replace(/\s+/g, " ").trim();
 /** Whether Google says, anywhere in an answer, that it left something out. */
 const omits = (v: unknown): boolean => typeof v === "object" && v !== null && (Object.hasOwn(v, "omittedContent") || Object.values(v).some(omits));
+/** How much Google says, anywhere in an answer, that it left out: a lower bound, and often no number. */
+const omittedIn = (v: unknown): number => (typeof v !== "object" || v === null ? 0 : (Number((v as Json).omittedCount) || 0) + Object.values(v).reduce((n: number, x) => n + omittedIn(x), 0));
 const MAX_PAGES = 4;
 /** Google's time as a mail writes it, for the programs that read Date headers; always UTC. */
 const mailDate = (v: string) => (Number.isNaN(Date.parse(v)) ? v : new Date(v).toUTCString().replace("GMT", "+0000"));
@@ -151,6 +158,8 @@ export interface MailboxOptions {
   store?: VerdictStore | undefined;
   /** Those of the mailbox that a second check belongs to, so that the labels are asked for once in a run. */
   closed?: ClosedLabels | undefined;
+  /** What the account says it is. Anything but "personal" counts as one where Google can leave out mail unsaid. */
+  kind?: MailboxKind | undefined;
 }
 
 export class McpMailbox {
@@ -159,6 +168,8 @@ export class McpMailbox {
   readonly source: ThreadSource;
   readonly #o: MailboxOptions;
   readonly #closed: ClosedLabels | undefined;
+  /** Google shows this account all mail that an agent asks for, or says what it left out. */
+  readonly #whole: boolean;
   /** Answers of this run by request. A failed one is forgotten, so that a retry asks again. */
   readonly #answers = new Map<string, Promise<unknown>>();
   readonly #threads = new Map<string, readonly Message[]>();
@@ -183,6 +194,7 @@ export class McpMailbox {
 
   constructor(options: MailboxOptions) {
     this.#o = options;
+    this.#whole = options.kind === "personal";
     const names = options.list?.closedLabels ?? [];
     this.#closed = options.closed ?? (names.length > 0 ? new ClosedLabels(names, { all: (again) => this.#labels(again), sent: () => this.#sentThread() }) : undefined);
     this.source = {
@@ -499,6 +511,7 @@ export class McpMailbox {
     if (/[{}()"]/.test(rfcId)) throw new IncompleteAnswerError(); // signs that mean something in a search: what it finds is no answer
     const here = this.#threads.get(threadId)?.find((m) => !m.draftId && rfcIdOf(m) === rfcId);
     if (here) return { messages: [{ id: here.id, threadId }] };
+    if (!this.#whole) return this.#linkedAlone(rfcId, threadId);
     const { old, youngest } = this.#answersTo(rfcId, threadId);
     const control = old && youngest ? rfcIdOf(youngest) : "";
     if (control && PLAIN_RFC_ID.test(rfcId) && PLAIN_RFC_ID.test(control)) {
@@ -514,7 +527,7 @@ export class McpMailbox {
       return named.map((m) => ({ id: text(m.id), threadId: text(t.id) }));
     });
     if (messages.length === 0) {
-      if (!(await this.#searchKnowsAnswers(rfcId, threadId))) throw new IncompleteAnswerError();
+      if (!this.#whole || !(await this.#searchKnowsAnswers(rfcId, threadId))) throw new IncompleteAnswerError();
       return NO_SUCH_MESSAGE;
     }
     this.#leadTo(rfcId, messages.map((m) => m.threadId));
@@ -618,7 +631,7 @@ export class McpMailbox {
    */
   async #passes(threadId: string): Promise<string | undefined> {
     const entry = this.#threads.has(threadId) || this.#second ? undefined : this.#o.store?.get(threadId);
-    if (entry && entry !== "hidden") return stateOf(entry);
+    if (entry && typeof entry !== "string") return stateOf(entry);
     return (await this.#mayBeLinked(threadId)) ? this.#held.get(threadId) : undefined;
   }
 
@@ -653,11 +666,11 @@ export class McpMailbox {
    * every rule that needs no request. The stored verdict stands only for the headers this answer does not show, and for
    * the links. A changed conversation throws ChangedError; nothing means: check in full.
    */
-  async #recall(threadId: string, asked: Iterable<string>): Promise<"clear" | "hidden" | undefined> {
+  async #recall(threadId: string, asked: Iterable<string>): Promise<"clear" | "hidden" | "unseen" | undefined> {
     const entry = this.#o.store!.get(threadId);
     const listed = this.#fromList.has(threadId);
     if (!entry) return undefined;
-    if (entry === "hidden") return listed ? "hidden" : undefined;
+    if (typeof entry === "string") return listed ? entry : undefined;
     this.#fromList.delete(threadId);
     const wanted = [...new Set(asked)];
     if (wanted.some((id) => !entry.ids.includes(id))) return undefined;
@@ -677,6 +690,7 @@ export class McpMailbox {
   }
   /** Search again for what the links name, and add every conversation found to what the verdict rests on. */
   async #linksStillHold(threadId: string, readers: Message[], rests: Map<string, string>): Promise<boolean> {
+    if (!this.#whole) return false;
     const ids = [...new Set(readers.flatMap((m) => referencedIds(m.headers)))];
     const control = rfcIdOf(readers[0]!);
     if (readers.some((m) => !m.whole || m.threadId !== threadId) || ![...ids, control].every((id) => PLAIN_RFC_ID.test(id)) || new Set([...ids, control]).size > JOINT_TERMS) return false;
@@ -695,7 +709,7 @@ export class McpMailbox {
     // A draft can be the reason, and a draft goes away; so a conversation that holds one, or leads to one, is checked each time.
     // The owner can take a label off again, so it is looked at each time too.
     const lasts = v.state === "private" ? v.rule !== "labels" && (v.rule === "links" ? this.#drafted.size === 0 : !this.#drafted.has(threadId)) : v.state === "unchecked" && v.cause instanceof StaysHiddenError && !this.#drafted.has(threadId);
-    if (lasts) return store.set(threadId, "hidden");
+    if (lasts) return store.set(threadId, v.state === "private" ? "hidden" : "unseen");
     if (v.state !== "clear" || !messages || messages.some((m) => m.draftId)) return store.set(threadId, undefined);
     const own = new Set(messages.map(rfcIdOf));
     const leaving = [...new Set(messages.flatMap((m) => referencedIds(m.headers)))].filter((id) => !own.has(id));
@@ -704,6 +718,7 @@ export class McpMailbox {
     store.set(threadId, {
       ids: messages.map((m) => m.id).sort(),
       links: [...links].map((t) => [t, this.#held.get(t) ?? ""]),
+      ...(leaving.some((id) => !this.#leadsTo.get(id)?.size) ? { gone: true as const } : {}),
       // The first message that names an id names the fewest others.
       readers: [...new Set(leaving.map((id) => messages.find((m) => referencedIds(m.headers).includes(id))!.id))],
     });
@@ -753,6 +768,7 @@ export class McpMailbox {
     const query = [...(o.q ? [o.labelIds?.length ? `(${o.q})` : o.q] : []), ...(await this.#labelQuery(o.labelIds ?? []))].join(" ");
     const out: Array<{ id: string; threadId: string; date: string }> = [];
     let omitted = 0;
+    this.#omitted = undefined;
     let pageToken = "";
     // Every page but an empty one brings at least a message a thread; a few empty ones are allowed for.
     const pages = Math.ceil(max / 50) + MAX_PAGES;
@@ -766,7 +782,10 @@ export class McpMailbox {
         ...(pageToken ? { pageToken } : {}),
       });
       this.#note(r);
-      for (const c of objects((r.omittedContent as Json | undefined)?.omittedReasonCounts)) omitted += Number(c.omittedCount) || 0;
+      if (omits(r)) {
+        this.#omitted = 0;
+        omitted += omittedIn(r);
+      }
       for (const t of objects(r.threads)) {
         this.#fromList.add(text(t.id));
         for (const m of objects(t.messages)) {
@@ -777,8 +796,21 @@ export class McpMailbox {
       }
       pageToken = text(r.nextPageToken);
     }
-    if (omitted > 0) console.error(`Google left out at least ${omitted} more conversation${omitted === 1 ? "" : "s"} by its own filters.`);
+    if (this.#omitted !== undefined) this.#omitted = omitted;
     return out.sort((a, b) => b.date.localeCompare(a.date)).slice(0, max).map(({ id, threadId }) => ({ id, threadId }));
+  }
+
+  /** How many conversations Google said it left out of the last list; undefined when it said nothing. */
+  #omitted: number | undefined;
+  /** Why the lists of this run cannot be called complete, or nothing. */
+  incomplete(): string | undefined {
+    const why = [
+      ...(this.#o.client.approvalNeeded ? ["Google wants a person's approval before an agent reads a part of this mail, and that part is missing."] : []),
+      ...(this.#omitted === undefined ? [] : [`Google left out ${this.#omitted > 0 ? `at least ${this.#omitted} more conversation${this.#omitted === 1 ? "" : "s"}` : "conversations"} by its own filters.`]),
+      ...(this.#o.kind === "workspace" ? ["On a Workspace account Google can leave out mail from outside the organisation without saying so, so it is not certain that this is complete."] : []),
+      ...(this.#o.kind === undefined ? ['This account does not say what it is, so it is not certain that this is complete. The owner has to add "mailbox": "personal" or "mailbox": "workspace" to it in gmail-routes.json.'] : []),
+    ];
+    return why.length > 0 ? why.join(" ") : undefined;
   }
 
   async getMessage(id: string): Promise<Json> {
@@ -905,7 +937,7 @@ export const mailboxOf = (client: object): McpMailbox | undefined => MAILBOXES.g
 /** The mailbox of an account on the `google-mcp` route; `token` is the plugin's own sign-in. */
 export function openMcpMailbox(account: string, token: () => Promise<string>, addresses: PrivateAddresses | null): McpMailbox {
   const list = withClosedLabels(addresses, closedLabelsOf(account));
-  return new McpMailbox({ client: new McpClient({ token, day: new DayCount(account, undefined, undefined, dayLimitOf(account)) }), list, store: list ? new VerdictStore(account, list) : undefined });
+  return new McpMailbox({ client: new McpClient({ token, day: new DayCount(account, undefined, undefined, dayLimitOf(account)) }), list, store: list ? new VerdictStore(account, list) : undefined, kind: mailboxKindOf(account) });
 }
 
 /** Whether messageCount says that the messages in an answer are all, and that there is no draft. */
