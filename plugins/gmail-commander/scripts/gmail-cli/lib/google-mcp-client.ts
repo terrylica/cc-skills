@@ -47,6 +47,10 @@ const NEEDS_APPROVAL = -32021;
 /** What Google says by default when an administrator blocks a call; the structured reason can be missing. */
 const ADMIN_BLOCK = "Your administrator has blocked third-party agents";
 
+/** The status words that Google's API errors have (google.rpc.Code). Any other word is Google's own text and is not repeated. */
+const STATUS_WORDS = new Set(["CANCELLED", "UNKNOWN", "INVALID_ARGUMENT", "DEADLINE_EXCEEDED", "NOT_FOUND", "ALREADY_EXISTS", "PERMISSION_DENIED", "UNAUTHENTICATED", "RESOURCE_EXHAUSTED", "FAILED_PRECONDITION", "ABORTED", "OUT_OF_RANGE", "UNIMPLEMENTED", "INTERNAL", "UNAVAILABLE", "DATA_LOSS"]);
+const statusWord = (v: unknown): string => (v === undefined || v === "" ? "" : typeof v === "string" && STATUS_WORDS.has(v) ? v : "unknown");
+
 type Json = Record<string, unknown>;
 const isObject = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v);
 
@@ -214,13 +218,21 @@ export class McpClient {
     const result = reply.result;
     if (!isObject(result)) throw new IncompleteAnswerError();
     if (result.resultType === "input_required") throw this.#needsApproval();
-    if (result.isError) {
-      const error = isObject(result._meta) ? result._meta["google.com/error"] : undefined;
-      const { code, status, details } = isObject(error) ? error : {};
-      if (JSON.stringify(details ?? "").includes('"AdminPolicyBlock"') || JSON.stringify(result.content ?? "").includes(ADMIN_BLOCK)) throw this.#needsApproval(true);
-      if (code === 404 || code === 429 || (typeof code === "number" && code >= 500)) throw new GmailHttpError(`Google's Gmail connection answered ${code} to ${tool}`, code);
-      throw new ToolRefusedError(tool, typeof status === "string" && /^[A-Z_]+$/.test(status) ? status : "");
-    }
+    if (result.isError) throw this.#refusal(tool, isObject(result._meta) ? result._meta["google.com/error"] : undefined, result.content);
+    const answer = this.#contentOf(result);
+    // An error can also stand where the answer belongs. Read as an answer it would be an empty one.
+    const error = Object.keys(answer).find((name) => /error/i.test(name));
+    if (error) throw this.#refusal(tool, answer[error], answer);
+    return answer;
+  }
+  /** What a refused call throws. Of Google's own words only the known ones are kept. */
+  #refusal(tool: Tool, error: unknown, said: unknown): Error {
+    const { code, status, details } = isObject(error) ? error : {};
+    if (JSON.stringify(details ?? "").includes('"AdminPolicyBlock"') || JSON.stringify(said ?? "").includes(ADMIN_BLOCK)) return this.#needsApproval(true);
+    if (code === 404 || code === 429 || (Number.isInteger(code) && (code as number) >= 500 && (code as number) < 600)) return new GmailHttpError(`Google's Gmail connection answered ${code} to ${tool}`, code as number);
+    return new ToolRefusedError(tool, statusWord(status));
+  }
+  #contentOf(result: Json): Json {
     if (isObject(result.structuredContent)) return result.structuredContent;
     // The same answer as one block of JSON text.
     const [block, ...more] = Array.isArray(result.content) ? (result.content as unknown[]) : [];

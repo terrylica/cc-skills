@@ -120,6 +120,8 @@ const recipientsOf = (v: string): string[] =>
 const flat = (s: string) => s.replace(/\s+/g, " ").trim();
 /** Whether Google says, anywhere in an answer, that it left something out. */
 const omits = (v: unknown): boolean => typeof v === "object" && v !== null && (Object.hasOwn(v, "omittedContent") || Object.values(v).some(omits));
+/** How much Google says, anywhere in an answer, that it left out: a lower bound, and often no number. */
+const omittedIn = (v: unknown): number => (typeof v !== "object" || v === null ? 0 : (Number((v as Json).omittedCount) || 0) + Object.values(v).reduce((n: number, x) => n + omittedIn(x), 0));
 const MAX_PAGES = 4;
 /** Google's time as a mail writes it, for the programs that read Date headers; always UTC. */
 const mailDate = (v: string) => (Number.isNaN(Date.parse(v)) ? v : new Date(v).toUTCString().replace("GMT", "+0000"));
@@ -629,7 +631,7 @@ export class McpMailbox {
    */
   async #passes(threadId: string): Promise<string | undefined> {
     const entry = this.#threads.has(threadId) || this.#second ? undefined : this.#o.store?.get(threadId);
-    if (entry && entry !== "hidden") return stateOf(entry);
+    if (entry && typeof entry !== "string") return stateOf(entry);
     return (await this.#mayBeLinked(threadId)) ? this.#held.get(threadId) : undefined;
   }
 
@@ -664,11 +666,11 @@ export class McpMailbox {
    * every rule that needs no request. The stored verdict stands only for the headers this answer does not show, and for
    * the links. A changed conversation throws ChangedError; nothing means: check in full.
    */
-  async #recall(threadId: string, asked: Iterable<string>): Promise<"clear" | "hidden" | undefined> {
+  async #recall(threadId: string, asked: Iterable<string>): Promise<"clear" | "hidden" | "unseen" | undefined> {
     const entry = this.#o.store!.get(threadId);
     const listed = this.#fromList.has(threadId);
     if (!entry) return undefined;
-    if (entry === "hidden") return listed ? "hidden" : undefined;
+    if (typeof entry === "string") return listed ? entry : undefined;
     this.#fromList.delete(threadId);
     const wanted = [...new Set(asked)];
     if (wanted.some((id) => !entry.ids.includes(id))) return undefined;
@@ -707,7 +709,7 @@ export class McpMailbox {
     // A draft can be the reason, and a draft goes away; so a conversation that holds one, or leads to one, is checked each time.
     // The owner can take a label off again, so it is looked at each time too.
     const lasts = v.state === "private" ? v.rule !== "labels" && (v.rule === "links" ? this.#drafted.size === 0 : !this.#drafted.has(threadId)) : v.state === "unchecked" && v.cause instanceof StaysHiddenError && !this.#drafted.has(threadId);
-    if (lasts) return store.set(threadId, "hidden");
+    if (lasts) return store.set(threadId, v.state === "private" ? "hidden" : "unseen");
     if (v.state !== "clear" || !messages || messages.some((m) => m.draftId)) return store.set(threadId, undefined);
     const own = new Set(messages.map(rfcIdOf));
     const leaving = [...new Set(messages.flatMap((m) => referencedIds(m.headers)))].filter((id) => !own.has(id));
@@ -716,6 +718,7 @@ export class McpMailbox {
     store.set(threadId, {
       ids: messages.map((m) => m.id).sort(),
       links: [...links].map((t) => [t, this.#held.get(t) ?? ""]),
+      ...(leaving.some((id) => !this.#leadsTo.get(id)?.size) ? { gone: true as const } : {}),
       // The first message that names an id names the fewest others.
       readers: [...new Set(leaving.map((id) => messages.find((m) => referencedIds(m.headers).includes(id))!.id))],
     });
@@ -779,8 +782,10 @@ export class McpMailbox {
         ...(pageToken ? { pageToken } : {}),
       });
       this.#note(r);
-      if (r.omittedContent !== undefined) this.#omitted ??= 0;
-      for (const c of objects((r.omittedContent as Json | undefined)?.omittedReasonCounts)) omitted += Number(c.omittedCount) || 0;
+      if (omits(r)) {
+        this.#omitted = 0;
+        omitted += omittedIn(r);
+      }
       for (const t of objects(r.threads)) {
         this.#fromList.add(text(t.id));
         for (const m of objects(t.messages)) {

@@ -46,6 +46,7 @@ It counts beside all rules of the private-address list, and without a list too. 
 
 ## Limits
 
+- On `google-mcp` a mail in Spam is not found by the search for what a mail answers. So a reply to a closed mail that lies in Spam, in another conversation, is shown on a personal account. Mail in the Trash is found. See the limits in [google-mcp-route.md](./google-mcp-route.md).
 - A label that is set on a message after the last answer about a conversation works at the next read. On the direct route the messages are fetched after that answer; each is judged by its own labels, but a label set at that very moment on another message of the conversation alone is not seen. Downloads carry no labels.
 - A tool outside this plugin that builds its own `restThreadSource(get)` has no closed labels unless it passes them, because a source does not know its account.
 - This is a rule in the tool, not a lock: the sign-in can still read everything.

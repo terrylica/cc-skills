@@ -83,7 +83,7 @@ describe("every program, for an account on Google's MCP server", () => {
     const direct = await every(DIRECT);
     expect(direct.map((r) => [r.name, r.code])).toEqual(direct.map((r) => [r.name, 7]));
     for (const r of await every(LISTS)) {
-      expect([r.name, r.code]).toEqual([r.name, 0]);
+      expect([r.name, r.code]).toEqual([r.name, 8]);
       expect(r.stderr).toContain("could not be checked");
       expect(r.all).not.toContain(SECRET);
     }
@@ -96,7 +96,7 @@ describe("every program, for an account on Google's MCP server", () => {
     expect([hidden.code, hidden.all.includes("plan")]).toEqual([7, false]);
     const read = await gmail("read", "a");
     expect(read.stdout).toContain("ordinary answer");
-    for (const r of await every(LISTS)) expect([r.name, r.code, r.all.includes("See the plan")]).toEqual([r.name, 0, false]);
+    for (const r of await every(LISTS)) expect([r.name, r.code, r.all.includes("See the plan")]).toEqual([r.name, r.name === "gmail drafts" ? 0 : 8, false]);
     expect(readFileSync(join(dir, "out.json"), "utf-8")).toContain("ordinary answer");
     const parsed = await run(DIRECT["attribution-parse.ts --account"]!);
     expect(parsed.stdout).toContain("ordinary answer");

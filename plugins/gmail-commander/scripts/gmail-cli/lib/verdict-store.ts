@@ -2,14 +2,14 @@
  * What earlier checks on Google's MCP route found, so that an unchanged conversation is not checked from the start
  * again. One small file for each account, named by a hash of the account, mode 0600, in a folder that git ignores.
  *
- * It holds Gmail's opaque ids, the word "hidden" and dates: no address, subject, text or Message-ID. It is only ever
+ * It holds Gmail's opaque ids, the words "hidden" and "unseen", and dates: no address, subject, text or Message-ID. It is only ever
  * a reason to ask less. A file that is missing, damaged, too old or from another list or other rules counts as empty
  * as a whole, and then every conversation is checked in full.
  *
  * - `clear`: the check ended in clear while the conversation held exactly these messages and no draft. Google never
  *   changes a received message under its id, so what its hidden headers said still holds.
- * - `hidden`: the conversation was private, or holds a file below mail from before a cut-off. Both last. Used for
- *   lists only, and only to leave it out.
+ * - `hidden`: the conversation was private. `unseen`: it holds a file below mail from before a cut-off, so it cannot be
+ *   checked, and a list without it is not complete. Both last. Used for lists only, and only to leave it out.
  */
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
@@ -25,8 +25,13 @@ export interface ClearEntry {
   links: Array<[thread: string, held: string]>;
   /** The messages whose reply links leave the conversation. */
   readers: string[];
+  /**
+   * It answers a mail that was not found, which can lie in Spam, where Google's search does not look. Every run searches
+   * for it again; this verdict ends with the day (UTC) all the same.
+   */
+  gone?: true;
 }
-export type Entry = "hidden" | ClearEntry;
+export type Entry = "hidden" | "unseen" | ClearEntry;
 
 export const KEEP_DAYS = 30;
 /** The newest entries that are kept. */
@@ -37,9 +42,9 @@ const ID = /^[\w-]{1,64}$/;
 const HELD = /^[\w-]{1,64}(?:[ \n][\w-]{1,64})*$/;
 const allIds = (v: unknown): v is string[] => Array.isArray(v) && v.every((x) => typeof x === "string" && ID.test(x));
 const isEntry = (v: unknown): v is Entry => {
-  if (v === "hidden") return true;
+  if (v === "hidden" || v === "unseen") return true;
   const e = v as Partial<ClearEntry> | null;
-  return typeof e === "object" && e !== null && allIds(e.ids) && e.ids.length > 0 && allIds(e.readers) && e.readers.every((r) => e.ids!.includes(r)) && Array.isArray(e.links) && e.links.every((l) => Array.isArray(l) && l.length === 2 && ID.test(String(l[0])) && typeof l[1] === "string" && HELD.test(l[1]));
+  return typeof e === "object" && e !== null && allIds(e.ids) && e.ids.length > 0 && allIds(e.readers) && (e.gone === undefined || e.gone === true) && e.readers.every((r) => e.ids!.includes(r)) && Array.isArray(e.links) && e.links.every((l) => Array.isArray(l) && l.length === 2 && ID.test(String(l[0])) && typeof l[1] === "string" && HELD.test(l[1]));
 };
 type Dated = Record<string, [day: number, entry: Entry]>;
 
@@ -77,8 +82,8 @@ export class VerdictStore {
   }
   #today = () => Math.floor(this.now() / DAY_MS);
 
-  /** By the clock of now: not 30 days old, and not from a day still to come. */
-  #counts = ([day]: Dated[string]) => day <= this.#today() && this.#today() - day < KEEP_DAYS;
+  /** By the clock of now: not 30 days old, from today for one that did not find a mail it answers, and not from a day still to come. */
+  #counts = ([day, entry]: Dated[string]) => day <= this.#today() && this.#today() - day < (typeof entry !== "string" && entry.gone ? 1 : KEEP_DAYS);
 
   get(threadId: string): Entry | undefined {
     const v = this.#news.has(threadId) ? this.#news.get(threadId) : Object.hasOwn(this.#known, threadId) ? this.#known[threadId] : undefined;
