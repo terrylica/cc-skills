@@ -84,6 +84,7 @@ import {
   GateIoError,
   hiddenCharacter,
   linksOf,
+  NotSentError,
   readTextFrom,
 } from "./gate-io.ts";
 
@@ -120,6 +121,8 @@ enum ExitCode {
   Ok = 0,
   Failure = 1,
   Usage = 2,
+  /** A checked send failed before Telegram was asked to post: certainly nothing was sent. */
+  NotSent = 3,
 }
 
 enum EnvVar {
@@ -781,6 +784,10 @@ interface Ctx {
   readonly pos: string[];
   readonly flags: Flags;
   readonly outside: Outside;
+  /** A send with --check or --expect (isChecked). */
+  readonly checked: boolean;
+  /** Called right before Telegram is asked to post a message: from there on a failure may still have sent it. */
+  readonly asking: () => void;
 }
 
 /** With --stdin the text comes from standard input alone; without it, `positional` is used as before. */
@@ -839,13 +846,12 @@ async function checkedSend(client: TelegramClient, chat: string | number, fixed:
   return jsonResult({ chat: { id, name: entityLabel(entity, id) }, reply, parts, file: fixed.file ?? null, sha256: fixedSha256(fixed) });
 }
 
-async function handleSend({ profile, pos, flags, outside }: Ctx): Promise<RunResult> {
+async function handleSend({ profile, pos, flags, outside, checked, asking }: Ctx): Promise<RunResult> {
   const recipient = parseEntity(requirePos(pos, 0, "recipient"));
   const given = await givenText(flags, outside.stdin, () => requirePos(pos, 1, "message"), pos[1]);
   if (given === "") {
     throw new UsageError("missing required argument: message");
   }
-  const checked = isChecked(flags);
   const mode = checked ? "plain" : htmlParseMode(flags);
   const replyTo = optNum(flags, "--reply-to");
   const client = await outside.connect(profile);
@@ -863,8 +869,10 @@ async function handleSend({ profile, pos, flags, outside }: Ctx): Promise<RunRes
     }
     const ids: number[] = [];
     for (const body of chunks) {
+      const content: any = await outgoing(client, body, mode);
+      asking();
       const sent: any = await client.sendMessage(recipient as any, {
-        ...((await outgoing(client, body, mode)) as any),
+        ...content,
         ...(replyTo !== undefined ? { replyTo } : {}),
         // A page's preview card is content the owner was not shown.
         ...(checked ? { linkPreview: false } : {}),
@@ -920,7 +928,7 @@ async function handleDraft({ profile, pos, flags }: Ctx): Promise<RunResult> {
   }
 }
 
-async function handleSendFile({ profile, pos, flags, outside }: Ctx): Promise<RunResult> {
+async function handleSendFile({ profile, pos, flags, outside, checked, asking }: Ctx): Promise<RunResult> {
   const recipient = parseEntity(requirePos(pos, 0, "recipient"));
   const file = requirePos(pos, 1, "file");
   if (!existsSync(file) || !statSync(file).isFile()) {
@@ -929,7 +937,6 @@ async function handleSendFile({ profile, pos, flags, outside }: Ctx): Promise<Ru
   const given = flags.has("--stdin")
     ? await givenText(flags, outside.stdin, () => "", flags.get("--caption"))
     : flags.get("--caption");
-  const checked = isChecked(flags);
   const mode = checked ? "plain" : htmlParseMode(flags);
   // Policy: a file send is a message too, so its caption carries the session footer.
   // No caption → the footer becomes the caption (unless --no-footer).
@@ -955,7 +962,7 @@ async function handleSendFile({ profile, pos, flags, outside }: Ctx): Promise<Ru
         throw new UsageError(captionTooLong(captionLen, TELEGRAM_MAX_CAPTION_CHARS));
       }
     }
-    let upload: string | Buffer = file;
+    let upload: string | Api.TypeInputFile = file;
     if (checked) {
       // Read once: the bytes that are hashed are the bytes that go out, whatever happens to the file meanwhile.
       const bytes = readFileSync(file);
@@ -972,9 +979,12 @@ async function handleSendFile({ profile, pos, flags, outside }: Ctx): Promise<Ru
       if (preview) {
         return preview;
       }
-      upload = Object.assign(bytes, { name });
+      // Uploaded here and not by sendFile: from 20 MiB on, sendFile reads a Buffer from its path, and it has none. A File
+      // is always read from memory.
+      upload = await client.uploadFile({ file: new File([bytes], name), workers: 1 });
     }
     const out = caption ? await outgoing(client, caption, mode) : undefined;
+    asking();
     const sent: any = await client.sendFile(recipient as any, {
       file: upload as any,
       ...(out
@@ -1810,7 +1820,8 @@ Reading:     read <chat> [-n N] [--preview C] [--around ID | --after ID | --befo
              --check  sends nothing, prints chat, answered message, final text, links and a sha256 as JSON;
              --expect <sha256>  sends only what --check showed (text, chat, reply, file, its name and kind, footer), else
              exit 2. Both take the text as plain text, nothing in it is parsed, and refuse --html, --attn, invisible
-             characters and every address the link list would not show completely
+             characters and every address the link list would not show completely. Exit 3: failed before Telegram was
+             asked to post, so nothing was sent; exit 1 leaves that open
 Media:       download <chat> <id> --stdout --from-id ID --max-bytes N  one JSON line, then the bytes; nothing on disk
              download <chat> <id> [-o DIR] | dump <chat> <out_dir> [--no-media] [--after ID]
 Groups:      create-group <title> [--type group|supergroup|channel] [--about A] [--users ...]
@@ -1835,6 +1846,11 @@ const ONLY_FOR: Record<string, readonly Command[]> = {
   "--stdout": [Command.Download],
 };
 
+/** The input was refused before anything was done. */
+function isRefusal(error: unknown): boolean {
+  return error instanceof UsageError || error instanceof MessageIdError || error instanceof GateIoError;
+}
+
 /** One command line, against the real outside or a test's. */
 export async function run(argv: readonly string[], outside: Outside = REAL): Promise<RunResult> {
   const { command, profile, pos, flags } = parseArgs(argv);
@@ -1844,7 +1860,21 @@ export async function run(argv: readonly string[], outside: Outside = REAL): Pro
       throw new UsageError(`${flag} goes with ${commands.join(" and ")} only; nothing was done`);
     }
   }
-  return HANDLERS[resolved]({ profile, pos, flags, outside });
+  const checked = (resolved === Command.Send || resolved === Command.SendFile) && isChecked(flags);
+  let asked = false;
+  const asking = () => {
+    asked = true;
+  };
+  try {
+    return await HANDLERS[resolved]({ profile, pos, flags, outside, checked, asking });
+  } catch (error) {
+    if (!checked || asked !== isRefusal(error)) {
+      throw error;
+    }
+    // Exit 2 and 3 both say "nothing was sent": certain before the question to Telegram, and never claimed after it.
+    const message = error instanceof Error ? error.message : String(error);
+    throw asked ? new Error(message) : new NotSentError(`${message}; nothing was sent`);
+  }
 }
 
 async function main(): Promise<ExitCode> {
@@ -1866,7 +1896,6 @@ if (import.meta.main) {
     .catch((error: unknown) => {
       const message = error instanceof Error ? error.message : String(error);
       process.stderr.write(`Error: ${message}\n`);
-      const code = error instanceof UsageError || error instanceof MessageIdError || error instanceof GateIoError ? ExitCode.Usage : ExitCode.Failure;
-      process.exit(code);
+      process.exit(isRefusal(error) ? ExitCode.Usage : error instanceof NotSentError ? ExitCode.NotSent : ExitCode.Failure);
     });
 }

@@ -27,6 +27,12 @@ export const MAX_STDIN_BYTES = 65_536;
 export class GateIoError extends Error {}
 
 /** Standard input as text: at most `max` bytes, valid UTF-8, unchanged (no trimming). */
+/**
+ * A checked send that ended before Telegram was asked to post anything: certainly not sent. Its own exit code, so that a
+ * caller can tell it from a failure after which nobody knows.
+ */
+export class NotSentError extends Error {}
+
 export async function readTextFrom(stream: AsyncIterable<Uint8Array>, max = MAX_STDIN_BYTES): Promise<string> {
   const parts: Uint8Array[] = [];
   let size = 0;
@@ -93,11 +99,13 @@ export interface PreviewLink {
 // unassigned ones, blank letters, and variation selectors other than the emoji one. Newline, tab and the joiner inside an
 // emoji are meant to be there.
 const HIDDEN_RE = /[^\P{C}\n\t\u200D]|[\u034F\u115F\u1160\u17B4\u17B5\u2800\u3164\uFFA0\uFE00-\uFE0E\u{E0100}-\u{E01EF}]|[\u2028\u2029]/u;
+// The emoji selector belongs after a picture, or inside a keycap (1\uFE0F\u20E3); after anything else nobody sees it.
+const LONE_SELECTOR_RE = /(?<!\p{Extended_Pictographic}|[0-9#*](?=\uFE0F\u20E3))\uFE0F/u;
 const LONE_JOINER_RE = /(?<![\p{Extended_Pictographic}\p{Emoji_Modifier}\uFE0F])\u200D|\u200D(?!\p{Extended_Pictographic})/u;
 
 /** The first character a reader cannot see, as U+XXXX, or undefined. */
 export function hiddenCharacter(text: string): string | undefined {
-  const c = (HIDDEN_RE.exec(text) ?? LONE_JOINER_RE.exec(text))?.[0].codePointAt(0);
+  const c = (HIDDEN_RE.exec(text) ?? LONE_SELECTOR_RE.exec(text) ?? LONE_JOINER_RE.exec(text))?.[0].codePointAt(0);
   return c === undefined ? undefined : `U+${c.toString(16).toUpperCase().padStart(4, "0")}`;
 }
 

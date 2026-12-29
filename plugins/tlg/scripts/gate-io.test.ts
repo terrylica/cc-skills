@@ -113,8 +113,14 @@ test("characters nobody can see are named", () => {
   for (const ok of ["a\n\tb", "Grüße 中文，“x” —", "👨‍👩‍👧 ❤️ 👍🏽", "é e\u0301"]) {
     expect(hiddenCharacter(ok)).toBeUndefined();
   }
-  for (const [text, name] of [["a\u200Bb", "U+200B"], ["a\u202Eb", "U+202E"], ["a\u200Db", "U+200D"], ["a\rb", "U+000D"], ["a\0", "U+0000"], ["\u3164", "U+3164"], ["a\u{E0061}", "U+E0061"], ["\uFEFFa", "U+FEFF"], ["a\u00ADb", "U+00AD"]] as const) {
+  for (const [text, name] of [["a\u200Bb", "U+200B"], ["a\u202Eb", "U+202E"], ["a\u200Db", "U+200D"], ["a\rb", "U+000D"], ["a\0", "U+0000"], ["\u3164", "U+3164"], ["a\uFE0Fb", "U+FE0F"], ["\uFE0F", "U+FE0F"], ["1\uFE0F", "U+FE0F"], ["\u2764\uFE0F\uFE0F", "U+FE0F"], ["a\u{E0061}", "U+E0061"], ["\uFEFFa", "U+FEFF"], ["a\u00ADb", "U+00AD"]] as const) {
     expect(hiddenCharacter(text)).toBe(name);
+  }
+});
+
+test("the emoji selector stays allowed where an emoji uses it", () => {
+  for (const ok of ["\u2764\uFE0F", "1\uFE0F\u20E3 #\uFE0F\u20E3", "\u{1F3F3}\uFE0F\u200D\u{1F308}", "\u00A9\uFE0F"]) {
+    expect(hiddenCharacter(ok)).toBeUndefined();
   }
 });
 

@@ -4,6 +4,7 @@ import { afterAll, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { GateIoError, NotSentError } from "./gate-io.ts";
 import { run } from "./tg-cli.ts";
 import { Api, bigInt, Logger, LogLevel, StringSession, TelegramClient } from "./vendor/telegram.js";
 
@@ -27,6 +28,10 @@ class Telegram {
   /** Every request that changes something, in order. */
   readonly sent: any[] = [];
   readonly uploaded: Buffer[] = [];
+  /** Fails the upload, or the request that posts. */
+  breaks: "upload" | "post" | undefined;
+  /** Runs when Telegram has taken the message. */
+  afterPost: () => void = () => {};
   readonly out: Uint8Array[] = [];
   readonly stored = new Map<number, any>([[5, { id: 5, className: "Message", out: false, message: "the question" }]]);
   /** Runs when the command asks who the chat is; a test can change the world there. */
@@ -46,15 +51,19 @@ class Telegram {
     c.disconnect = async () => {};
     c.getMessages = async (_: unknown, { ids }: { ids: number | number[] }) => [ids].flat().map((i) => this.stored.get(i));
     c.getSender = async () => ({
+      isConnected: () => true,
       send: async (r: any) => {
-        if (!(r instanceof Api.upload.SaveFilePart)) throw new Error(`unexpected ${r.className}`);
+        if (this.breaks === "upload") throw new Error("the line broke");
+        if (!(r instanceof Api.upload.SaveFilePart || r instanceof Api.upload.SaveBigFilePart)) throw new Error(`unexpected ${r.className}`);
         this.uploaded.push(Buffer.from(r.bytes));
         return true;
       },
     });
     c.invoke = async (r: any) => {
       this.sent.push(r);
+      if (this.breaks === "post") throw new Error("the line broke");
       this.stored.set(901, { id: 901, className: "Message", message: r.message, entities: r.entities, ...(r.media ? { media: r.media } : {}) });
+      this.afterPost();
       return {};
     };
     c._getResponseMessage = () => ({ id: 901 });
@@ -215,10 +224,69 @@ describe("send-file", () => {
   test("a file changed after its check still goes out as it was checked", async () => {
     const t = new Telegram();
     const { sha256 } = await t.check(SEND_FILE, "see");
-    // sendFile asks for the chat after the hash was compared and before it would open a file
     t.meanwhile = () => writeFileSync(FILE, "changed\n");
     await t.run([...SEND_FILE, "--expect", sha256], "see");
     expect(Buffer.concat(t.uploaded).toString()).toBe("a,b\n1,2\n");
+  });
+});
+
+describe("a large file", () => {
+  // 20 MiB is where the client library stops reading a Buffer; 50 MB is the most a gate passes on
+  test.each([20 * 1024 * 1024, 21_000_000, 50 * 1024 * 1024])("%d bytes arrive whole, under their name", async (size) => {
+    const t = new Telegram();
+    const large = join(folder, "large.bin");
+    const bytes = Buffer.alloc(size, "0123456789abcdef-");
+    writeFileSync(large, bytes);
+    const argv = ["send-file", "77", large, "--stdin", "--document"];
+    const shown = await t.check(argv, "see");
+    expect(t.nothingSent).toBe(true);
+    await t.run([...argv, "--expect", shown.sha256], "see");
+    const { file } = t.sent[0].media;
+    expect([file.className, file.name, file.parts]).toEqual(["InputFileBig", "large.bin", t.uploaded.length]);
+    expect(Buffer.concat(t.uploaded).equals(bytes)).toBe(true);
+    rmSync(large);
+  });
+});
+
+describe("a send that fails", () => {
+  test.each([[SEND], [SEND_FILE]])("before Telegram is asked to post it is certainly not sent, after that it is open: %s", async (...argv) => {
+    const args = argv.flat();
+    const t = new Telegram();
+    const { sha256 } = await t.check(args, "see");
+    const go = () => t.run([...args, "--expect", sha256], "see").then(() => undefined, (e: unknown) => e);
+
+    t.breaks = "post";
+    const open = await go();
+    expect(open).toBeInstanceOf(Error);
+    expect(open).not.toBeInstanceOf(NotSentError);
+    expect(t.sent).toHaveLength(1);
+
+    if (args[0] === "send-file") {
+      t.breaks = "upload";
+      expect(await go()).toBeInstanceOf(NotSentError);
+    }
+    const offline = run([...args, "--expect", sha256], {
+      connect: () => Promise.reject(new Error("no network")),
+      stdin: (async function* () {
+        yield new TextEncoder().encode("see");
+      })(),
+      write: async () => {},
+    });
+    await expect(offline).rejects.toBeInstanceOf(NotSentError);
+    expect(t.sent).toHaveLength(1);
+  });
+
+  test("a refusal that comes after the post is no refusal any more", async () => {
+    const t = new Telegram();
+    const { sha256 } = await t.check(SEND, "see");
+    t.afterPost = () => {
+      throw new GateIoError("late");
+    };
+    const e = await t.run([...SEND, "--expect", sha256], "see").then(() => undefined, (x: unknown) => x);
+    expect(e).toBeInstanceOf(Error);
+    expect(e).not.toBeInstanceOf(GateIoError);
+    expect(e).not.toBeInstanceOf(NotSentError);
+    expect(t.sent).toHaveLength(1);
   });
 });
 
