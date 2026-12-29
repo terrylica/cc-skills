@@ -7,9 +7,16 @@
 // cannot be proven correct.
 //
 // Run: bun test plugins/gmail-commander/scripts/gmail-draft.test.ts
-import { test, expect, describe } from "bun:test";
+import { afterAll, test, expect, describe } from "bun:test";
+import { mkdtempSync, rmSync, truncateSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { escapeAndLinkify, renderInlineEmphasis, stripInlineEmphasis } from "./gmail-draft.ts";
 import { encodeHeaderValueAsRfc2047EncodedWordIfNonAscii } from "./gmail-draft.ts";
+
+/** The one folder of this file, with everything its tests write. It goes when they end, also when one fails. */
+const root = mkdtempSync(join(tmpdir(), "gmail-draft-"));
+afterAll(() => rmSync(root, { recursive: true, force: true }));
 import { QUOTE_BLOCK_STYLE } from "./gmail-draft.ts";
 
 /** Decode an RFC 2047 base64 encoded-word sequence back to the original string. */
@@ -734,10 +741,7 @@ describe("--html blocklist (defence in depth; Gmail strips most of this anyway)"
 });
 
 describe("CLI path: --html <file> through argument parsing to the assembled MIME (no network)", () => {
-  const { mkdtempSync, writeFileSync } = require("node:fs") as typeof import("node:fs");
-  const { tmpdir } = require("node:os") as typeof import("node:os");
-  const { join } = require("node:path") as typeof import("node:path");
-  const dir = mkdtempSync(join(tmpdir(), "gmail-draft-cli-"));
+  const dir = mkdtempSync(join(root, "cli-"));
   const bodyPath = join(dir, "body.md");
   const htmlPath = join(dir, "body.html");
   const badPath = join(dir, "bad.html");
@@ -825,9 +829,6 @@ describe("verbatim quotations (> lines) render in their own colour", () => {
 // file at all; the only route was Gmail's web compose, which rewrote the plain part on save. Every
 // test below checks the assembled message, not just a helper, so the MIME tree is proven whole.
 import { loadAttachments, guessMimeType, mimeParameterFilename, flattenMimeParts, sha256Hex, MAX_ATTACHMENT_BYTES, type Attachment } from "./gmail-draft.ts";
-import { mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 
 describe("--attach: files travel with a styled reply", () => {
   const pdfBytes = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37, 0x0a, 0x00, 0xff, 0x80]);
@@ -898,7 +899,7 @@ describe("--attach: files travel with a styled reply", () => {
   });
 
   test("loadAttachments reads bytes exactly and refuses missing, empty or oversized input before any network call", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "gmail-draft-attach-"));
+    const dir = mkdtempSync(join(root, "attach-"));
     const good = join(dir, "Signed NDA.pdf");
     const empty = join(dir, "empty.pdf");
     writeFileSync(good, pdfBytes);
@@ -909,7 +910,8 @@ describe("--attach: files travel with a styled reply", () => {
     expect(sha256Hex(loaded?.bytes ?? new Uint8Array())).toBe(sha256Hex(pdfBytes));
     await expect(loadAttachments([join(dir, "nope.pdf"), empty])).rejects.toThrow(/not found: .*nope\.pdf[\s\S]*empty file: .*empty\.pdf/);
     const big = join(dir, "big.bin");
-    writeFileSync(big, new Uint8Array(MAX_ATTACHMENT_BYTES + 1));
+    writeFileSync(big, "");
+    truncateSync(big, MAX_ATTACHMENT_BYTES + 1); // the size alone, without 25 MB on the disk
     await expect(loadAttachments([big])).rejects.toThrow(/over Gmail's/);
   });
 
@@ -1100,7 +1102,7 @@ describe("inline verbatim quotations <q>\"…\"</q> are italic in html and keep 
   });
 
   test("the script refuses a stray marker before any token read (HOME is an empty dir)", () => {
-    const dir = mkdtempSync(join(tmpdir(), "gmail-draft-q-"));
+    const dir = mkdtempSync(join(root, "q-"));
     const bodyPath = join(dir, "body.md");
     writeFileSync(bodyPath, 'He wrote <q>"yes" and stopped.\n');
     const run = Bun.spawnSync(

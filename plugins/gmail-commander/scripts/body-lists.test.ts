@@ -3,12 +3,16 @@
  * so ordinary paragraphs arrived as one-item lists. Every test goes through the draft builder's own
  * functions, offline. Names are made up.
  */
-import { describe, expect, test } from "bun:test";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { afterAll, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { bodyBlockLines, findListProblems, writtenListItems } from "./body-lists.ts";
 import { blocksToHtml, blocksToPlainText, escapeAndLinkify, loadDraftParts, splitBodyIntoBlocks, visibleTextOfHtml } from "./gmail-draft.ts";
+
+/** The one folder of this file. It goes when the tests end, also when one fails. */
+const root = mkdtempSync(join(tmpdir(), "body-lists-"));
+afterAll(() => rmSync(root, { recursive: true, force: true }));
 
 const html = (md: string): string => blocksToHtml(splitBodyIntoBlocks(md));
 const plain = (md: string): string => blocksToPlainText(splitBodyIntoBlocks(md));
@@ -206,7 +210,7 @@ describe("findListProblems: the finished html against the body", () => {
   });
 
   test("authored html: a bulleted greeting is refused; a real item that greets, and a greeting in any other element, are not", async () => {
-    const dir = mkdtempSync(join(tmpdir(), "body-lists-"));
+    const dir = mkdtempSync(join(root, "authored-"));
     const load = (body: string, authored: string) => {
       writeFileSync(join(dir, "body.md"), body);
       writeFileSync(join(dir, "body.html"), authored);
@@ -228,7 +232,7 @@ describe("findListProblems: the finished html against the body", () => {
   });
 
   test("loadDraftParts runs it: a good body passes offline", async () => {
-    const file = join(mkdtempSync(join(tmpdir(), "body-lists-")), "body.md");
+    const file = join(mkdtempSync(join(root, "body-")), "body.md");
     writeFileSync(file, md);
     expect((await loadDraftParts({ body: file })).html).toBe(html(md));
   });
