@@ -75,12 +75,16 @@ Limits: a fault in a rule stays in the stored verdicts until the rule file chang
 
 Google refuses RAW for a message with attachments, inline images or an invitation, so most of its headers are hidden, and its search does not find an address in most of them (measured, see below). The owner decided on 2026-12-28: "New ones after every possible check; older ones stay hidden". So a thread that holds such a message is shown only when all of this holds. Otherwise it "could not be checked".
 
-1. Every address on the private-address list has a cut-off time. A list that holds only `no-ai-domain` lines passes too, and then no date is asked for, on purpose: without an address there is nothing to compare it with.
+1. Every address on the private-address list has a cut-off time, or stands on a `visible-address` line (below). A list that holds only `no-ai-domain` lines passes too, and then no date is asked for, on purpose: without an address there is nothing to compare it with.
 2. Every received or sent message of the thread came later than the latest cut-off, by its `internalDate` and in whole seconds: the second of the cut-off itself is not later. A date that is missing or cannot be read hides the thread. Then no listed address can apply to these messages. A draft without a file is not asked for a date, which Google's schema does not give: it is read whole, so the shared rules judge it directly, and a listed address in it counts as from before its cut-off.
 3. All that is visible passes the shared rules: sender, recipients, subject, text and the reply links of the other messages. A conversation that such a link leads to must pass the same rule.
 4. No message whose headers are hidden says NO AI in its subject, and no message of the thread holds the reply line, while a `no-ai-domain` is listed. A hidden header could name the company, so this counts even when no company address is visible.
 
-A draft that holds a file, or held one at any time in the run, always "could not be checked", whatever the list: Google names neither its files nor its time.
+A draft that holds a file, or held one at any time in the run, always "could not be checked" while the list holds an ordinary address, with or without a cut-off, or a `no-ai-domain`: Google names neither its files nor its time.
+
+**An address that counts only where it can be seen.** A line `visible-address owner@example.com` closes a conversation, whole and without a cut-off, when the address stands in anything that the tool can read of it: a header it gets, subject, text or snippet. It does not hide a conversation only because Google hides headers there, so points 1 and 2 and the rule for drafts with files leave it out. The other lines keep their rules: one ordinary address without a cut-off still hides every conversation with a file, and the latest cut-off still counts. On the direct route, where no header is hidden, the line works like an ordinary address without a cut-off.
+
+**The gap of such a line:** mail that reached the mailbox only through a hidden delivery header or Bcc, with a file, is shown. The same holds for an address that stands only in a hidden Reply-To. Nothing in the output says so. Where that must not happen, use the ordinary line.
 
 Limits that stay:
 

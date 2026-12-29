@@ -29,6 +29,14 @@
  *   (exit 6): an old install fails closed instead of showing such mail. A domain line alone turns
  *   screening on.
  *
+ * VISIBLE ADDRESSES
+ *   A line `visible-address owner@example.com` closes a conversation wherever the address can be read, like a line
+ *   without a cut-off, and matches the same forms. The difference is on Google's MCP route, which hides most headers
+ *   of a message with a file, an inline image or an invitation: this line alone does not leave such a conversation
+ *   unchecked. THE GAP: mail that reached the mailbox only through a hidden header (Delivered-To and the like, Bcc,
+ *   Reply-To), with a file, is shown there. Use a plain line where that must not happen. Versions before this rule
+ *   reject the line (exit 6).
+ *
  * THE REQUIRED LINES
  *   A machine that must have a list can say so: a second file beside it, with the list's full name
  *   plus `.required` (`gmail-private-addresses.txt.required`), names the lines the list has to hold,
@@ -223,6 +231,8 @@ interface Listed {
   tagged: boolean;
   /** Epoch ms: when set, the address is private only for mail Gmail received before this time. */
   before?: number;
+  /** From a `visible-address` line: headers that a connection hides are no reason to leave a thread unchecked. */
+  visible?: true;
 }
 
 export interface PrivateAddresses {
@@ -243,6 +253,7 @@ export const rulesFor = (src: ThreadSource, list: PrivateAddresses | null | unde
 const GMAIL_DOMAINS = new Set(["gmail.com", "googlemail.com"]);
 const BARE_ADDRESS = /^[^\s@<>(),;:"[\]]+@[^\s@<>(),;:"[\]]+\.[^\s@<>(),;:"[\]]+$/;
 const NO_AI_DOMAIN_LINE = /^no-ai-domain(?:\s+(.*))?$/i;
+const VISIBLE_LINE = /^visible-address(?:\s+(.*))?$/i;
 const BEFORE_LINE = /^(\S+)\s+before\s+(\S+)$/i;
 const UTC_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?Z$/;
 const DOMAIN = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/;
@@ -287,8 +298,9 @@ export function parsePrivateAddresses(text: string, path = "(text)"): PrivateAdd
       if (!noAiDomains.includes(domain)) noAiDomains.push(domain);
       return;
     }
-    const cut = BEFORE_LINE.exec(line);
-    const address = cut ? cut[1]! : line;
+    const visible = VISIBLE_LINE.exec(line);
+    const cut = visible ? null : BEFORE_LINE.exec(line);
+    const address = visible ? (visible[1] ?? "") : cut ? cut[1]! : line;
     let before: number | undefined;
     if (cut) {
       before = Date.parse(cut[2]!);
@@ -297,10 +309,10 @@ export function parsePrivateAddresses(text: string, path = "(text)"): PrivateAdd
       }
     }
     if (!BARE_ADDRESS.test(address)) {
-      throw new PrivateListError(`${path}: line ${i + 1} is not one bare email address; every read refuses until it is fixed`);
+      throw new PrivateListError(`${path}: line ${i + 1} is not one bare email address${visible ? " after visible-address" : ""}; every read refuses until it is fixed`);
     }
     const norm = normalize(address);
-    entries.push({ norm, tagged: norm.slice(0, norm.lastIndexOf("@")).includes("+"), ...(before !== undefined ? { before } : {}) });
+    entries.push({ norm, tagged: norm.slice(0, norm.lastIndexOf("@")).includes("+"), ...(before !== undefined ? { before } : {}), ...(visible ? { visible: true as const } : {}) });
   });
   return { path, entries, noAiDomains };
 }

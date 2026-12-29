@@ -42,7 +42,8 @@
  *   Then no listed address can apply to them. A draft without a file is read whole and judged like any mail; one
  *   with a file is never cleared. What is visible still goes through the shared rules, and NO AI or the reply
  *   line hides the thread, because the hidden headers could name the company. What such a message answers stays
- *   unknown; the owner accepted that gap.
+ *   unknown; the owner accepted that gap. An address on a `visible-address` line does not count here at all: it closes
+ *   a thread only where it can be read.
  */
 import type { gmail_v1 } from "@googleapis/gmail";
 import { DayCount, McpClient, ToolRefusedError, type Tool } from "./google-mcp-client.ts";
@@ -695,8 +696,9 @@ export class McpMailbox {
 
   /** Throws when a header that Google hides in this thread could make it private. */
   async #unseen(threadId: string): Promise<void> {
-    const { entries = [], noAiDomains = [] } = this.#o.list ?? {};
-    if (entries.length + noAiDomains.length === 0) return; // closed labels alone ask nothing of a header
+    const { noAiDomains = [] } = this.#o.list ?? {};
+    const entries = (this.#o.list?.entries ?? []).filter((e) => !e.visible);
+    if (entries.length + noAiDomains.length === 0) return; // closed labels and visible addresses ask nothing of a hidden header
     const messages = await this.#thread(threadId);
     const hidden = messages.filter((m) => !m.whole);
     if (messages.some((m) => m.draftId && this.#withFile.has(m.draftId))) throw new IncompleteAnswerError(); // Google names neither its files nor its time

@@ -26,7 +26,7 @@ In `~/.claude/tools/gmail-routes.json`, beside the route of the account:
 | a name is not among the labels of the mailbox (renamed, deleted, misspelt) | nothing of the account is shown: exit 7, and the sentence gives the number of the entry, not the name. The draft checks keep their own codes for a check that could not run, 4 and 2 |
 | labels that cannot be read | the same |
 
-It counts beside all rules of the private-address list, and without a list too. A conversation that answers a closed one is closed as well, by the reply links that the list uses. `gmail exists` skips this rule as it skips the list: it gives a count and labels for one Message-ID that the caller already knows.
+It counts beside all rules of the private-address list, and without a list too. Closed labels alone never hide a conversation because it has a file. A conversation that answers a closed one is closed as well, by the reply links that the list uses. `gmail exists` skips this rule as it skips the list: it gives a count and labels for one Message-ID that the caller already knows.
 
 ## How it is judged
 

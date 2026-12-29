@@ -155,6 +155,9 @@ PRIVATE ADDRESSES:
   list, search, export and drafts leave the whole thread out and print only a
   count on stderr; read (and draft --reply-to) refuses with exit 5. An address
   with a cut-off time ("... before <UTC time>") is judged by headers only.
+  A line "visible-address owner@example.com" closes only where the address can be
+  read: through Google's connection, which hides headers of mail with files, it
+  does not leave such a conversation out by itself.
   A line "no-ai-domain example.com" adds the NO AI rule: a message to, from or
   copied to that domain (or a subdomain) whose subject says NO AI (also noai,
   NO-AI, NO_AI, full-width, next to Chinese text) is private the same way, and so
@@ -181,8 +184,8 @@ TWO ROUTES:
   the old one: the owner deletes it in Gmail.
   A search finds conversations and lists up to five messages of each. Google hides
   most headers of a message with attachments. So a thread with one is shown only
-  when every listed private address has a cut-off time and everything in the thread
-  came after the latest one. Files are named, never opened. A draft with a file is
+  when every listed private address has a cut-off time, or stands on a
+  visible-address line, and everything in the thread came after the latest cut-off. Files are named, never opened. A draft with a file is
   not shown and hides its conversation.
   Google allows 5,000 requests a day, or what gmail-routes.json names for the
   account; the CLI stops before that and says so.
