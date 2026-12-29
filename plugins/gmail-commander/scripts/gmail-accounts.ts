@@ -26,6 +26,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { getTokenPath } from "./gmail-cli/lib/config.ts";
 import { routeOf, type Route } from "./gmail-cli/lib/route.ts";
+import { ArgumentError, atMost, readArguments } from "./gmail-cli/lib/arguments.ts";
 
 const TOKENS_DIR = join(homedir(), ".claude", "tools", "gmail-tokens");
 const API = "https://gmail.googleapis.com/gmail/v1/users/me";
@@ -57,20 +58,20 @@ interface AccountReport {
 }
 
 function parseArgs(argv: string[]): { account?: string; json: boolean } {
-  const out: { account?: string; json: boolean } = { json: false };
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i];
-    if (a === "--json") out.json = true;
-    else if (a === "--account") out.account = argv[++i];
-    else if (a === "-h" || a === "--help") {
+  try {
+    const given = readArguments(argv, { account: { value: "a token base name" }, json: {}, help: { short: "h" } });
+    if (given.has("help")) {
       console.log("usage: gmail-accounts.ts [--account <id>] [--json]");
       process.exit(0);
-    } else {
-      console.error(`unknown argument: ${a}`);
-      process.exit(2);
     }
+    atMost(0, given.words);
+    const account = given.one("account");
+    return { json: given.has("json"), ...(account ? { account } : {}) };
+  } catch (e) {
+    if (!(e instanceof ArgumentError)) throw e;
+    console.error(e.message);
+    process.exit(2);
   }
-  return out;
 }
 
 /** Token base names: <id>.json, excluding app credentials and backups. */

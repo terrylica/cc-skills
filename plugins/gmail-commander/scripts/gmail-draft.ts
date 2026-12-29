@@ -15,7 +15,7 @@
  *     --body /path/to/body.md                 # the body text (markdown-ish; see conversion rules)
  *     --from 'Jane Doe <alias@example.com>' \
  *     [--reply-to <messageId>]                # thread as a reply to this Gmail message id
- *     [--to a@b] [--cc c@d] [--subject '…']   # required unless --reply-to supplies them
+ *     [--to a@b]... [--cc c@d]... [--subject '…']   # required unless --reply-to supplies them
  *     [--replace <draftId>]                   # delete this stale draft after creating the new one
  *     [--prune-superseded]                    # delete every earlier version this draft repeats (see LINGERING)
  *     [--html /path/to/body.html]             # AUTHORED html part (see AUTHORED HTML below)
@@ -25,6 +25,9 @@
  *     [--github-access-ok '<reason>']         # make the draft although a reader cannot open a private repo
  *     [--no-github-access-note]               # never add the access paragraph
  *     [--google-authuser EMAIL]               # Google file links open in this signed-in account (see GOOGLE ACCOUNT LINKS)
+ *
+ * Every word has to be known (`gmail-cli/lib/arguments.ts`): an extra word, an unknown flag, a flag without its value and
+ * a second value for a flag that takes one are refused before anything is read. `--flag=value` is `--flag value`.
  *
  * REPLYING TO SOMEONE (the house style): quote each passage you answer VERBATIM in its own `> `
  * block and answer it underneath. The HTML part renders every such block as a styled quotation
@@ -140,7 +143,7 @@
  * 6 private-address list unreadable · 7 --reply-to a thread that could not be checked, no draft made.
  */
 
-import { describe as describeDraft, findLingering, listDraftMeta, withoutPrivateThreads } from "./lingering-drafts.ts";
+import { describe as describeDraft, droppedLine, findLingering, listDraftMeta, withoutPrivateThreads } from "./lingering-drafts.ts";
 import {
   PRIVATE_LIST_EXIT,
   PrivateMessageError,
@@ -165,7 +168,10 @@ import {
 import { getTokenPath } from "./gmail-cli/lib/config.ts";
 import { RouteCannotError, oldDraftStays, openMcpMailbox, type McpMailbox } from "./gmail-cli/lib/google-mcp.ts";
 import { ClosedLabels } from "./gmail-cli/lib/closed-labels.ts";
-import { RouteConfigError, closedLabelsOf, routeOf } from "./gmail-cli/lib/route.ts";
+import { AddressError, addressesAsked, entriesOf } from "./gmail-cli/lib/addresses.ts";
+import { ArgumentError, atMost, readArguments, type Arguments, type Flag } from "./gmail-cli/lib/arguments.ts";
+import { DropRules, withDropHeaders } from "./gmail-cli/lib/drop-rules.ts";
+import { RouteConfigError, closedLabelsOf, dropsOf, routeOf } from "./gmail-cli/lib/route.ts";
 import { GITHUB_LOGIN, GITHUB_REPO_SLUG, prepareGithubLinks } from "./github-links.ts";
 import { bodyBlockLines, findBulletedGreetings, findListProblems, isQuoteBlock, listItemFlags, QUOTE_LINE_PATTERN } from "./body-lists.ts";
 import { addGoogleAuthuser, GOOGLE_AUTHUSER_EMAIL } from "./google-authuser.ts";
@@ -187,6 +193,8 @@ interface Args {
   // honest type. Latent since the file was written; surfaced 2026-07-29.
   to?: string | undefined;
   cc?: string | undefined;
+  /** Each `--to` and `--cc` as it was given, to be checked one by one. */
+  recipients: Array<{ flag: string; value: string }>;
   subject?: string | undefined;
   replace?: string | undefined;
   /** Delete every earlier version of this draft that the lingering check finds. */
@@ -207,40 +215,67 @@ interface Args {
 }
 
 export const USAGE =
-  "usage: gmail-draft.ts --account <tokenbase> --body <file> --from '<Name <addr>>' [--reply-to <msgId>] [--to …] [--cc …]... [--subject …] [--replace <draftId>] [--prune-superseded] [--html <file.html>] [--attach <file>]... [--github-repo <owner/repo>] [--github-reader <login>]... [--github-access-ok '<reason>'] [--no-github-access-note] [--google-authuser <email>]";
+  "usage: gmail-draft.ts --account <tokenbase> --body <file> --from '<Name <addr>>' [--reply-to <msgId>] [--to …]... [--cc …]... [--subject …] [--replace <draftId>] [--prune-superseded] [--html <file.html>] [--attach <file>]... [--github-repo <owner/repo>] [--github-reader <login>]... [--github-access-ok '<reason>'] [--no-github-access-note] [--google-authuser <email>]";
 
-/** Parse the command line. Throws with USAGE when a required flag is missing (main prints it and exits 1). */
+const FLAGS: Record<string, Flag> = {
+  account: { value: "a token base name" },
+  body: { value: "a file path" },
+  from: { value: "an address" },
+  "reply-to": { value: "a message id" },
+  to: { value: "an address", many: true },
+  cc: { value: "an address", many: true },
+  subject: { value: "a text" },
+  replace: { value: "a draft id" },
+  "prune-superseded": {},
+  html: { value: "a file path" },
+  attach: { value: "a file path", many: true },
+  "github-repo": { value: "OWNER/REPO" },
+  "github-reader": { value: "a GitHub login", many: true },
+  "github-access-ok": { value: "a reason" },
+  "no-github-access-note": {},
+  "google-authuser": { value: "an email address", many: true },
+};
+
+/** Parse the command line. Throws with USAGE when a word is not known or a required flag is missing (main prints it and exits 1). */
 export function parseArgs(argv: string[] = process.argv): Args {
-  const get = (name: string): string | undefined => {
-    const i = argv.indexOf(`--${name}`);
-    return i >= 0 ? argv[i + 1] : undefined;
-  };
-  const account = get("account") ?? process.env.GMAIL_DRAFT_ACCOUNT;
-  const body = get("body");
-  const from = get("from");
+  let given: Arguments;
+  try {
+    given = readArguments(argv.slice(2), FLAGS);
+    atMost(0, given.words);
+  } catch (e) {
+    throw e instanceof ArgumentError ? new Error(`REFUSED: ${e.message}. No draft was made.\n${USAGE}`) : e;
+  }
+  const account = given.one("account") ?? process.env.GMAIL_DRAFT_ACCOUNT;
+  const body = given.one("body");
+  const from = given.one("from");
   if (!account || !body || !from) throw new Error(USAGE);
-  const repeated = (flag: string, what: string): string[] =>
-    argv.flatMap((a, i) => {
-      if (a !== `--${flag}`) return [];
-      const value = argv[i + 1];
-      if (!value || value.startsWith("--")) throw new Error(`--${flag} needs ${what}\n${USAGE}`);
-      return [value];
-    });
-  const attach = repeated("attach", "a file path");
-  const githubReaders = [...new Set(repeated("github-reader", "a GitHub login"))];
+  const githubReaders = [...new Set(given.all("github-reader"))];
   const badLogin = githubReaders.find((l) => !GITHUB_LOGIN.test(l));
   if (badLogin !== undefined) throw new Error(`--github-reader ${JSON.stringify(badLogin)} is not a GitHub login\n${USAGE}`);
-  const githubRepo = repeated("github-repo", "OWNER/REPO").at(-1);
+  const githubRepo = given.one("github-repo");
   if (githubRepo !== undefined && !GITHUB_REPO_SLUG.test(githubRepo)) throw new Error(`--github-repo ${JSON.stringify(githubRepo)} is not OWNER/REPO\n${USAGE}`);
-  const githubAccessOk = repeated("github-access-ok", "a reason").at(-1);
-  const authusers = [...new Set(repeated("google-authuser", "an email address"))];
+  const authusers = [...new Set(given.all("google-authuser"))];
   if (authusers.length > 1) throw new Error(`--google-authuser was given different addresses (${authusers.join(", ")}); a link opens in one account\n${USAGE}`);
   const googleAuthuser = authusers[0];
   if (googleAuthuser !== undefined && !GOOGLE_AUTHUSER_EMAIL.test(googleAuthuser)) throw new Error(`--google-authuser ${JSON.stringify(googleAuthuser)} is not an email address\n${USAGE}`);
   return {
-    account, body, from, replyTo: get("reply-to"), to: get("to"), cc: repeated("cc", "an address").join(", ") || undefined, subject: get("subject"), replace: get("replace"),
-    pruneSuperseded: argv.includes("--prune-superseded"), html: get("html"), attach,
-    githubRepo, githubReaders, githubAccessOk, noGithubAccessNote: argv.includes("--no-github-access-note"), googleAuthuser,
+    account,
+    body,
+    from,
+    replyTo: given.one("reply-to"),
+    to: given.all("to").join(", ") || undefined,
+    cc: given.all("cc").join(", ") || undefined,
+    recipients: ["to", "cc"].flatMap((flag) => given.all(flag).map((value) => ({ flag: `--${flag}`, value }))),
+    subject: given.one("subject"),
+    replace: given.one("replace"),
+    pruneSuperseded: given.has("prune-superseded"),
+    html: given.one("html"),
+    attach: given.all("attach"),
+    githubRepo,
+    githubReaders,
+    githubAccessOk: given.one("github-access-ok"),
+    noGithubAccessNote: given.has("no-github-access-note"),
+    googleAuthuser,
   };
 }
 
@@ -411,7 +446,8 @@ export async function connect(account: string, list: PrivateAddresses | null): P
   }
   const call: Call = (path, method, body) => api(at, path, method, body);
   const names = closedLabelsOf(account);
-  return { call, source: restThreadSource(call, names.length > 0 ? new ClosedLabels(names, labelAnswers(call)) : undefined) };
+  const drops = dropsOf(account);
+  return { call, source: restThreadSource(call, names.length > 0 ? new ClosedLabels(names, labelAnswers(call)) : undefined, drops && new DropRules(drops)) };
 }
 
 // ── body conversion ──
@@ -1117,27 +1153,10 @@ export function encodeHeaderValueAsRfc2047EncodedWordIfNonAscii(headerValue: str
  */
 const RFC5322_SPECIALS = /[()<>[\]:;@\\,."]/;
 
-/** Split an address list on the commas that separate mailboxes, not those inside quotes or `<…>`. */
-export function splitAddressList(value: string): string[] {
-  const out: string[] = [];
-  let current = "", inQuote = false, inAngle = false;
-  for (let i = 0; i < value.length; i++) {
-    const c = value[i];
-    if (inQuote && c === "\\" && i + 1 < value.length) { current += c + value[++i]; continue; }
-    if (c === '"' && !inAngle) inQuote = !inQuote;
-    else if (c === "<" && !inQuote) inAngle = true;
-    else if (c === ">" && !inQuote) inAngle = false;
-    else if (c === "," && !inQuote && !inAngle) { out.push(current.trim()); current = ""; continue; }
-    current += c;
-  }
-  out.push(current.trim());
-  return out.filter(Boolean);
-}
-
 /**
  * Write every mailbox of an address header so its display name is valid RFC 5322: a name holding a
  * special (a period, a comma) is put in quotes, with backslash and `"` escaped; names already quoted, plain
- * names and bare addresses are left as they are.
+ * names and bare addresses are left as they are. A comment behind an address is left out.
  *
  * Why (2026-11-28): `From: Dr. Example W. Name Inc. <…@gmail.com>` sent through smtp.gmail.com left
  * WITHOUT a DKIM signature, and gmail.com receivers rejected it, "550 5.7.30 Your email has been blocked
@@ -1145,12 +1164,9 @@ export function splitAddressList(value: string): string[] {
  * (`d=gmail.com`) and passed dkim, spf and dmarc.
  */
 export function formatAddressHeader(value: string): string {
-  return splitAddressList(value)
-    .map((mailbox) => {
-      const m = mailbox.match(/^(.*?)\s*<([^<>]*)>$/s);
-      if (!m) return mailbox;
-      const name = m[1].trim();
-      const addr = m[2].trim();
+  return entriesOf(value)
+    .map(({ name, address: addr }) => {
+      if (name === undefined) return addr;
       if (!name) return `<${addr}>`;
       if (/^"(?:[^"\\]|\\.)*"$/.test(name) || !RFC5322_SPECIALS.test(name)) return `${name} <${addr}>`;
       return `"${name.replace(/[\\"]/g, (c) => `\\${c}`)}" <${addr}>`;
@@ -1532,7 +1548,7 @@ const brief = (d: { id: string; subject: string }) => ({ id: d.id, subject: d.su
 if (import.meta.main) {
   // A fault of the route (its setting, the day's limit, something Google cannot do) is one sentence, not a trace.
   process.on("uncaughtException", (e) => {
-    const plain = e instanceof RunStoppedError || e instanceof RouteCannotError || e instanceof RouteConfigError;
+    const plain = e instanceof RunStoppedError || e instanceof RouteCannotError || e instanceof RouteConfigError || e instanceof AddressError;
     const refused = e instanceof PrivateMessageError || e instanceof UncheckedThreadError || e instanceof ClosedLabelsError || e instanceof ApprovalNeededError; // --replace of a draft that may not be read
     console.error(plain || refused ? e.message : e);
     process.exit(refused ? e.exitCode : 1);
@@ -1546,6 +1562,8 @@ if (import.meta.main) {
   let googleAuthuser: { email: string; links: number } | null = null;
   try {
     args = parseArgs();
+    // Before anything is asked or made: a recipient that is not certain ends it here.
+    for (const { flag, value } of [...args.recipients, { flag: "--from", value: args.from }]) addressesAsked(flag, value, formatAddressHeader);
     let rawBody = await Bun.file(args.body).text();
     // Google account step: Google web-app links open in the --google-authuser account (not with --html, which is verbatim).
     if (args.googleAuthuser !== undefined) {
@@ -1594,18 +1612,17 @@ if (import.meta.main) {
   let inheritedTo: string | undefined;
   if (args.replyTo) {
     // Refuse to reply into a private thread, decided from its metadata before the parent is read.
-    try {
-      await assertMessageNotPrivate(source, args.replyTo, privateList, checks);
-    } catch (e) {
+    const refused = (e: unknown): never => {
       if (!(e instanceof PrivateMessageError || e instanceof UncheckedThreadError)) throw e;
       console.error(e.message);
       process.exit(e.exitCode);
-    }
+    };
+    await assertMessageNotPrivate(source, args.replyTo, privateList, checks).catch(refused);
     const m = await call(
-      `messages/${args.replyTo}?format=metadata&metadataHeaders=Message-ID&metadataHeaders=References&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=Reply-To`,
+      `messages/${args.replyTo}?format=metadata&${withDropHeaders(["Message-ID", "References", "Subject", "From", "Reply-To"], source.drops).map((h) => `metadataHeaders=${h}`).join("&")}`,
     );
     const hs = Object.fromEntries(((m.payload as { headers: Array<{ name: string; value: string }> }).headers ?? []).map((h) => [h.name.toLowerCase(), h.value]));
-    await assertStillOpen(source, m, privateList);
+    await assertStillOpen(source, m, privateList).catch(refused);
     threadId = m.threadId as string;
     mailbox?.answering(args.replyTo);
     inReplyTo = hs["message-id"];
@@ -1619,9 +1636,11 @@ if (import.meta.main) {
   if (!subject) throw new Error("no --subject and no --reply-to to derive it from");
 
   const to = args.to ?? inheritedTo;
+  if (inheritedTo && !args.to) addressesAsked("the message that is answered (pass --to)", inheritedTo, formatAddressHeader);
   if (!to && !args.cc) {
     throw new Error("draft would have no recipient: pass --to (or --cc), or --reply-to a message whose sender can be inherited");
   }
+  if (!to) console.error("NOTE: this draft has no recipient in To, only in Cc.");
 
   const mime = buildMime(
     {
@@ -1730,7 +1749,7 @@ if (import.meta.main) {
   let related: ReturnType<typeof findLingering>["related"] = [];
   let lingeringError: string | null = null;
   try {
-    const all = await listDraftMeta(call, 8, privateList);
+    const all = await listDraftMeta(call, 8, privateList, source.drops);
     // Compare the draft as Gmail STORED it, not as it was asked for: Gmail rewrites a From that is
     // not one of the account's send-as aliases to the account's own address (measured 2026-11-21),
     // and the earlier versions were stored the same way.
@@ -1740,7 +1759,9 @@ if (import.meta.main) {
     const raw = findLingering(stored, all.filter((d) => d.id !== args.replace));
     // Only drafts outside private threads are ever printed or deleted; the rest are counted.
     const found = { superseded: await withoutPrivateThreads(raw.superseded, screenThreads), related: await withoutPrivateThreads(raw.related, screenThreads) };
-    const withheld = all.filter((d) => d.private && d.id !== stored.id).length + raw.superseded.length - found.superseded.length + raw.related.length - found.related.length;
+    const dropped = all.filter((d) => d.dropped && d.id !== stored.id).length;
+    if (dropped > 0) console.error(droppedLine(dropped) + " They are neither listed nor pruned here.");
+    const withheld = all.filter((d) => d.private && !d.dropped && d.id !== stored.id).length + raw.superseded.length - found.superseded.length + raw.related.length - found.related.length;
     if (withheld > 0) console.error(withheldLine(withheld, "draft", !!source.closed) + " They are neither listed nor pruned here.");
     related = found.related;
     if (args.pruneSuperseded && mailbox) {
@@ -1751,7 +1772,7 @@ if (import.meta.main) {
         await call(`drafts/${d.id}`, "DELETE");
         pruned.push(d.id);
       }
-      const left = new Set((await listDraftMeta(call, 8, privateList)).map((d) => d.id));
+      const left = new Set((await listDraftMeta(call, 8, privateList, source.drops)).map((d) => d.id));
       superseded = found.superseded.filter((d) => left.has(d.id));
     } else {
       superseded = found.superseded;

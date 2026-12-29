@@ -39,6 +39,9 @@ import {
 import { clientThreadSource, exportEmails, listEmails, messageExists, readEmail, searchEmails } from "./gmail.ts";
 import { readEmailWithImages } from "./gmail-images.ts";
 import { createDraft, listDrafts } from "./gmail-drafts.ts";
+import { withoutStandardSettings } from "../../testing/no-settings.ts";
+
+withoutStandardSettings();
 
 const OWNER_ONLY = "owner@example.com";
 const threadIsPrivate = async (src: ThreadSource, thread: string, l: PrivateAddresses) => (await privateThreads(src, [thread], l)).has(thread);
@@ -955,4 +958,14 @@ describe("the reply line", () => {
     const { payloads: _drop, ...noText } = restThreadSource(async (path) => (path.includes("format=metadata") ? meta : { messages: [{ id: "x", snippet: "fine" }] }));
     expect(await threadIsPrivate(noText as ThreadSource, "t1", noAi)).toBe(true);
   });
+});
+
+test("an address with an apostrophe is found whole, however it is written, and is not its own end", () => {
+  const [oneil, neil] = ["o'neil@example.com", "neil@example.com"].map((a) => parsePrivateAddresses(a));
+  const from = (value: string) => [{ name: "From", value }, { name: "To", value: "me@example.org" }];
+  const headers = ["o'neil@example.com", "Ann O'Neil <O'Neil@example.com>", "'o'neil@example.com'"];
+  expect(headers.map((v) => [v, headersArePrivate(from(v), oneil!), headersArePrivate(from(v), neil!)])).toEqual(headers.map((v) => [v, true, false]));
+  const texts = ["ask o'neil@example.com.", "o&apos;neil@example.com", "mailto:o%27neil@example.com", "o<b>'neil</b>@example.com", "'o'neil@example.com'"];
+  expect(texts.map((t) => [t, textIsPrivate(t, oneil!)])).toEqual(texts.map((t) => [t, true]));
+  expect(textIsPrivate("ask o'neil@example.com", neil!)).toBe(false);
 });

@@ -16,6 +16,9 @@ import { ClosedLabelsError, PRIVATE_ADDRESSES_ENV, PrivateMessageError, loadPriv
 import { ROUTES_ENV, RouteConfigError, anySpecialAccount, closedLabelsOf, dayLimitOf, routeOf } from "./gmail-cli/lib/route.ts";
 import { VerdictStore } from "./gmail-cli/lib/verdict-store.ts";
 import { startFakeGmail, type Msg } from "./testing/fake-gmail.ts";
+import { withoutStandardSettings } from "./testing/no-settings.ts";
+
+withoutStandardSettings();
 
 const CLOSED = "Owner only";
 const SECRET = "Quiet matter";

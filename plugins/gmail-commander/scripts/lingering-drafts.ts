@@ -30,12 +30,16 @@
  * new email to an assistant (review finding, 2026-11-21).
  */
 
+import type { DropRules } from "./gmail-cli/lib/drop-rules.ts";
+import { mailboxes } from "./gmail-cli/lib/addresses.ts";
 import { SCREEN_HEADERS, headersArePrivate, withInternalDate, type MessageRef, type PrivateAddresses } from "./gmail-cli/lib/private-addresses.ts";
 
 /** What the checks need to know about one draft. `date` is Gmail's internalDate in ms, or the Date header where a connection gives no internalDate for drafts. */
 export interface DraftMeta {
   /** Its own headers name a private address: never compared with, reported or flagged. */
   private?: boolean;
+  /** From or to an address on the drop list of the account: kept out in the same way (`private` is set too), but counted by itself. */
+  dropped?: boolean;
   id: string;
   /** The id of the version these headers are from; an edited draft gets a new one. */
   messageId?: string | undefined;
@@ -63,7 +67,9 @@ export const isReply = (subject: string): boolean => REPLY_PREFIX.test(untallied
 
 /** Every email address in a header value, lowercased (`Name <a@b>, c@d` → {a@b, c@d}). */
 export function addresses(header: string): Set<string> {
-  return new Set((header.match(/[^\s<>,;:"'()[\]]+@[^\s<>,;:"'()[\]]+/g) ?? []).map((a) => a.toLowerCase()));
+  const { addresses: read, unread } = mailboxes(header);
+  // In an entry that is not clearly one address, whatever looks like one: a comparison may find too much, not too little.
+  return new Set([...read, ...unread.flatMap((entry) => entry.match(/[^\s<>,;:"()[\]]+@[^\s<>,;:"'()[\]]+/g) ?? [])].map((a) => a.toLowerCase()));
 }
 
 const sender = (d: DraftMeta): string => [...addresses(d.from)][0] ?? "";
@@ -160,7 +166,7 @@ export async function auditScreened(everyDraft: DraftMeta[], keep: Set<string>, 
   const shown = new Set([...open, ...(await withoutPrivateThreads(rest, screen))].map((d) => d.id));
   const superseded = audit.superseded.filter((x) => shown.has(x.draft.id) && shown.has(x.by.id));
   const outOfPlay = audit.outOfPlay.filter((d) => shown.has(d.id));
-  const withheld = drafts.filter((d) => d.private).length + audit.superseded.length - superseded.length + audit.outOfPlay.length - outOfPlay.length;
+  const withheld = drafts.filter((d) => d.private && !d.dropped).length + audit.superseded.length - superseded.length + audit.outOfPlay.length - outOfPlay.length;
   return { ...audit, superseded, outOfPlay, withheld };
 }
 
@@ -170,7 +176,7 @@ export const MAX_DRAFTS_SCANNED = 500;
 const MAX_DRAFT_PAGES = 10;
 
 /** List every draft (paged) with the headers the checks need. Throws when Gmail cannot be read. */
-export async function listDraftMeta(api: Api, concurrency = 8, privateList: PrivateAddresses | null = null): Promise<DraftMeta[]> {
+export async function listDraftMeta(api: Api, concurrency = 8, privateList: PrivateAddresses | null = null, drops?: DropRules): Promise<DraftMeta[]> {
   const ids: string[] = [];
   let pages = 0;
   let pageToken: string | undefined;
@@ -194,12 +200,19 @@ export async function listDraftMeta(api: Api, concurrency = 8, privateList: Priv
       const raw = m.payload?.headers ?? [];
       const h = Object.fromEntries(raw.map((x) => [x.name.toLowerCase(), x.value]));
       const meta: DraftMeta = { id: d.id as string, messageId: m.id, threadId: m.threadId, from: h.from ?? "", to: h.to ?? "", cc: h.cc ?? "", subject: h.subject ?? "", date: Number(m.internalDate) || Date.parse(h.date ?? "") || 0 };
+      // Before the private-address check, which takes missing headers for private: nobody knows what this draft is.
+      const verdict = drops?.judge(m);
+      if (verdict === "unchecked") throw new Error("the headers of a draft are missing or cannot be read, so it could not be checked for this account's drop list");
       if (headersArePrivate(raw.length ? withInternalDate(raw, m.internalDate) : raw, privateList)) meta.private = true;
+      else if (verdict === "dropped") meta.private = meta.dropped = true;
       out.push(meta);
     }
   }
   return out;
 }
+
+/** The line about the drafts that the drop list kept out. */
+export const droppedLine = (n: number): string => `${n} draft${n === 1 ? "" : "s"} left out: from or to an address on this account's drop list.`;
 
 /** One line per draft for a person to read: id, date, recipients, subject. */
 export function describe(d: DraftMeta): string {

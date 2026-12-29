@@ -14,6 +14,9 @@ import { McpMailbox } from "./gmail-cli/lib/google-mcp.ts";
 import { PRIVATE_ADDRESSES_ENV, loadPrivateAddresses, screenThreads } from "./gmail-cli/lib/private-addresses.ts";
 import { limitWithoutWaiting } from "./testing/fake-google-mcp.ts";
 import { startFakeGmail, type Msg } from "./testing/fake-gmail.ts";
+import { withoutStandardSettings } from "./testing/no-settings.ts";
+
+withoutStandardSettings();
 
 const AT = Date.parse("2026-12-20T12:00:00Z");
 const g = startFakeGmail({ subject: "Lunch", date: AT });

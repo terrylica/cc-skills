@@ -963,7 +963,7 @@ describe("GitHub flags: --github-repo, --github-reader, --github-access-ok, --no
   });
 });
 
-import { formatAddressHeader, splitAddressList } from "./gmail-draft.ts";
+import { formatAddressHeader } from "./gmail-draft.ts";
 
 describe("address headers: a display name with RFC 5322 specials is quoted (2026-11-28, unsigned mail was rejected 550 5.7.30)", () => {
   test("a name with periods is quoted; the address is untouched", () => {
@@ -977,12 +977,7 @@ describe("address headers: a display name with RFC 5322 specials is quoted (2026
     expect(formatAddressHeader("")).toBe("");
   });
   test("a comma inside quotes does not split the list; each mailbox is fixed on its own", () => {
-    expect(splitAddressList('"Doe, Jane" <jane@example.com>, J. Roe <roe@example.com>,bob@example.com')).toEqual([
-      '"Doe, Jane" <jane@example.com>',
-      "J. Roe <roe@example.com>",
-      "bob@example.com",
-    ]);
-    expect(formatAddressHeader('"Doe, Jane" <jane@example.com>, J. Roe <roe@example.com>')).toBe('"Doe, Jane" <jane@example.com>, "J. Roe" <roe@example.com>');
+    expect(formatAddressHeader('"Doe, Jane" <jane@example.com>, J. Roe <roe@example.com>,bob@example.com')).toBe('"Doe, Jane" <jane@example.com>, "J. Roe" <roe@example.com>, bob@example.com');
   });
   test("a quote or backslash inside a name that needs quoting is escaped", () => {
     expect(formatAddressHeader('Jo "JJ" Doe. <jo@example.com>')).toBe('"Jo \\"JJ\\" Doe." <jo@example.com>');

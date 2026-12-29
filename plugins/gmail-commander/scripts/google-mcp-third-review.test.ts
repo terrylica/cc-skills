@@ -13,6 +13,9 @@ import { parsePrivateAddresses, screenThreads } from "./gmail-cli/lib/private-ad
 import { ROUTES_ENV, routeOf } from "./gmail-cli/lib/route.ts";
 import { limitWithoutWaiting } from "./testing/fake-google-mcp.ts";
 import { startFakeGmail, type Msg } from "./testing/fake-gmail.ts";
+import { withoutStandardSettings } from "./testing/no-settings.ts";
+
+withoutStandardSettings();
 
 const BOSS = "boss@example.com";
 const g = startFakeGmail({ subject: "Lunch", date: Date.parse("2026-12-20T12:00:00Z") });

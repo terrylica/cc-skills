@@ -8,7 +8,6 @@
  * - GMAIL_OP_VAULT: 1Password vault (optional, default: Employee)
  */
 
-import { parseArgs } from "node:util";
 import {
   createGmailClient,
   listEmails,
@@ -28,7 +27,10 @@ import {
   CANNOT_DOWNLOAD,
   mailboxOf,
   incompleteOf,
+  threadSourceOf,
 } from "./lib/index.ts";
+import { ArgumentError, atMost, readArguments, type Flag } from "./lib/arguments.ts";
+import { approve } from "./lib/approval.ts";
 import type { SavedImage, SavedAttachment } from "./lib/types.ts";
 import { ApprovalNeededError, ClosedLabelsError, IncompleteAnswerError, PrivateListError, UNCHECKED_EXIT, PrivateMessageError, UncheckedThreadError, httpReason, loadPrivateAddresses, probeMessageId } from "./lib/private-addresses.ts";
 
@@ -107,17 +109,21 @@ function formatError(error: unknown): string {
 /** Exit code when mail is shown, or none is, and it is not certain that this is all. */
 const INCOMPLETE_EXIT = 8;
 
-/** Print a list. One that may not be complete says so in every form: a line, `complete: false` around the JSON, the exit code. */
-function printList(client: object, results: unknown[], asJson: boolean, print: () => void): void {
+/**
+ * Print a list. One that may not be complete says so in every form: a line, `complete: false` around the JSON, the exit
+ * code. What the drop rules left out is said in the same places, but it is no doubt about the list, so the exit code stays.
+ */
+function printList(client: Awaited<ReturnType<typeof createGmailClient>>, results: unknown[], asJson: boolean, print: () => void, noun = "message"): void {
+  const left = threadSourceOf(client).drops?.leftOut(noun);
   const why = incompleteOf(client);
   if (why) process.exitCode = INCOMPLETE_EXIT;
   if (asJson) {
-    printJson(why ? { complete: false, why, results } : results);
-    if (why) console.error(why);
+    printJson(why || left ? { ...(why ? { complete: false, why } : {}), ...(left ? { left_out: left } : {}), results } : results);
+    for (const line of [left?.why, why]) if (line) console.error(line);
     return;
   }
   print();
-  if (why) console.log(why);
+  for (const line of [left?.why, why]) if (line) console.log(line);
 }
 
 const USAGE = `
@@ -128,6 +134,9 @@ USAGE:
 
 COMMANDS:
   auth              Complete browser consent for GMAIL_OP_UUID (or confirm its token works)
+  approve [query]   Show Google's question whether an agent may read this mail, to a
+                    person at a terminal, and pass on their answer. Only for accounts
+                    on Google's connection; see APPROVAL
   list              List recent emails
   search <query>    Search emails using Gmail query syntax
   read <id>         Read a specific email with full body
@@ -145,6 +154,9 @@ COMMANDS:
                     Message-ID, and real ones are not guessable.
 
 OPTIONS:
+  Every word has to be known: an extra word, an unknown flag, a flag that the command
+  does not use, a flag without its value and a second value for a flag that takes one
+  end the program before anything is asked. --flag=value is the same as --flag value.
   -n, --number      Number of emails to fetch (default: 10)
   -l, --label       Filter by label (can be used multiple times)
   -q, --query       Search query (for export command)
@@ -154,7 +166,7 @@ OPTIONS:
   --image-dir       Custom output directory for images (implies --save-images)
   --save-attachments Download real file attachments (PDF, docx, …) to disk (for read command)
   --attachment-dir  Custom output directory for attachments (implies --save-attachments)
-  --to              Recipient email (for draft/draft-update)
+  --to              Recipients, with a comma between two: name@example.com or Name <name@example.com> (for draft/draft-update)
   --from            Sender alias (for draft/draft-update, auto-detected if replying)
   --subject         Email subject (for draft/draft-update)
   --body            Email body (for draft/draft-update) — mutually exclusive with --body-file
@@ -208,6 +220,15 @@ TWO ROUTES:
   Google allows 5,000 requests a day, or what gmail-routes.json names for the
   account; the CLI stops before that and says so.
 
+APPROVAL:
+  On a Workspace account Google can want a person's approval before an agent reads
+  mail from outside. The other commands never ask; they end with exit 7. The owner
+  runs "gmail approve" in a terminal of their own. It shows Google's text and all
+  of Google's choices, and takes the answer from the keyboard only, with four
+  letters that change each time. It does not start in the shell of an agent.
+  At the end it says which lasting choices Google confirmed. A query names the mail
+  to ask about; without one it is the newest.
+
 CLOSED LABELS:
   gmail-routes.json can also name labels that close mail, for either route:
   { "<GMAIL_OP_UUID>": { "route": "direct", "closed_labels": ["Owner only"] } }.
@@ -217,8 +238,23 @@ CLOSED LABELS:
   not in the mailbox, or labels cannot be read, nothing of the account is shown
   (exit 7).
 
+DROP LIST:
+  { "<GMAIL_OP_UUID>": { "route": "direct",
+      "drop": { "from": ["news@example.com"], "to": ["team@example.org"] } } }
+  Single messages from (From) or to (To, Cc, Bcc) such an address are left out,
+  not their conversation. A list says how many, and with --json it is then
+  {"left_out": {"dropped": N, "unchecked": N, "why": ...}, "results": [...]}. read
+  and draft --reply-to refuse such a message with exit 5. Mail that names the
+  address only in a delivery header is not recognised.
+
+FOLDER LIMIT:
+  { "<GMAIL_OP_UUID>": { "route": "direct", "folders": ["~/projects/office"] } }
+  The account works only when the program is started inside one of these folders,
+  compared by the real path. Anywhere else it exits 1 and asks Gmail nothing.
+  Write each folder in full or with ~/, without ".."; each has to exist.
+
 EXIT CODES:
-  0 ok · 1 error · 2 usage (exists) · 5 refused: private message · 6 private-address list unreadable
+  0 ok · 1 error · 2 usage (exists) · 5 refused: private message, or on the drop list · 6 private-address list unreadable
   7 not shown: the thread, or the account's closed labels, could not be checked, or
     Google wants a person's approval first
   8 the list is shown, but may not be complete: something could not be checked, or
@@ -227,12 +263,17 @@ EXIT CODES:
     answer is then {"complete": false, "why": ..., "results": [...]} instead of a
     plain array. Never report it as "nothing found". In gmail-routes.json such an account says "mailbox": "personal" or
     "mailbox": "workspace". Only the lists of a personal one can be complete; those
-    of a Workspace account, or of one that does not say it, always end this way.
+    of a Workspace account, or of one that does not say it, end this way. For a
+    Workspace account a person can write "lists_complete_until": "YYYY-MM-DD", once
+    a test has shown that nothing is missing; it counts for at most 90 days.
 
 ENVIRONMENT:
   GMAIL_OP_UUID     1Password item UUID for OAuth credentials (required)
   GMAIL_OP_VAULT    1Password vault (default: Employee)
-  GMAIL_ROUTES_FILE Another routes file than ~/.claude/tools/gmail-routes.json
+  GMAIL_ROUTES_FILE A second routes file, for a deployment. For an account that it
+                    names, its route counts; what the standard file closes stays closed
+  GMAIL_PRIVATE_ADDRESSES_FILE
+                    A second private-address list that counts beside the standard one
   GMAIL_ALLOW_BROWSER_CONSENT
                     Set to 1 to let a non-interactive process (stdin not a terminal)
                     open the consent page. Without it, such a process exits 1 with
@@ -271,46 +312,81 @@ GMAIL SEARCH SYNTAX:
   has:attachment             Has attachment
 `;
 
-async function main() {
-  const { values, positionals } = parseArgs({
-    allowPositionals: true,
-    options: {
-      number: { type: "string", short: "n", default: "10" },
-      label: { type: "string", short: "l", multiple: true },
-      query: { type: "string", short: "q" },
-      output: { type: "string", short: "o" },
-      json: { type: "boolean", default: false },
-      "save-images": { type: "boolean", default: false },
-      "image-dir": { type: "string" },
-      "save-attachments": { type: "boolean", default: false },
-      "attachment-dir": { type: "string" },
-      help: { type: "boolean", short: "h" },
-      to: { type: "string" },
-      from: { type: "string" },
-      subject: { type: "string" },
-      body: { type: "string" },
-      "body-file": { type: "string" },
-      attach: { type: "string", multiple: true },
-      "reply-to": { type: "string" },
-      "message-id": { type: "string" },
-    },
-  });
+const FLAGS: Record<string, Flag> = {
+  number: { short: "n", value: "a whole number from 1 up" },
+  label: { short: "l", value: "a label", many: true },
+  query: { short: "q", value: "a search" },
+  output: { short: "o", value: "a file path" },
+  json: {},
+  "save-images": {},
+  "image-dir": { value: "a folder" },
+  "save-attachments": {},
+  "attachment-dir": { value: "a folder" },
+  help: { short: "h" },
+  to: { value: "the recipients, with a comma between two addresses" },
+  from: { value: "an address" },
+  subject: { value: "a text" },
+  body: { value: "a text" },
+  "body-file": { value: "a file path" },
+  attach: { value: "a file path", many: true },
+  "reply-to": { value: "a message ID" },
+  "message-id": { value: "a Message-ID" },
+};
+const DRAFT = ["to", "from", "subject", "body", "body-file", "attach", "reply-to"];
+/** How many words follow a command, and which flags it uses beside --json and --help. Anything else would be ignored, so it is refused. */
+const COMMANDS: Record<string, { words: number; flags: string[] }> = {
+  auth: { words: 0, flags: [] },
+  approve: { words: Number.POSITIVE_INFINITY, flags: [] },
+  list: { words: 0, flags: ["number", "label"] },
+  // Words without quotes around them are one search.
+  search: { words: Number.POSITIVE_INFINITY, flags: ["number"] },
+  read: { words: 1, flags: ["save-images", "image-dir", "save-attachments", "attachment-dir"] },
+  export: { words: 0, flags: ["query", "output", "number"] },
+  draft: { words: 0, flags: DRAFT },
+  drafts: { words: 0, flags: ["number"] },
+  "draft-delete": { words: 1, flags: [] },
+  "draft-update": { words: 1, flags: DRAFT },
+  exists: { words: 0, flags: ["message-id", "label"] },
+};
 
-  if (values.help || positionals.length === 0) {
+/** The command line, or an ArgumentError before anything is read or asked. */
+function commandLine(argv: string[]) {
+  const values = readArguments(argv, FLAGS);
+  const [command, ...args] = values.words;
+  if (command === undefined || values.has("help")) return undefined;
+  const uses = Object.hasOwn(COMMANDS, command) ? COMMANDS[command] : undefined;
+  if (!uses) throw new ArgumentError(`unknown command ${JSON.stringify(command)}; it is one of ${Object.keys(COMMANDS).join(", ")}`);
+  const useless = values.given.find((name) => name !== "json" && !uses.flags.includes(name));
+  if (useless) throw new ArgumentError(`--${useless} does nothing for "${command}"${uses.flags.length > 0 ? `, which takes --${uses.flags.join(", --")}` : ""}`);
+  atMost(uses.words, args);
+  const number = values.one("number") ?? "10";
+  if (!/^[1-9]\d*$/.test(number)) throw new ArgumentError(`--number needs a whole number from 1 up, not ${JSON.stringify(number)}`);
+  return { command, args, values, maxResults: Number(number), asJson: values.has("json") };
+}
+
+async function main() {
+  const argv = process.argv.slice(2);
+  let line: ReturnType<typeof commandLine>;
+  try {
+    line = commandLine(argv);
+  } catch (e) {
+    if (!(e instanceof ArgumentError)) throw e;
+    console.error(`Error: ${e.message}. Nothing was done; "gmail --help" shows every command and flag.`);
+    process.exit(argv[0] === "exists" ? 2 : 1);
+  }
+  if (!line) {
     console.log(USAGE);
     process.exit(0);
   }
-
-  const [command, ...args] = positionals;
-  const maxResults = parseInt(values.number!, 10);
-  const asJson = values.json;
+  const { command, args, values, maxResults, asJson } = line;
 
   try {
+    if (command === "approve") return await approve(args.join(" "));
     // Private addresses: a list file that exists but cannot be read or parsed refuses every command
     // that could show mail, before the token is touched. Each read path also screens on its own.
     if (command !== "auth" && command !== "draft-delete") loadPrivateAddresses();
     // The probe's argument is checked before the token is touched.
-    if (command === "exists" && !probeMessageId(values["message-id"] ?? "")) {
+    if (command === "exists" && !probeMessageId(values.one("message-id") ?? "")) {
       console.error("Error: exists needs --message-id <local@domain> (angle brackets optional)");
       process.exit(2);
     }
@@ -333,7 +409,7 @@ async function main() {
       case "list": {
         const emails = await listEmails(client, {
           maxResults,
-          ...(values.label ? { labelIds: values.label } : {}),
+          ...(values.has("label") ? { labelIds: values.all("label") } : {}),
         });
         printList(client, emails, asJson, () => printEmails(emails));
         break;
@@ -356,10 +432,10 @@ async function main() {
           console.error("Error: Message ID required");
           process.exit(1);
         }
-        const shouldSaveImages = values["save-images"] || !!values["image-dir"];
-        const imageDir = values["image-dir"];
-        const shouldSaveAttachments = values["save-attachments"] || !!values["attachment-dir"];
-        const attachmentDir = values["attachment-dir"];
+        const shouldSaveImages = values.has("save-images") || values.has("image-dir");
+        const imageDir = values.one("image-dir");
+        const shouldSaveAttachments = values.has("save-attachments") || values.has("attachment-dir");
+        const attachmentDir = values.one("attachment-dir");
         if (mailboxOf(client) && (shouldSaveImages || shouldSaveAttachments)) throw CANNOT_DOWNLOAD();
 
         const result = await readEmailWithImages(client, messageId, {
@@ -399,8 +475,8 @@ async function main() {
       }
 
       case "export": {
-        const query = values.query ?? "label:inbox";
-        const outputPath = values.output ?? "emails.json";
+        const query = values.one("query") ?? "label:inbox";
+        const outputPath = values.one("output") ?? "emails.json";
         console.error(`Exporting emails matching: ${query}`);
         const emails = await exportEmails(
           client,
@@ -408,6 +484,8 @@ async function main() {
           printProgress
         );
         console.error(`Exported ${emails.length} emails to ${outputPath}`);
+        const left = threadSourceOf(client).drops?.leftOut();
+        if (left) console.error(left.why);
         const why = incompleteOf(client);
         if (why) {
           console.error(why);
@@ -417,12 +495,12 @@ async function main() {
       }
 
       case "draft": {
-        const to = values.to;
-        const from = values.from;
-        const subject = values.subject;
-        const body = await resolveBody(values.body, values["body-file"]);
-        const replyTo = values["reply-to"];
-        const attachments = values.attach;
+        const to = values.one("to");
+        const from = values.one("from");
+        const subject = values.one("subject");
+        const body = await resolveBody(values.one("body"), values.one("body-file"));
+        const replyTo = values.one("reply-to");
+        const attachments = values.all("attach");
 
         if (!to || !subject || !body) {
           console.error("Error: --to, --subject, and (--body OR --body-file) are required for draft command");
@@ -470,7 +548,7 @@ async function main() {
           }
           console.log("─".repeat(60));
           console.log(`\n${drafts.length} draft(s)`);
-        });
+        }, "draft");
         break;
       }
 
@@ -495,12 +573,12 @@ async function main() {
           console.error("Error: Draft ID required (use 'drafts --json' to find IDs)");
           process.exit(1);
         }
-        const to = values.to;
-        const from = values.from;
-        const subject = values.subject;
-        const body = await resolveBody(values.body, values["body-file"]);
-        const replyTo = values["reply-to"];
-        const attachments = values.attach;
+        const to = values.one("to");
+        const from = values.one("from");
+        const subject = values.one("subject");
+        const body = await resolveBody(values.one("body"), values.one("body-file"));
+        const replyTo = values.one("reply-to");
+        const attachments = values.all("attach");
 
         if (!to || !subject || !body) {
           console.error("Error: --to, --subject, and (--body OR --body-file) are required for draft-update");
@@ -533,19 +611,14 @@ async function main() {
       }
 
       case "exists": {
-        const id = values["message-id"];
+        const id = values.one("message-id");
         if (!id) {
           console.error("Error: exists needs --message-id <id>");
           process.exit(2);
         }
-        printJson(await messageExists(client, id, values.label ?? []));
+        printJson(await messageExists(client, id, values.all("label")));
         break;
       }
-
-      default:
-        console.error(`Unknown command: ${command}`);
-        console.log(USAGE);
-        process.exit(1);
     }
   } catch (error) {
     if (error instanceof PrivateMessageError || error instanceof UncheckedThreadError || error instanceof ClosedLabelsError || error instanceof ApprovalNeededError || error instanceof PrivateListError || error instanceof ProbeUsageError) {

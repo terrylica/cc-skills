@@ -15,6 +15,9 @@ import * as P from "./gmail-cli/lib/private-addresses.ts";
 import { api } from "./gmail-draft.ts";
 import { listDraftMeta, withoutPrivateThreads } from "./lingering-drafts.ts";
 import { startFakeGmail, type Failing, type Msg } from "./testing/fake-gmail.ts";
+import { withoutStandardSettings } from "./testing/no-settings.ts";
+
+withoutStandardSettings();
 
 const CUT = "2026-12-20T00:00:00Z";
 const AT = Date.parse(CUT);

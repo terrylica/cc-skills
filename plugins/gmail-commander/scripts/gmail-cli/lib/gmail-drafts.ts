@@ -14,6 +14,8 @@
 
 import type { gmail_v1 } from "@googleapis/gmail";
 import { basename } from "node:path";
+import { addressesAsked, entriesOf, type Entry } from "./addresses.ts";
+import { withDropHeaders } from "./drop-rules.ts";
 import { splitInlineQuotes } from "./inline-quotes.ts";
 import {
   assertMessageNotPrivate,
@@ -24,7 +26,7 @@ import {
   screening,
 } from "./private-addresses.ts";
 import { mailboxOf, oldDraftStays } from "./google-mcp.ts";
-import { noteGaps, threadSourceOf, reportWithheld, stillOpen } from "./gmail.ts";
+import { lastingOf, noteGaps, passingOf, threadSourceOf, reportWithheld, stillOpen } from "./gmail.ts";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // MIME builder (private helpers used by createDraft / updateDraft)
@@ -116,16 +118,17 @@ export function encodeMimeHeader(value: string): string {
 /**
  * Encode a `From`/`To`-style address whose display name may contain non-ASCII.
  *
- * Only the display-name portion is RFC 2047-encoded; the `<addr@host>` is left
- * untouched. A bare `addr@host` (no display name) passes straight through.
+ * Each entry of a list by itself, and only its name; an address is never encoded, because RFC 2047 allows that
+ * nowhere. A name in ASCII stays as it is written, its quotes included; one that is encoded needs no quotes. A comment
+ * behind an address is left out. Throws when the list cannot be read with certainty.
  */
-export function encodeAddressHeader(value: string): string {
-  const m = value.match(/^\s*(.*?)\s*(<[^>]+>)\s*$/);
-  if (!m?.[2]) return encodeMimeHeader(value);
-  const display = m[1];
-  const addr = m[2];
-  if (!display || display === "") return addr;
-  return `${encodeMimeHeader(display)} ${addr}`;
+export const encodeAddressHeader = (value: string): string => entriesOf(value).map(encodeMailbox).join(", ");
+function encodeMailbox({ name, address }: Entry): string {
+  if (name === undefined) return address;
+  if (!name) return `<${address}>`;
+  if (/^[\x20-\x7e]*$/.test(name)) return `${name} <${address}>`;
+  const inQuotes = /^"((?:[^"\\]|\\.)*)"$/su.exec(name)?.[1];
+  return `${encodeMimeHeader(inQuotes?.replace(/\\(.)/gsu, "$1") ?? name)} <${address}>`;
 }
 
 /**
@@ -415,7 +418,7 @@ export async function listDrafts(
   const unchecked = screened.unchecked + details.length - shown.length;
   noteGaps(client, { unchecked, unseen: screened.unseen });
   if (onWithheld) onWithheld(screened.withheld, unchecked);
-  else reportWithheld(screened.withheld, unchecked, "draft", 0, !!src.closed);
+  else reportWithheld(screened.withheld, passingOf(unchecked, screened), "draft", 0, !!src.closed, lastingOf(screened));
   return shown;
 }
 
@@ -468,6 +471,9 @@ export async function createDraft(
   client: gmail_v1.Gmail,
   options: DraftOptions
 ): Promise<DraftResult> {
+  // Before anything is asked or made: a recipient that is not certain ends it here.
+  addressesAsked("--to", options.to, encodeAddressHeader);
+  if (options.from) addressesAsked("--from", options.from, encodeAddressHeader);
   let threadId: string | undefined;
   let inReplyTo: string | undefined;
   let references: string | undefined;
@@ -485,7 +491,7 @@ export async function createDraft(
       userId: "me",
       id: options.replyToMessageId,
       format: "metadata",
-      metadataHeaders: ["Message-ID", "References", "To", "Cc", "Delivered-To"],
+      metadataHeaders: withDropHeaders(["Message-ID", "References", "To", "Cc", "Delivered-To"], src.drops),
     });
     await assertStillOpen(src, original.data, list);
     threadId = original.data.threadId ?? undefined;

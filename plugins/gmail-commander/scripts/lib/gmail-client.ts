@@ -16,7 +16,7 @@ import { PRIVATE_EXIT, PRIVATE_LIST_EXIT, UNCHECKED_EXIT } from "../gmail-cli/li
  */
 export const PRIVATE_READ_MESSAGE = "This message is private: only the owner reads it.";
 export const PRIVATE_LIST_MESSAGE = "The private-address list cannot be read, so no mail is shown until it is fixed.";
-export const UNCHECKED_READ_MESSAGE = "This message could not be checked for private addresses, so it is not shown. Try again in a minute.";
+export const UNCHECKED_READ_MESSAGE = "This message could not be checked for private addresses, so it is not shown. If trying again in a minute does not help, look at it in Gmail.";
 
 /**
  * Resolve the gmail CLI: scripts/gmail-cli/gmail, the tracked launcher that runs the compiled gmail-bin
@@ -85,14 +85,24 @@ async function runGmailCli(args: string[]): Promise<{ stdout: string; stderr: st
   return { stdout, stderr, exitCode };
 }
 
-function parseEmailJson(stdout: string): Email[] {
+/**
+ * The results of a list. When the drop list of the account left messages out, the CLI puts them in `results` beside a
+ * count; if nothing else was found, that is an error with this count, so that the bot never says that there is no mail.
+ */
+function parseResults<T>(stdout: string): T[] {
+  let said: unknown;
   try {
-    const emails = JSON.parse(stdout);
-    return Array.isArray(emails) ? emails : [];
+    said = JSON.parse(stdout);
   } catch {
     return [];
   }
+  if (Array.isArray(said)) return said;
+  const { results, left_out: left } = (said ?? {}) as { results?: T[]; left_out?: { why?: string } };
+  if (!Array.isArray(results)) return [];
+  if (left && results.length === 0) throw new Error(`Nothing to show, but ${left.why}`);
+  return results;
 }
+const parseEmailJson = (stdout: string): Email[] => parseResults<Email>(stdout);
 
 export async function fetchRecentEmails(hours: number): Promise<Email[]> {
   const { stdout, stderr, exitCode } = await runGmailCli(
@@ -157,11 +167,7 @@ export async function listDrafts(count: number = 10): Promise<DraftSummary[]> {
     auditLog("gmail.drafts_error", { exitCode, stderr: stderr.slice(0, 500) });
     throw new Error(`Gmail drafts failed (exit ${exitCode}): ${stderr.slice(0, 200)}`);
   }
-  try {
-    return JSON.parse(stdout);
-  } catch {
-    return [];
-  }
+  return parseResults<DraftSummary>(stdout);
 }
 
 export async function createDraft(opts: DraftOptions): Promise<string> {

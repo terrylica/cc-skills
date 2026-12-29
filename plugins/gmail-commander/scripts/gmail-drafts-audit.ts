@@ -27,13 +27,16 @@
  * or in a thread that involves one, is never listed, flagged or pruned; only their number is
  * reported (`withheld`). A list file that exists but cannot be read refuses the run (exit 6).
  *
+ * An address on the drop list of the account (gmail-cli/lib/drop-rules.ts) keeps a draft out too; those are `dropped`.
+ *
  * OUTPUT: one JSON object {account, scanned, kept, superseded, outOfPlay, missingKept, pruned, withheld}.
  * EXIT: 0 nothing lingers (or everything flagged was pruned and is gone) · 1 usage or failure, or
  * --prune refused because a kept id is missing · 2 could not read or check the whole Drafts folder ·
  * 3 drafts linger (listed; re-run with --prune to delete them) · 6 private-address list unreadable.
  */
 import { connect, type Connection } from "./gmail-draft.ts";
-import { auditScreened, describe, listDraftMeta, type DraftMeta } from "./lingering-drafts.ts";
+import { ArgumentError, atMost, readArguments, type Arguments } from "./gmail-cli/lib/arguments.ts";
+import { auditScreened, describe, droppedLine, listDraftMeta, type DraftMeta } from "./lingering-drafts.ts";
 import { PRIVATE_LIST_EXIT, loadPrivateAddresses, privateThreadsOrThrow, screeningRun, withheldLine, type PrivateAddresses } from "./gmail-cli/lib/private-addresses.ts";
 
 export const USAGE = "usage: gmail-drafts-audit.ts --account <tokenbase> [--keep <id>[,<id>...]]... [--keep-file <file>]... [--prune]";
@@ -48,17 +51,18 @@ export interface AuditArgs {
 }
 
 export function parseAuditArgs(argv: string[]): AuditArgs {
-  const values = (flag: string): string[] =>
-    argv.flatMap((a, i) => {
-      if (a !== flag) return [];
-      const v = argv[i + 1];
-      if (!v || v.startsWith("--")) throw new Error(`${flag} needs a value\n${USAGE}`);
-      return [v];
-    });
-  const account = values("--account")[0] ?? process.env.GMAIL_DRAFT_ACCOUNT;
+  let given: Arguments;
+  try {
+    given = readArguments(argv, { account: { value: "a value" }, keep: { value: "a value", many: true }, "keep-file": { value: "a value", many: true }, prune: {} });
+    atMost(0, given.words);
+  } catch (e) {
+    // An ignored draft id would be deleted by --prune.
+    throw e instanceof ArgumentError ? new Error(`REFUSED: ${e.message}. Nothing was read or deleted.\n${USAGE}`) : e;
+  }
+  const account = given.one("account") ?? process.env.GMAIL_DRAFT_ACCOUNT;
   if (!account) throw new Error(USAGE);
-  const keep = values("--keep").flatMap((v) => v.split(",").map((s) => s.trim()).filter(Boolean));
-  return { account, keep, keepFiles: values("--keep-file"), prune: argv.includes("--prune") };
+  const keep = given.all("keep").flatMap((v) => v.split(",").map((s) => s.trim()).filter(Boolean));
+  return { account, keep, keepFiles: given.all("keep-file"), prune: given.has("prune") };
 }
 
 /** Every draft id written anywhere in a text (a manifest, a log, a note). */
@@ -100,7 +104,7 @@ if (import.meta.main) {
     process.exit(1);
   }
   try {
-    drafts = await listDraftMeta(call, 8, privateList);
+    drafts = await listDraftMeta(call, 8, privateList, source.drops);
   } catch (e) {
     console.error(`could not read the Drafts folder: ${(e as Error).message}`);
     process.exit(2);
@@ -116,6 +120,8 @@ if (import.meta.main) {
   }
   const { withheld } = found;
   if (withheld > 0) console.error(withheldLine(withheld, "draft", !!source.closed));
+  const dropped = drafts.filter((d) => d.dropped).length;
+  if (dropped > 0) console.error(droppedLine(dropped));
   const flagged = [...found.superseded.map((s) => s.draft), ...found.outOfPlay];
   const pruned: string[] = [];
   let lingering = flagged;
@@ -132,7 +138,7 @@ if (import.meta.main) {
       await call(`drafts/${d.id}`, "DELETE");
       pruned.push(d.id);
     }
-    const left = new Set((await listDraftMeta(call, 8, privateList)).map((d) => d.id));
+    const left = new Set((await listDraftMeta(call, 8, privateList, source.drops)).map((d) => d.id));
     lingering = flagged.filter((d) => left.has(d.id));
   }
   for (const s of found.superseded) console.error(`superseded  ${describe(s.draft)}\n            by ${describe(s.by)}`);
@@ -149,6 +155,7 @@ if (import.meta.main) {
       missingKept: found.missingKept,
       pruned,
       withheld,
+      ...(source.drops ? { dropped } : {}),
     }),
   );
   process.exit(lingering.length > 0 ? 3 : 0);

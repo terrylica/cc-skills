@@ -19,11 +19,13 @@ import { writeFile } from "node:fs/promises";
 import { gmail } from "../vendor/googleapis-gmail.js";
 import type { gmail_v1 } from "@googleapis/gmail";
 import { ClosedLabels } from "./closed-labels.ts";
+import { DropRules, withDropHeaders } from "./drop-rules.ts";
 import { getAuthClient } from "./auth.ts";
 import { getOpUuid } from "./config.ts";
 import { RouteCannotError, mailboxOf, openMcpMailbox } from "./google-mcp.ts";
-import { closedLabelsOf, routeOf } from "./route.ts";
+import { closedLabelsOf, dropsOf, routeOf } from "./route.ts";
 import {
+  DropUncheckedError,
   IncompleteAnswerError,
   LINK_FIELDS,
   NO_SUCH_MESSAGE,
@@ -42,6 +44,7 @@ import {
   screenItems,
   screening,
   uncheckedLine,
+  LASTING,
   hiddenLine,
   withheldLine,
   type PrivateAddresses,
@@ -65,6 +68,9 @@ export function closeLabels(client: gmail_v1.Gmail, names: readonly string[]): g
   return client;
 }
 
+/** The drop rules of an account on the direct route, by its client. */
+const DROPS = new WeakMap<object, DropRules>();
+
 /**
  * A ThreadSource over the googleapis client, for the private-address screen. The header call asks
  * for format=metadata with only the screened headers and, through `fields`, no snippet, so a
@@ -76,6 +82,7 @@ export function clientThreadSource(client: gmail_v1.Gmail): ThreadSource {
     openMessages(closed, (await client.users.threads.get({ userId: "me", id, format, fields: `messages(${closed ? "labelIds," : ""}${fields})`, ...more }, ONE_TRY)).data.messages);
   return {
     closed,
+    drops: DROPS.get(client),
     headers: async (id) => byMessage(await thread(id, "metadata", "id,internalDate,payload/headers", { metadataHeaders: SCREEN_HEADERS }), headersOf),
     snippets: async (id) => byMessage(await thread(id, "minimal", "id,snippet"), (m) => m.snippet ?? ""),
     payloads: async (id) => byMessage(await thread(id, "full", "id,payload"), (m) => m.payload),
@@ -146,29 +153,39 @@ export async function messageExists(client: gmail_v1.Gmail, rawId: string, allow
   return { messageId, found: refs.length, labels: [...names].sort() };
 }
 
-/** Default report of what a list left out: one count line on stderr per reason, never a subject or sender. */
-export function reportWithheld(count: number, unchecked = 0, noun = "message", hidden = 0, closed = false): void {
+/** Default report of what a list left out (`unchecked` without those in `lasting`, which trying again does not change): one count line on stderr per reason, never a subject or sender. */
+export function reportWithheld(count: number, unchecked = 0, noun = "message", hidden = 0, closed = false, lasting = { files: 0, approval: 0, parent: 0 }): void {
   if (count > 0) console.error(withheldLine(count, closed ? "conversation" : noun, closed));
-  if (unchecked > 0) console.error(uncheckedLine(unchecked, noun));
+  const counts = { passing: unchecked, ...lasting };
+  for (const cause of ["passing", ...LASTING] as const) if (counts[cause] > 0) console.error(uncheckedLine(counts[cause], noun, cause));
   if (hidden > 0) console.error(hiddenLine(hidden, noun));
 }
 
-const report = (options: Pick<ListOptions, "onWithheld">, s: { withheld: number; unchecked: number; hidden: number }, src: ThreadSource) =>
-  options.onWithheld ? options.onWithheld(s.withheld, s.unchecked, s.hidden) : reportWithheld(s.withheld, s.unchecked, "message", s.hidden, !!src.closed);
+/** What trying again does not change, by cause: found now, or by an earlier check. */
+export const lastingOf = (s: { files: number; approval: number; parent: number; unseen: number }) => ({ files: s.files + s.unseen, approval: s.approval, parent: s.parent });
+export const passingOf = (unchecked: number, s: { files: number; approval: number; parent: number }) => unchecked - s.files - s.approval - s.parent;
+const report = (options: Pick<ListOptions, "onWithheld">, s: Awaited<ReturnType<typeof screenItems>>, src: ThreadSource) =>
+  options.onWithheld ? options.onWithheld(s.withheld, s.unchecked, s.hidden) : reportWithheld(s.withheld, passingOf(s.unchecked, s), "message", s.hidden - s.unseen, !!src.closed, lastingOf(s));
 
 /**
  * The parts of a list that were asked for after the check, without the conversations in which one of them may not be
- * shown after all (notShown). `left` is told how many those are, counted as screenItems does.
+ * shown after all (notShown). `left` is told how many those are, counted as screenItems does. A message that the drop
+ * rules leave out goes alone, and those rules count it.
  */
 export async function stillOpen<T>(src: ThreadSource, items: T[], messageOf: (item: T) => gmail_v1.Schema$Message | null | undefined, left: { withheld: number; unchecked: number }, list: PrivateAddresses | null): Promise<T[]> {
   const why = await notShown(src, items.map(messageOf), list);
   if (!why.some(Boolean)) return items;
   const threadOf = (item: T) => messageOf(item)?.threadId;
-  const closed = new Set(items.filter((_, i) => why[i] instanceof PrivateMessageError).map(threadOf));
-  const unchecked = new Set(items.filter((item, i) => why[i] && !closed.has(threadOf(item))).map(threadOf));
+  const alone = why.map((w) => (w instanceof PrivateMessageError && w.rule === "drop" ? "dropped" : w instanceof DropUncheckedError ? "unchecked" : undefined));
+  const closed = new Set(items.filter((_, i) => !alone[i] && why[i] instanceof PrivateMessageError).map(threadOf));
+  const unchecked = new Set(items.filter((item, i) => why[i] && !alone[i] && !closed.has(threadOf(item))).map(threadOf));
   left.withheld += src.closed ? closed.size : items.filter((item) => closed.has(threadOf(item))).length;
   left.unchecked += items.filter((item) => unchecked.has(threadOf(item))).length;
-  return items.filter((item) => !closed.has(threadOf(item)) && !unchecked.has(threadOf(item)));
+  return items.filter((item, i) => {
+    if (closed.has(threadOf(item)) || unchecked.has(threadOf(item))) return false;
+    if (alone[i]) src.drops![alone[i]]++;
+    return !alone[i];
+  });
 }
 
 /** What the lists of a run left out although no rule says so, by client. */
@@ -178,7 +195,7 @@ export function noteGaps(client: object, left: { unchecked: number; unseen: numb
 }
 /** Why the lists of this run cannot be called complete, or nothing. Mail that a rule leaves out is no reason: that is counted and said. */
 export function incompleteOf(client: object): string | undefined {
-  const gaps = GAPS.get(client) ?? 0;
+  const gaps = (GAPS.get(client) ?? 0) + (threadSourceOf(client as gmail_v1.Gmail).drops?.unchecked ?? 0);
   const why = [...(gaps > 0 ? [`${gaps} item${gaps === 1 ? "" : "s"} could not be checked and ${gaps === 1 ? "is" : "are"} missing here, so this is not complete.`] : []), ...[mailboxOf(client)?.incomplete() ?? []].flat()];
   return why.length > 0 ? why.join(" ") : undefined;
 }
@@ -195,7 +212,10 @@ export async function createGmailClient(): Promise<gmail_v1.Gmail> {
     const token = async () => (await auth.getAccessToken()).token ?? "";
     return openMcpMailbox(account, token, loadPrivateAddresses()).client();
   }
-  return closeLabels(gmail({ version: "v1", auth }), closedLabelsOf(account));
+  const client = closeLabels(gmail({ version: "v1", auth }), closedLabelsOf(account));
+  const drops = dropsOf(account);
+  if (drops) DROPS.set(client, new DropRules(drops));
+  return client;
 }
 
 /**
@@ -355,13 +375,14 @@ async function fetchMessages(
   messageIds: string[],
   includeBody = false
 ): Promise<gmail_v1.Schema$Message[]> {
+  const metadataHeaders = withDropHeaders(["From", "To", "Cc", "Subject", "Date"], threadSourceOf(client).drops);
   return Promise.all(
     messageIds.map(async (id) => {
       const res = await client.users.messages.get({
         userId: "me",
         id,
         format: includeBody ? "full" : "metadata",
-        metadataHeaders: ["From", "To", "Cc", "Subject", "Date"],
+        metadataHeaders,
       });
       return res.data;
     })

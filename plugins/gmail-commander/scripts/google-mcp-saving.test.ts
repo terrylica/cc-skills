@@ -4,7 +4,7 @@
 // Run: bun test plugins/gmail-commander/scripts/google-mcp-saving.test.ts
 import { afterAll, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -16,6 +16,9 @@ import { ROUTES_ENV, RouteConfigError, dayLimitOf, routeOf } from "./gmail-cli/l
 import { RULES_VERSION, RULE_FILES } from "./gmail-cli/lib/rules-version.ts";
 import { KEEP_DAYS, VerdictStore } from "./gmail-cli/lib/verdict-store.ts";
 import { startFakeGmail, type Msg } from "./testing/fake-gmail.ts";
+import { withoutStandardSettings } from "./testing/no-settings.ts";
+
+withoutStandardSettings();
 
 const DAY = 86_400_000;
 const NOW = Date.now();
@@ -237,7 +240,7 @@ describe("the store", () => {
     expect(text).not.toMatch(/@|example|Subject|Text|Lunch/);
     expect(statSync(path).mode & 0o777).toBe(0o600);
     expect(statSync(folder).mode & 0o777).toBe(0o700);
-    expect([readFileSync(join(folder, ".gitignore"), "utf-8"), readdirSync(folder).sort()]).toEqual(["*\n", [".gitignore", name]]);
+    expect([readFileSync(join(folder, ".gitignore"), "utf-8"), readdirSync(folder).sort()]).toEqual(["*\n", [".gitignore", "CACHEDIR.TAG", name].sort()]);
   });
   test("unchanged, it saves the full check", async () => expect(await full()).toBe(false));
   test("damaged in any way, it counts as empty", async () => {
@@ -274,10 +277,51 @@ describe("the store", () => {
     const later = (days: number) => new VerdictStore("home", loadPrivateAddresses()!, () => Date.now() + days * DAY, folder);
     expect([0, 1, 29, 30].map((d) => [!!later(d).get("gone0"), !!later(d).get("whole0")])).toEqual([[true, true], [false, true], [false, true], [false, false]]);
   });
+  test("one of two named mails is found, and its file hides its Message-ID: nobody knows which, so the verdict counts for one day", async () => {
+    const parent: Msg = { id: "x", thread: "px", date: NOW - 6 * DAY, files: [file] };
+    const answer = (refs: string): Msg => ({ id: "m", thread: "m", date: NOW - 5 * DAY, refs });
+    const gone = async (mail: Msg[]) => {
+      rmSync(folder, { recursive: true, force: true });
+      g.msgs = mail;
+      expect(ids((await run(search())).out)).toContain("m");
+      return new VerdictStore("home", loadPrivateAddresses()!, undefined, folder).get("m");
+    };
+    // As Google's: the search finds it by its Message-ID, and the answer shows none.
+    expect(await gone([answer("<x@mail.example.net> <lost@mail.example.net>"), parent])).toMatchObject({ gone: true });
+    expect(await gone([answer("<x@mail.example.net> <lost@mail.example.net>"), { ...parent, files: [] }])).toMatchObject({ gone: true });
+    expect(await gone([answer("<x@mail.example.net>"), { ...parent, files: [] }])).not.toHaveProperty("gone");
+  });
   test("a stored clear is not made younger by being used", async () => {
     const soon = () => Date.now() + 20 * DAY;
     expect(await full({ now: soon })).toBe(false);
     expect(await full({ now: () => Date.now() + 31 * DAY })).toBe(true);
+  });
+  test("30 days count from the check that wrote an entry, however often it is used, for hidden ones too", async () => {
+    const days = () => Object.values(JSON.parse(readFileSync(path, "utf-8")).threads as Record<string, [number, unknown]>).map(([day]) => day);
+    const written = days();
+    for (const d of [1, 10, 29]) expect(await full({ now: () => Date.now() + d * DAY })).toBe(false);
+    expect(days()).toEqual(written);
+    const last = new VerdictStore("home", loadPrivateAddresses()!, () => Date.now() + KEEP_DAYS * DAY, folder);
+    expect(["c0", "p"].map((t) => last.get(t))).toEqual([undefined, undefined]);
+  });
+  test("backups leave the folder out: it carries a valid CACHEDIR.TAG when it is made, and gets one when it is used without", async () => {
+    const tag = join(folder, "CACHEDIR.TAG");
+    const signed = () => readFileSync(tag, "utf-8").startsWith("Signature: 8a477f597d28d172789f06886806bc55");
+    expect([signed(), statSync(tag).mode & 0o777]).toEqual([true, 0o600]);
+    const use: Array<() => unknown> = [() => new VerdictStore("home", loadPrivateAddresses()!, undefined, folder), () => run(search()), () => new VerdictStore("another", loadPrivateAddresses()!, undefined, folder)];
+    for (const again of use) {
+      for (const spoil of [() => rmSync(tag), () => writeFileSync(tag, ""), () => writeFileSync(tag, "signature: 8A477F597D28D172789F06886806BC55")]) {
+        spoil();
+        await again();
+        expect(signed()).toBe(true);
+      }
+    }
+    // One that is valid stays as it is, and looking makes no folder.
+    writeFileSync(tag, "Signature: 8a477f597d28d172789f06886806bc55\n# mine");
+    await run(search());
+    expect(readFileSync(tag, "utf-8")).toEndWith("# mine");
+    new VerdictStore("home", loadPrivateAddresses()!, undefined, join(dir, "none"));
+    expect(existsSync(join(dir, "none"))).toBe(false);
   });
   test("an entry ends by its own date when it is used, also when the clock goes back", () => {
     let now = Date.now();

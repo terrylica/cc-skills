@@ -52,15 +52,19 @@
  */
 import type { gmail_v1 } from "@googleapis/gmail";
 import { DayCount, McpClient, ToolRefusedError, type Tool } from "./google-mcp-client.ts";
+import { addressesAsked, mailboxes, standsIn } from "./addresses.ts";
 import { ClosedLabels } from "./closed-labels.ts";
+import { DropRules } from "./drop-rules.ts";
 import { headerOf, readMime, type MimeFile, type MimeMessage } from "./mime.ts";
 import {
   ChangedError,
   ClosedLabelError,
   PrivateSnippetError,
   GmailHttpError,
+  HiddenHeadersError,
   IncompleteAnswerError,
   NO_SUCH_MESSAGE,
+  ParentNotFoundError,
   RunStoppedError,
   SCREEN_HEADERS,
   bodyIsPrivate,
@@ -78,7 +82,7 @@ import {
   type ThreadVerdict,
   visiblyPrivate,
 } from "./private-addresses.ts";
-import { closedLabelsOf, dayLimitOf, mailboxKindOf, type MailboxKind } from "./route.ts";
+import { PERMISSION_DAYS, closedLabelsOf, completeByDate, dayLimitOf, dropsOf, mailboxKindOf, type MailboxKind } from "./route.ts";
 import { VerdictStore, type ClearEntry } from "./verdict-store.ts";
 
 /** A message that Google's search does not find counts as not in the mailbox only when its answers are at least this old and their conversation is found. Measured live on 2026-12-28: 1.3 seconds. */
@@ -89,8 +93,8 @@ export const JOINT_TERMS = 20;
 /** Message-IDs whose signs mean nothing in a search with OR. Any other is searched for alone. */
 const PLAIN_RFC_ID = /^[A-Za-z0-9._+=$%/-]+@[A-Za-z0-9._-]+$/;
 
-/** A file below mail from before a cut-off: no later look can change that. */
-class StaysHiddenError extends IncompleteAnswerError {}
+/** A file below mail from before a cut-off: no later look can change that, so it is stored. */
+class StaysHiddenError extends HiddenHeadersError {}
 
 /** Something the Google MCP route has no way to do. */
 export class RouteCannotError extends Error {
@@ -113,10 +117,6 @@ const objects = (v: unknown): Json[] => {
   if (!Array.isArray(v) || v.some((x) => typeof x !== "object" || x === null)) throw new IncompleteAnswerError();
   return v as Json[];
 };
-const plainAddresses = (v: string): string[] => (v.match(/[^\s<>,;:"'()[\]]+@[^\s<>,;:"'()[\]]+/g) ?? []).map((a) => a.toLowerCase());
-/** The addresses of a recipient header, without any that only a display name mentions. */
-const recipientsOf = (v: string): string[] =>
-  v.replace(/"(?:[^"\\]|\\.)*"/g, "").split(",").flatMap((one) => plainAddresses(/<([^<>]+)>/.exec(one)?.[1] ?? one));
 const flat = (s: string) => s.replace(/\s+/g, " ").trim();
 /** Whether Google says, anywhere in an answer, that it left something out. */
 const omits = (v: unknown): boolean => typeof v === "object" && v !== null && (Object.hasOwn(v, "omittedContent") || Object.values(v).some(omits));
@@ -158,8 +158,12 @@ export interface MailboxOptions {
   store?: VerdictStore | undefined;
   /** Those of the mailbox that a second check belongs to, so that the labels are asked for once in a run. */
   closed?: ClosedLabels | undefined;
+  /** The messages of the account that are left out one by one. */
+  drops?: DropRules | undefined;
   /** What the account says it is. Anything but "personal" counts as one where Google can leave out mail unsaid. */
   kind?: MailboxKind | undefined;
+  /** What a person wrote about the lists of a Workspace account. It is about lists only: no check rests on it. */
+  byDate?: ReturnType<typeof completeByDate>;
 }
 
 export class McpMailbox {
@@ -183,6 +187,8 @@ export class McpMailbox {
   readonly #held = new Map<string, string>();
   /** The conversations a reply link was found to lead to, by any search of this run. */
   readonly #leadsTo = new Map<string, Set<string>>();
+  /** The Message-IDs that were surely found: searched for alone, or read in a message. #leadsTo also names what may be meant. */
+  readonly #surelyFound = new Set<string>();
   /** The thread of each message a list named. */
   readonly #listed = new Map<string, string>();
   /** The conversations a list named, until they are cleared: only a list leaves one out by a stored `hidden`. */
@@ -199,6 +205,7 @@ export class McpMailbox {
     this.#closed = options.closed ?? (names.length > 0 ? new ClosedLabels(names, { all: (again) => this.#labels(again), sent: () => this.#sentThread() }) : undefined);
     this.source = {
       closed: this.#closed,
+      drops: options.drops,
       slots: Number.POSITIVE_INFINITY, // the client limits its requests itself
       headers: async (threadId) => new Map((await this.#thread(threadId)).map((m) => [m.id, this.#screened(m)])),
       unseen: (threadId) => this.#unseen(threadId),
@@ -325,7 +332,7 @@ export class McpMailbox {
     const [id, threadId] = [text(draft ? m.messageId : m.id), text(m.threadId)];
     if (!id || !threadId) throw new IncompleteAnswerError();
     const names = new Map(objects(m.addressDisplayNames).map((n) => [text(n.emailAddress), text(n.displayName)]));
-    const written = (addresses: string[]) => addresses.map((a) => (names.get(a) ? `"${names.get(a)!.replace(/["\\]/g, "")}" <${a}>` : a)).join(", ");
+    const written = (addresses: string[]) => addresses.map((a) => (names.get(a) ? `"${names.get(a)!.replace(/["\\]/g, "")}" <${a}>` : mailboxes(a).addresses[0] === a ? a : `<${a}>`)).join(", ");
     const headers = Object.entries({
       From: written(m.sender ? [text(m.sender)] : []),
       To: written(strings(m.toRecipients)),
@@ -527,9 +534,10 @@ export class McpMailbox {
       return named.map((m) => ({ id: text(m.id), threadId: text(t.id) }));
     });
     if (messages.length === 0) {
-      if (!this.#whole || !(await this.#searchKnowsAnswers(rfcId, threadId))) throw new IncompleteAnswerError();
+      if (!this.#whole || !(await this.#searchKnowsAnswers(rfcId, threadId))) throw new ParentNotFoundError();
       return NO_SUCH_MESSAGE;
     }
+    this.#surelyFound.add(rfcId);
     this.#leadTo(rfcId, messages.map((m) => m.threadId));
     return { messages };
   }
@@ -649,6 +657,7 @@ export class McpMailbox {
       if (!held) return this.#linkedAlone(rfcId, threadId);
       rests.set(t, held);
       const messages = this.#threads.get(t) ?? [];
+      if (messages.some((m) => rfcIdOf(m) === rfcId)) this.#surelyFound.add(rfcId);
       if (messages.some((m) => !rfcIdOf(m) || rfcIdOf(m) === rfcId)) this.#leadTo(rfcId, [t]);
     }
     return NO_SUCH_MESSAGE; // none that is private: each passed, and gets its last look
@@ -718,7 +727,7 @@ export class McpMailbox {
     store.set(threadId, {
       ids: messages.map((m) => m.id).sort(),
       links: [...links].map((t) => [t, this.#held.get(t) ?? ""]),
-      ...(leaving.some((id) => !this.#leadsTo.get(id)?.size) ? { gone: true as const } : {}),
+      ...(leaving.some((id) => !this.#surelyFound.has(id)) ? { gone: true as const } : {}),
       // The first message that names an id names the fewest others.
       readers: [...new Set(leaving.map((id) => messages.find((m) => referencedIds(m.headers).includes(id))!.id))],
     });
@@ -733,7 +742,7 @@ export class McpMailbox {
     if (entries.length + noAiDomains.length === 0) return; // closed labels and visible addresses ask nothing of a hidden header
     const messages = await this.#thread(threadId);
     const hidden = messages.filter((m) => !m.whole);
-    if (messages.some((m) => m.draftId && this.#withFile.has(m.draftId))) throw new IncompleteAnswerError(); // Google names neither its files nor its time
+    if (messages.some((m) => m.draftId && this.#withFile.has(m.draftId))) throw new HiddenHeadersError(); // Google names neither its files nor its time
     if (hidden.length === 0) return;
     // In whole seconds, as Gmail shows them: the second of the cut-off itself does not count as later.
     const later = (m: Message) => entries.every((e) => e.before !== undefined && /^\d+$/.test(m.internalDate ?? "") && Math.floor(Number(m.internalDate) / 1000) > Math.floor(e.before / 1000));
@@ -741,7 +750,7 @@ export class McpMailbox {
     if (!messages.every((m) => m.draftId || later(m))) throw new StaysHiddenError();
     if (noAiDomains.length === 0) return;
     const noAi = hidden.some((m) => subjectIsPrivate(decodeEncodedWords(headerOf(m.headers, "Subject"))));
-    if (noAi || messages.some((m) => m.texts.some((t) => bodyIsPrivate(t.text)))) throw new IncompleteAnswerError();
+    if (noAi || messages.some((m) => m.texts.some((t) => bodyIsPrivate(t.text)))) throw new HiddenHeadersError();
   }
 
   // ── what the programs ask for ───────────────────────────────────────────────────────────────────
@@ -788,6 +797,7 @@ export class McpMailbox {
       }
       for (const t of objects(r.threads)) {
         this.#fromList.add(text(t.id));
+        if (objects(t.messages).length === 0) this.#unnamed.add(text(t.id));
         for (const m of objects(t.messages)) {
           if (!text(m.id) || !text(t.id)) throw new IncompleteAnswerError();
           out.push({ id: text(m.id), threadId: text(t.id), date: text(m.date) });
@@ -800,14 +810,19 @@ export class McpMailbox {
     return out.sort((a, b) => b.date.localeCompare(a.date)).slice(0, max).map(({ id, threadId }) => ({ id, threadId }));
   }
 
+  /** The conversations that a list found, but of which Google named no message. */
+  readonly #unnamed = new Set<string>();
   /** How many conversations Google said it left out of the last list; undefined when it said nothing. */
   #omitted: number | undefined;
   /** Why the lists of this run cannot be called complete, or nothing. */
   incomplete(): string | undefined {
     const why = [
       ...(this.#o.client.approvalNeeded ? ["Google wants a person's approval before an agent reads a part of this mail, and that part is missing."] : []),
+      ...(this.#unnamed.size > 0 ? [`Google found ${this.#unnamed.size} conversation${this.#unnamed.size === 1 ? "" : "s"} without naming a message of ${this.#unnamed.size === 1 ? "it" : "them"}, so nothing of ${this.#unnamed.size === 1 ? "it" : "them"} is shown.`] : []),
       ...(this.#omitted === undefined ? [] : [`Google left out ${this.#omitted > 0 ? `at least ${this.#omitted} more conversation${this.#omitted === 1 ? "" : "s"}` : "conversations"} by its own filters.`]),
-      ...(this.#o.kind === "workspace" ? ["On a Workspace account Google can leave out mail from outside the organisation without saying so, so it is not certain that this is complete."] : []),
+      ...(this.#o.kind === "workspace" && this.#o.byDate !== "yes" ? ["On a Workspace account Google can leave out mail from outside the organisation without saying so, so it is not certain that this is complete."] : []),
+      ...(this.#o.byDate === "over" ? ["The date in lists_complete_until is over."] : []),
+      ...(this.#o.byDate === "too far" ? [`The date in lists_complete_until does not count, because it ends more than ${PERMISSION_DAYS} full days from now, longer than Google keeps a permission.`] : []),
       ...(this.#o.kind === undefined ? ['This account does not say what it is, so it is not certain that this is complete. The owner has to add "mailbox": "personal" or "mailbox": "workspace" to it in gmail-routes.json.'] : []),
     ];
     return why.length > 0 ? why.join(" ") : undefined;
@@ -851,10 +866,11 @@ export class McpMailbox {
 
     const body = mime.texts.find((t) => t.type === "text/plain")?.text;
     const htmlBody = mime.texts.find((t) => t.type === "text/html")?.text;
+    const [to, cc] = ["To", "Cc"].map((name) => headerOf(mime.headers, name)).map((value, i) => (value ? addressesAsked(["To", "Cc"][i]!, value) : []));
     const made = await this.#o.client.call("create_draft", {
       ...(answered ? { replyToMessageId: answered.id } : {}),
-      to: recipientsOf(headerOf(mime.headers, "To")),
-      ...(headerOf(mime.headers, "Cc") ? { cc: recipientsOf(headerOf(mime.headers, "Cc")) } : {}),
+      to,
+      ...(cc!.length > 0 ? { cc } : {}),
       subject: header("Subject"),
       ...(body ? { body } : {}),
       ...(htmlBody ? { htmlBody } : {}),
@@ -937,7 +953,8 @@ export const mailboxOf = (client: object): McpMailbox | undefined => MAILBOXES.g
 /** The mailbox of an account on the `google-mcp` route; `token` is the plugin's own sign-in. */
 export function openMcpMailbox(account: string, token: () => Promise<string>, addresses: PrivateAddresses | null): McpMailbox {
   const list = withClosedLabels(addresses, closedLabelsOf(account));
-  return new McpMailbox({ client: new McpClient({ token, day: new DayCount(account, undefined, undefined, dayLimitOf(account)) }), list, store: list ? new VerdictStore(account, list) : undefined, kind: mailboxKindOf(account) });
+  const drops = dropsOf(account);
+  return new McpMailbox({ client: new McpClient({ token, day: new DayCount(account, undefined, undefined, dayLimitOf(account)) }), list, store: list ? new VerdictStore(account, list) : undefined, kind: mailboxKindOf(account), byDate: completeByDate(account), drops: drops && new DropRules(drops) });
 }
 
 /** Whether messageCount says that the messages in an answer are all, and that there is no draft. */
@@ -964,15 +981,21 @@ function heldBy(threadId: string, t: Json, drafts: Json[]): string {
  * back, so nothing that stands in it, no address, subject or id, is ever repeated here.
  */
 function draftNotes(stored: Message | undefined, madeIn: string, sent: MimeMessage, answered: Message | undefined): string[] {
-  const addressesIn = (headers: Header[], ...names: string[]) => names.flatMap((n) => plainAddresses(headerOf(headers, n)));
-  const recipients = (headers: Header[]) => ["To", "Cc", "Bcc"].flatMap((n) => recipientsOf(headerOf(headers, n)).map((a) => `${n} ${a}`)).sort().join();
+  const addressesIn = (headers: Header[], ...names: string[]) => names.flatMap((n) => mailboxes(headerOf(headers, n)).addresses.map((a) => a.toLowerCase()));
+  // Capitals aside, each address has to be stored letter for letter as it stands in what was asked for, and no other.
+  const recipientsAsAsked = (now: Header[]) =>
+    ["To", "Cc", "Bcc"].every((n) => {
+      const [is, was] = [mailboxes(headerOf(now, n)), headerOf(sent.headers, n)];
+      const sorted = (addresses: string[]) => addresses.map((a) => a.toLowerCase()).sort().join("\n");
+      return is.certain && is.addresses.every((a) => standsIn(a, was)) && sorted(is.addresses) === sorted(mailboxes(was).addresses);
+    });
   const subject = (headers: Header[]) => flat(decodeEncodedWords(headerOf(headers, "Subject")));
   // The whole text, word for word: Gmail folds long lines, so a line end counts as a space.
   const words = (m: { texts: Message["texts"] }) => m.texts.filter((t) => t.type === "text/plain").map((t) => t.text).join("\n").replace(/\s+/g, " ").trim();
   const [now, wished] = [stored ? words(stored) : "", words(sent)];
   // Google puts the answered message below the text of a reply, so more may stand there, and only there.
   const quoted = answered !== undefined && wished !== "" && now.startsWith(`${wished} `);
-  const asAsked = stored !== undefined && (now === wished || quoted) && stored.threadId === madeIn && recipients(stored.headers) === recipients(sent.headers) && subject(stored.headers) === subject(sent.headers);
+  const asAsked = stored !== undefined && (now === wished || quoted) && stored.threadId === madeIn && recipientsAsAsked(stored.headers) && subject(stored.headers) === subject(sent.headers);
   const notes = [asAsked ? `The stored draft has the recipients, the subject and the text as asked.${quoted ? " What stands below the text, normally the answered message, was not checked." : ""}` : "The stored draft is not as asked, could not be read back, or was changed since. The owner must look at it in Gmail before it is sent."];
   const choose = "Google's connection cannot choose it: the owner must choose the sender in Gmail before sending.";
   const [from] = addressesIn(stored?.headers ?? [], "From").slice(-1);
