@@ -146,6 +146,23 @@ describe.each(ROUTES)("on the route %s", (route) => {
   });
 });
 
+test("a draft from or to such an address is not deleted or replaced by its id, as it is not read", async () => {
+  account("direct");
+  const draft = (id: string, to: string) => ({ id, msg: { id: `m${id}`, thread: `T${id}`, from: "me@example.net", to, subject: "The plan" } });
+  g.drafts = [draft("r1000000000001", "ann@example.net"), draft("r1000000000002", TEAM)];
+  const ways = (id: string) => [
+    [CLI, "draft-delete", id],
+    [CLI, "draft-update", id, "--to", "ann@example.net", "--from", "me@example.net", "--subject", "s", "--body", "b"],
+    ["gmail-draft.ts", "--account", "home", "--body", join(dir, "body.md"), "--from", "Me <me@example.net>", "--to", "ann@example.net", "--subject", "s", "--replace", id],
+  ];
+  for (const args of ways("r1000000000002")) {
+    const r = await run(args);
+    expect([args[1], r.code, r.stderr.includes("drop list"), r.stdout, g.drafts.length]).toEqual([args[1], 5, true, "", 2]);
+  }
+  expect(g.requests.filter((r) => /^(?:POST|DELETE)/.test(r))).toEqual([]);
+  expect((await run([CLI, "draft-delete", "r1000000000001"])).code).toBe(0);
+  expect(g.drafts.map((d) => d.id)).toEqual(["r1000000000002"]);
+});
 test("a message whose headers Gmail left out could not be checked: counted by itself, and a read says so", async () => {
   account("direct");
   g.msgs = [a, { ...a, id: "b" }];

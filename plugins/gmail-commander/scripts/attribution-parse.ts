@@ -52,6 +52,8 @@ import {
 } from "./gmail-cli/lib/private-addresses.ts"
 import { ArgumentError, atMost, readArguments } from "./gmail-cli/lib/arguments.ts"
 import { anySpecialAccount } from "./gmail-cli/lib/route.ts"
+import { SignInError } from "./gmail-cli/lib/sign-in-error.ts"
+import { ALL_BUT_THE_SIGN_IN, assertSafeStart, startProgram } from "./gmail-cli/lib/start-program.ts"
 import { connect, type Connection } from "./gmail-draft.ts"
 
 type Seg = {
@@ -125,7 +127,8 @@ const MARKER_RE = new RegExp(
 )
 
 async function sh(cmd: string): Promise<string> {
-  const p = Bun.spawn(["/usr/bin/env", "bash", "-c", cmd], { stdout: "pipe", stderr: "pipe" })
+  assertSafeStart()
+  const p = startProgram(["/usr/bin/env", "bash", "-c", cmd], { needs: ALL_BUT_THE_SIGN_IN, stdin: "ignore", stdout: "pipe", stderr: "ignore" })
   const out = await new Response(p.stdout).text()
   await p.exited
   return out.trim()
@@ -393,6 +396,6 @@ async function main() {
 if (import.meta.main) {
   main().catch((e) => {
     console.error(`attribution-parse: ${e.message}`)
-    process.exit(e instanceof PrivateMessageError || e instanceof UncheckedThreadError || e instanceof ClosedLabelsError || e instanceof ApprovalNeededError || e instanceof PrivateListError ? e.exitCode : 1)
+    process.exit(e instanceof PrivateMessageError || e instanceof UncheckedThreadError || e instanceof ClosedLabelsError || e instanceof ApprovalNeededError || e instanceof PrivateListError || e instanceof SignInError ? e.exitCode : 1)
   })
 }

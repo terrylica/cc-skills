@@ -156,6 +156,9 @@ import {
   assertMessageNotPrivate,
   gmailHttpError,
   gmailJson,
+  READER_LINE,
+  assertDraftMayGo,
+  forReader,
   loadPrivateAddresses,
   privateThreadsOrThrow,
   restThreadSource,
@@ -171,7 +174,10 @@ import { ClosedLabels } from "./gmail-cli/lib/closed-labels.ts";
 import { AddressError, addressesAsked, entriesOf } from "./gmail-cli/lib/addresses.ts";
 import { ArgumentError, atMost, readArguments, type Arguments, type Flag } from "./gmail-cli/lib/arguments.ts";
 import { DropRules, withDropHeaders } from "./gmail-cli/lib/drop-rules.ts";
-import { RouteConfigError, closedLabelsOf, dropsOf, routeOf } from "./gmail-cli/lib/route.ts";
+import { RouteConfigError, closedLabelsOf, dropsOf, readsOf, routeOf, signInOf } from "./gmail-cli/lib/route.ts";
+import { SignInError } from "./gmail-cli/lib/sign-in-error.ts";
+import { assertSafeStart } from "./gmail-cli/lib/start-program.ts";
+import { vaultSignIn } from "./gmail-cli/lib/vault-sign-in.ts";
 import { GITHUB_LOGIN, GITHUB_REPO_SLUG, prepareGithubLinks } from "./github-links.ts";
 import { bodyBlockLines, findBulletedGreetings, findListProblems, isQuoteBlock, listItemFlags, QUOTE_LINE_PATTERN } from "./body-lists.ts";
 import { addGoogleAuthuser, GOOGLE_AUTHUSER_EMAIL } from "./google-authuser.ts";
@@ -388,6 +394,7 @@ export async function loadDraftParts(
 const TOKENS_DIR = `${process.env.HOME}/.claude/tools/gmail-tokens`;
 
 export async function accessToken(account: string, waitMs = 15_000): Promise<string> {
+  assertSafeStart();
   const tok = await Bun.file(getTokenPath(account)).json();
   const app = await Bun.file(`${TOKENS_DIR}/${account}.app-credentials.json`).json().catch(() => ({}));
   const clientId = tok.client_id ?? app.client_id;
@@ -439,7 +446,9 @@ const labelAnswers = (call: Call) => ({
 /** Sign in to an account and reach it over the route its settings name (gmail-cli/lib/route.ts). */
 export async function connect(account: string, list: PrivateAddresses | null): Promise<Connection> {
   const route = routeOf(account); // before the sign-in, so that a broken setting sends nothing
-  const at = await accessToken(account);
+  const reads = readsOf(account);
+  forReader(list, reads); // the same for a reader that does not fit the list
+  const at = (await vaultSignIn(account))?.access ?? (await accessToken(signInOf(account)));
   if (route === "google-mcp") {
     const mailbox = openMcpMailbox(account, async () => at, list);
     return { call: (path, method, body) => mailbox.rest(path, method, body), source: mailbox.source, mailbox };
@@ -447,7 +456,7 @@ export async function connect(account: string, list: PrivateAddresses | null): P
   const call: Call = (path, method, body) => api(at, path, method, body);
   const names = closedLabelsOf(account);
   const drops = dropsOf(account);
-  return { call, source: restThreadSource(call, names.length > 0 ? new ClosedLabels(names, labelAnswers(call)) : undefined, drops && new DropRules(drops)) };
+  return { call, source: restThreadSource(call, names.length > 0 ? new ClosedLabels(names, labelAnswers(call)) : undefined, drops && new DropRules(drops), reads) };
 }
 
 // ── body conversion ──
@@ -1551,7 +1560,7 @@ if (import.meta.main) {
     const plain = e instanceof RunStoppedError || e instanceof RouteCannotError || e instanceof RouteConfigError || e instanceof AddressError;
     const refused = e instanceof PrivateMessageError || e instanceof UncheckedThreadError || e instanceof ClosedLabelsError || e instanceof ApprovalNeededError; // --replace of a draft that may not be read
     console.error(plain || refused ? e.message : e);
-    process.exit(refused ? e.exitCode : 1);
+    process.exit(refused || e instanceof SignInError ? e.exitCode : 1);
   });
 
 
@@ -1602,6 +1611,7 @@ if (import.meta.main) {
     process.exit(PRIVATE_LIST_EXIT);
   }
   const { call, source, mailbox } = await connect(args.account, privateList);
+  privateList = forReader(privateList, source.reads);
   const checks = screeningRun(); // one time budget for every check of this run
   const screenThreads = (refs: MessageRef[]) => privateThreadsOrThrow(source, refs, privateList, checks);
 
@@ -1663,6 +1673,9 @@ if (import.meta.main) {
     console.error((e as Error).message);
     process.exit(1);
   }
+
+  const { replace } = args;
+  if (replace && !mailbox) await assertDraftMayGo(source, replace, async () => (await call(`drafts/${replace}?format=metadata`)).message as MessageRef, privateList);
 
   const message = { raw: b64url(mime), ...(threadId ? { threadId } : {}) };
 
@@ -1755,14 +1768,16 @@ if (import.meta.main) {
     // and the earlier versions were stored the same way.
     const stored = all.find((d) => d.id === createdDraftId);
     if (!stored) throw new Error(`the new draft ${createdDraftId} is not in the Drafts listing, so nothing could be compared with it`);
-    if (leaves && all.some((d) => d.id === leaves)) exitCode = 3; // named in the notes; nothing else about it is said
+    // A reader is told the same whether the old one exists or not.
+    if (leaves && (source.reads || all.some((d) => d.id === leaves))) exitCode = 3; // named in the notes; nothing else about it is said
     const raw = findLingering(stored, all.filter((d) => d.id !== args.replace));
     // Only drafts outside private threads are ever printed or deleted; the rest are counted.
     const found = { superseded: await withoutPrivateThreads(raw.superseded, screenThreads), related: await withoutPrivateThreads(raw.related, screenThreads) };
     const dropped = all.filter((d) => d.dropped && d.id !== stored.id).length;
-    if (dropped > 0) console.error(droppedLine(dropped) + " They are neither listed nor pruned here.");
+    if (dropped > 0 && !source.reads) console.error(droppedLine(dropped) + " They are neither listed nor pruned here.");
     const withheld = all.filter((d) => d.private && !d.dropped && d.id !== stored.id).length + raw.superseded.length - found.superseded.length + raw.related.length - found.related.length;
-    if (withheld > 0) console.error(withheldLine(withheld, "draft", !!source.closed) + " They are neither listed nor pruned here.");
+    if (source.reads) console.error(READER_LINE);
+    else if (withheld > 0) console.error(withheldLine(withheld, "draft", !!source.closed) + " They are neither listed nor pruned here.");
     related = found.related;
     if (args.pruneSuperseded && mailbox) {
       superseded = found.superseded;

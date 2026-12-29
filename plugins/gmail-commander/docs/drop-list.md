@@ -23,6 +23,7 @@ In `~/.claude/tools/gmail-routes.json`, on either route, with `from`, `to` or bo
 | the same with `--json` | `{"left_out": {"dropped": 2, "unchecked": 0, "why": "..."}, "results": [...]}` instead of a plain array, and the line on stderr. When nothing was left out, the array stays as it was |
 | `export` | the file holds the rest, and the line stands on stderr |
 | `read`, `--reply-to`, `attribution-parse.ts --id` | exit 5, with a sentence that names the drop list |
+| `draft-delete`, `draft-update`, `--replace` with the id of such a draft | exit 5 before anything is made or deleted (direct route; Google's connection deletes no draft) |
 | draft checks (`gmail-draft.ts`, `gmail-drafts-audit.ts`) | such a draft is never compared, named or pruned; the audit counts it in `dropped`. One that could not be checked stops the check, with exit 4 and 2 |
 | the Telegram bot | shows the rest; when nothing else was found it shows the line as an error, never "No emails found" |
 

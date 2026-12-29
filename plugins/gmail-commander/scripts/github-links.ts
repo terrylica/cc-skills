@@ -13,8 +13,9 @@
  *
  * Deliberately self-contained (no import from gmail-draft.ts, which imports this file, and no
  * package), so it runs with bare `bun`. The three body-syntax rules it shares with gmail-draft.ts are
- * small copies, named as such below.
+ * small copies, named as such below. `gh` is started like every other program (start-program.ts).
  */
+import { ALL_BUT_THE_SIGN_IN, startProgram } from "./gmail-cli/lib/start-program.ts";
 
 /** Copy of gmail-draft.ts QUOTE_LINE_PATTERN: a `>` quotation line. */
 const QUOTE_LINE_PATTERN = /^\s{0,3}>\s?/;
@@ -195,11 +196,12 @@ export const GH_TIMEOUT_MS = 15_000;
 export async function runGh(args: string[], timeoutMs = GH_TIMEOUT_MS): Promise<GhResult> {
   const bin = Bun.which("gh");
   if (!bin) return { ok: false, code: null, stderr: "", unavailable: "gh CLI not found on PATH" };
-  const proc = Bun.spawn([bin, ...args], {
+  const proc = startProgram([bin, ...args], {
+    needs: ALL_BUT_THE_SIGN_IN,
+    set: { GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1", NO_COLOR: "1" },
     stdin: "ignore",
     stdout: "pipe",
     stderr: "pipe",
-    env: { ...process.env, GH_PROMPT_DISABLED: "1", GH_NO_UPDATE_NOTIFIER: "1", NO_COLOR: "1" },
   });
   let timedOut = false;
   const timer = setTimeout(() => {
