@@ -351,48 +351,79 @@ const listed = (address: string): Listed => {
 /** A list of these addresses and nothing else: no line of it is a comment or a rule. */
 export const listOf = (addresses: readonly string[]): PrivateAddresses => ({ path: "", entries: addresses.map(listed) });
 
+/** What one line of the file says: nothing, a domain, an address, or in words what it is not. */
+function readLine(raw: string): { domain?: string; entry?: Listed; not?: string } {
+  const line = raw.trim();
+  if (!line || line.startsWith("#")) return {};
+  const domainLine = NO_AI_DOMAIN_LINE.exec(line);
+  if (domainLine) {
+    const domain = (domainLine[1] ?? "").trim().toLowerCase().replace(/\.$/, "");
+    return DOMAIN.test(domain) ? { domain } : { not: "is not one domain after no-ai-domain" };
+  }
+  const visible = VISIBLE_LINE.exec(line);
+  const cut = visible ? null : BEFORE_LINE.exec(line);
+  const address = visible ? (visible[1] ?? "") : cut ? cut[1]! : line;
+  const before = cut ? Date.parse(cut[2]!) : undefined;
+  if (cut && (!UTC_TIME.test(cut[2]!) || !Number.isFinite(before))) return { not: "has a cut-off that is not an ISO-8601 UTC time" };
+  if (!BARE_ADDRESS.test(address)) return { not: `is not one bare email address${visible ? " after visible-address" : ""}` };
+  return { entry: { ...listed(address), ...(before !== undefined ? { before } : {}), ...(visible ? { visible: true as const } : {}) } };
+}
+const linesOf = (text: string) => text.split(/\r\n|\r|\n/);
+
 /** Parse the file's text. Throws PrivateListError naming the line number (never the line). */
 export function parsePrivateAddresses(text: string, path = "(text)"): PrivateAddresses {
   const entries: Listed[] = [];
   const noAiDomains: string[] = [];
-  text.split(/\r\n|\r|\n/).forEach((raw, i) => {
-    const line = raw.trim();
-    if (!line || line.startsWith("#")) return;
-    const domainLine = NO_AI_DOMAIN_LINE.exec(line);
-    if (domainLine) {
-      const domain = (domainLine[1] ?? "").trim().toLowerCase().replace(/\.$/, "");
-      if (!DOMAIN.test(domain)) {
-        throw new PrivateListError(`${path}: line ${i + 1} is not one domain after no-ai-domain; every read refuses until it is fixed`);
-      }
-      if (!noAiDomains.includes(domain)) noAiDomains.push(domain);
-      return;
-    }
-    const visible = VISIBLE_LINE.exec(line);
-    const cut = visible ? null : BEFORE_LINE.exec(line);
-    const address = visible ? (visible[1] ?? "") : cut ? cut[1]! : line;
-    let before: number | undefined;
-    if (cut) {
-      before = Date.parse(cut[2]!);
-      if (!UTC_TIME.test(cut[2]!) || !Number.isFinite(before)) {
-        throw new PrivateListError(`${path}: line ${i + 1} has a cut-off that is not an ISO-8601 UTC time; every read refuses until it is fixed`);
-      }
-    }
-    if (!BARE_ADDRESS.test(address)) {
-      throw new PrivateListError(`${path}: line ${i + 1} is not one bare email address${visible ? " after visible-address" : ""}; every read refuses until it is fixed`);
-    }
-    entries.push({ ...listed(address), ...(before !== undefined ? { before } : {}), ...(visible ? { visible: true as const } : {}) });
+  linesOf(text).forEach((raw, i) => {
+    const { domain, entry, not } = readLine(raw);
+    if (not) throw new PrivateListError(`${path}: line ${i + 1} ${not}; every read refuses until it is fixed`);
+    if (domain && !noAiDomains.includes(domain)) noAiDomains.push(domain);
+    if (entry) entries.push(entry);
   });
   return { path, entries, noAiDomains };
+}
+
+/**
+ * Checks a candidate for the standard list by itself, without the list that is in place now: its form, and the lines that
+ * the required file beside the standard list names. The answer names lines by their number only.
+ */
+export function checkCandidate(path: string): { good: boolean; says: string[] } {
+  let text: string;
+  try {
+    text = readFileSync(path, "utf-8");
+  } catch (e) {
+    return { good: false, says: [`The candidate cannot be read (${errorCode(e)}).`] };
+  }
+  const lines = linesOf(text).map(readLine);
+  const faults = lines.flatMap(({ not }, i) => (not ? [`line ${i + 1} ${not}`] : []));
+  const [addresses, domains] = [lines.filter((l) => l.entry).length, lines.filter((l) => l.domain).length];
+  if (faults.length + addresses + domains === 0) faults.push("The candidate names no address and no domain, so it closes nothing.");
+  const required = `gmail-private-addresses.txt${REQUIRED_SUFFIX}`;
+  let must: ReturnType<typeof loadRequiredLines> = null;
+  try {
+    must = loadRequiredLines(standardFile("gmail-private-addresses.txt"));
+    if (must) faults.push(...missingLines(text, must).map(({ at }) => `required line ${at} of ${required} is not in the candidate`));
+  } catch {
+    faults.push(`${required} beside the standard list cannot be read or names no line, so every program would refuse.`);
+  }
+  if (faults.length > 0) return { good: false, says: [...faults, "Not good: with this list every program would refuse, or close less than it must."] };
+  const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+  return { good: true, says: [`Good: ${count(addresses, "address", "addresses")} and ${count(domains, "no-ai-domain", "no-ai-domains")}. ${must ? "It holds every required line." : `There is no ${required}, so no line is required.`}`] };
 }
 
 const errorCode = (e: unknown): string => (e as NodeJS.ErrnoException).code ?? "error";
 
 /** The lines of a file that say something, with their line numbers, ready to compare. */
 function comparableLines(text: string): Array<{ line: string; at: number }> {
-  return text
-    .split(/\r\n|\r|\n/)
+  return linesOf(text)
     .map((raw, i) => ({ line: raw.trim().replace(/\s+/g, " ").toLowerCase(), at: i + 1 }))
     .filter(({ line }) => line && !line.startsWith("#"));
+}
+
+/** The required lines that a list lacks. */
+function missingLines(text: string, required: Array<{ line: string; at: number }>): Array<{ line: string; at: number }> {
+  const held = new Set(comparableLines(text).map(({ line }) => line));
+  return required.filter(({ line }) => !held.has(line));
 }
 
 /** The lines the list at `path` must hold, or `null` when no required-lines file stands beside it. */
@@ -449,8 +480,7 @@ function loadList(path: string): PrivateAddresses | null {
   }
   const list = parsePrivateAddresses(text, path);
   if (required) {
-    const held = new Set(comparableLines(text).map(({ line }) => line));
-    const missing = required.find(({ line }) => !held.has(line));
+    const [missing] = missingLines(text, required);
     if (missing) {
       throw new PrivateListError(`${path}: lacks the line that line ${missing.at} of ${path}${REQUIRED_SUFFIX} requires; every read refuses until it is back`);
     }

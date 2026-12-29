@@ -283,6 +283,8 @@ An entry with `sign_in`, `reads_visible` and `folders` is a reader: a program th
 
 The owner can list addresses whose mail an agent must never see. A conversation that involves a listed address is skipped by every read path in this plugin: the `gmail` CLI (`list`, `search`, `read`, `export`, `drafts`, `--save-images`, `--save-attachments`, `draft --reply-to`), `gmail-draft.ts --reply-to`, the lingering-drafts check in `gmail-draft.ts`, `gmail-drafts-audit.ts`, `attribution-parse.ts --id`, and the Telegram bot (which reads through the CLI).
 
+`$GMAIL_CLI check-list <file>` checks a file that is to become this list, before it is put in place: its form, and the lines that the `.required` file beside the standard list names. It needs no account and asks nothing, works when the list in place is missing or broken, and names lines by their number, never an address. Exit 0 means good.
+
 **This is a rule in the tool, not a lock.** The OAuth token can still read every message. Only this plugin's own tools refuse, so never reach the mail another way (a raw API call, another client, the web UI through a browser) to get round it. When a tool refuses or leaves something out, tell the operator the count and stop; do not try to learn what it was.
 
 **The file**: `~/.claude/tools/gmail-private-addresses.txt`, kept private on the machine and never committed anywhere. Each line holds one bare address (`owner@example.com`, not `Name <owner@example.com>`). Blank lines and lines starting with `#` are ignored, and case does not matter. `GMAIL_PRIVATE_ADDRESSES_FILE` names a second list that counts beside this one; no variable switches this one off.

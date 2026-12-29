@@ -32,7 +32,7 @@ import {
 import { ArgumentError, atMost, readArguments, type Flag } from "./lib/arguments.ts";
 import { approve } from "./lib/approval.ts";
 import type { SavedImage, SavedAttachment } from "./lib/types.ts";
-import { ApprovalNeededError, ClosedLabelsError, IncompleteAnswerError, PrivateListError, UNCHECKED_EXIT, PrivateMessageError, UncheckedThreadError, httpReason, loadPrivateAddresses, probeMessageId } from "./lib/private-addresses.ts";
+import { ApprovalNeededError, ClosedLabelsError, IncompleteAnswerError, PrivateListError, UNCHECKED_EXIT, PrivateMessageError, UncheckedThreadError, checkCandidate, httpReason, loadPrivateAddresses, probeMessageId } from "./lib/private-addresses.ts";
 
 /**
  * Resolve the email body from --body OR --body-file (mutually exclusive).
@@ -145,6 +145,10 @@ COMMANDS:
   drafts            List drafts with draft IDs
   draft-delete <id> Delete a draft by draft ID
   draft-update <id> Replace a draft (make the new one, then delete the old)
+  check-list <file> Check a file that is to become the private-address list: its form,
+                    and the lines that the .required file beside the standard list
+                    names. Needs no account and asks nothing. It names lines by their
+                    number, never an address. Exit 0 when it is good, else 1
   exists --message-id <id> [--label <name>]...
                     Delivery probe for tests: how many messages carry this
                     Message-ID header, and which of INBOX, SPAM, TRASH, SENT and
@@ -354,6 +358,7 @@ const COMMANDS: Record<string, { words: number; flags: string[] }> = {
   drafts: { words: 0, flags: ["number"] },
   "draft-delete": { words: 1, flags: [] },
   "draft-update": { words: 1, flags: DRAFT },
+  "check-list": { words: 1, flags: [] },
   exists: { words: 0, flags: ["message-id", "label"] },
 };
 
@@ -387,6 +392,18 @@ async function main() {
     process.exit(0);
   }
   const { command, args, values, maxResults, asJson } = line;
+
+  if (command === "check-list") {
+    // Before the list in place, the routes and the sign-in are looked at: it has to work when one of them is broken.
+    if (!args[0]) {
+      console.error("Error: check-list needs the file to check");
+      process.exit(1);
+    }
+    const { good, says } = checkCandidate(args[0]);
+    if (asJson) printJson({ good, says });
+    else for (const line of says) (good ? console.log : console.error)(line);
+    process.exit(good ? 0 : 1);
+  }
 
   try {
     if (command === "approve") return await approve(args.join(" "));
