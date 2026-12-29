@@ -1,3 +1,39 @@
+# [36.9.0](https://github.com/terrylica/cc-skills/compare/v36.8.0...v36.9.0) (2026-12-29)
+
+
+### Features
+
+* **gmail-commander:** approval question for a person, protections that always count, exact recipients ([#88](https://github.com/terrylica/cc-skills/issues/88)) ([6cc6066](https://github.com/terrylica/cc-skills/commit/6cc606672fefaf20ecf99e746417a56c126660b0))
+
+Company mailboxes need four things that personal ones did not: a person has to be able to answer Google's approval question, protections must hold whatever an agent sets for one run, some mail is only noise for one mailbox, and a mailbox can belong to one project folder. While these were reviewed, older faults in reading recipients and command words came to light; they are fixed here too.
+
+- New command "gmail approve [search]" shows Google's question to a person at a real terminal, with the value that each choice sends, and takes the answer only from the keyboard. No other command shows or answers it. "lists_complete_until" is a date that a person writes, never more than 90 days ahead.
+- Closed labels, private addresses, drop rules and folder limits of the standard files always count; an environment variable only adds. A settings file that is a link to nothing, or can't be read, stops the program.
+- "drop" leaves out single messages by sender or recipient, with a count; "folders" lets an account work only when started inside one of them.
+- Recipients that somebody gives: each address ends up in the draft or the draft is refused before any request. Until now a forgotten comma, a leading apostrophe or a name with letters like ö in a list could lose or change a recipient. Groups are refused.
+- No word on the command line is ignored any more: an unquoted list of addresses, an unknown flag, a flag without its value or a second value stops the program and is named. "--flag=value" works everywhere.
+- Mail that could not be checked says its true cause; "try again" stands only for a passing fault.
+- The folder of stored verdicts carries CACHEDIR.TAG, so backups with --exclude-caches leave it out.
+- Limits: an agent that drives a whole terminal and reads its screen could answer the question; drop rules look at From, To, Cc and Bcc only.
+- Install this version on every machine before writing the new settings: 36.8.0 and older refuse them.
+
+Co-authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+
+* **gmail-commander:** tell a partial Google result from a complete one ([#87](https://github.com/terrylica/cc-skills/issues/87)) ([c5c70ea](https://github.com/terrylica/cc-skills/commit/c5c70ea87f7e85d5652f16590f9af6c4ac4ef113))
+
+On company accounts Google can hold back mail from outside or refuse a call until a person approves it, and it gives no sign that a list was shortened. An agent could then report "nothing new" although mail was there. The tool now never lets a partial or refused answer look like a complete one.
+
+- New exit 8 for list, search, drafts and export: something could not be checked or may be missing. With --json the answer is then {"complete": false, "why": ..., "results": [...]} instead of a plain array. Mail that a rule leaves out stays exit 0 with its count.
+- A refused call is exit 7 with its own sentence, never an empty result.
+- On google-mcp each account says what it is in gmail-routes.json: "mailbox": "personal" or "workspace". Without it nothing counts as complete; a workspace account always ends with exit 8, because Google names no sign of a shortened list.
+- On the direct route a list with a check that Gmail did not answer is now exit 8 instead of 0.
+- Only Google's known status words are printed; an error inside an answer is an error, not an empty search.
+- A stored "clear" whose earlier message was not found counts for one day only.
+- Named limit: Google's connection does not show Spam. A reply in another conversation to a private mail there is shown when nothing in the reply gives it away.
+- Install this version on every machine before writing "mailbox": 36.8.0 and older refuse it.
+
+Co-authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+
 # [36.8.0](https://github.com/terrylica/cc-skills/compare/v36.7.0...v36.8.0) (2026-12-29)
 
 
