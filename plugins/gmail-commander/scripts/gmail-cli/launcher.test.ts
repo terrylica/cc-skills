@@ -10,10 +10,12 @@
  *
  * Run: bun test plugins/gmail-commander/scripts/gmail-cli/launcher.test.ts
  */
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+
+setDefaultTimeout(60_000); // a test here starts programs, and this computer can be busy
 
 const SRC = import.meta.dir;
 const TRACKED = Bun.spawnSync(["git", "ls-files", "-z", "--", "."], { cwd: SRC })

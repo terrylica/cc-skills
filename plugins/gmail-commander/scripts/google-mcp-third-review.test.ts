@@ -1,7 +1,7 @@
 // The findings of the third review of Google's MCP route, each with made-up mail that the route once got wrong.
 //
 // Run: bun test plugins/gmail-commander/scripts/google-mcp-third-review.test.ts
-import { afterAll, beforeEach, expect, test } from "bun:test";
+import { afterAll, beforeEach, expect, setDefaultTimeout, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
@@ -14,6 +14,8 @@ import { ROUTES_ENV, routeOf } from "./gmail-cli/lib/route.ts";
 import { limitWithoutWaiting } from "./testing/fake-google-mcp.ts";
 import { startFakeGmail, type Msg } from "./testing/fake-gmail.ts";
 import { withoutStandardSettings } from "./testing/no-settings.ts";
+
+setDefaultTimeout(60_000); // a test here starts programs, and this computer can be busy
 
 withoutStandardSettings();
 

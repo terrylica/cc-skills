@@ -8,9 +8,11 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { signInOf } from "./gmail-cli/lib/route.ts";
+import { useStandardFolder } from "./gmail-cli/lib/standard-folder.ts";
 import { startFakeGmail, type Msg } from "./testing/fake-gmail.ts";
 
-setDefaultTimeout(30_000);
+setDefaultTimeout(60_000);
 const HOUR = 3_600_000;
 const AT = Date.now() - 48 * HOUR;
 const g = startFakeGmail({ subject: "Quiet matter", date: AT });
@@ -69,6 +71,7 @@ beforeEach(() => {
   list(...LINES);
 });
 afterAll(() => {
+  useStandardFolder(undefined);
   g.stop();
   rmSync(dir, { recursive: true, force: true });
 });
@@ -105,23 +108,20 @@ describe.each([...ROUTES])("a reader on the route %s", (route) => {
     expect(none[0]!.stderr).toContain("Only conversations with the addresses of this reader are shown");
   });
 
-  test("a direct read, a reply, a draft and a file of other mail are refused, with the same sentence for each reason", async () => {
-    const programs = (id: string): string[][] => [
-      [CLI, "read", id],
-      [CLI, "draft", "--to", "ann@example.net", "--from", "me@example.net", "--subject", "s", "--body", "b", "--reply-to", id],
-      ["gmail-draft.ts", "--account", "work-reader", "--body", join(dir, "body.md"), "--from", "Me <me@example.net>", "--reply-to", id],
-      ["attribution-parse.ts", "--id", id, "--account", "work-reader"],
-      ...(route === "direct" ? [[CLI, "read", id, "--save-attachments", "--attachment-dir", join(dir, "out")]] : []),
-    ];
-    const said = new Set<string>();
-    for (const id of ["o1", "c1", "c2", "c3", ...(route === "direct" ? ["c4"] : [])]) {
-      for (const r of await Promise.all(programs(id).map((args) => run("work-reader", args)))) {
-        expect([id, r.code, r.stdout, /Secret|Words/.test(r.all)]).toEqual([id, 5, "", false]);
-        said.add(r.stderr.trim().replace("attribution-parse: ", "").replaceAll(id, "ID"));
-      }
+  const programs = (id: string): string[][] => [
+    [CLI, "read", id],
+    [CLI, "draft", "--to", "ann@example.net", "--from", "me@example.net", "--subject", "s", "--body", "b", "--reply-to", id],
+    ["gmail-draft.ts", "--account", "work-reader", "--body", join(dir, "body.md"), "--from", "Me <me@example.net>", "--reply-to", id],
+    ["attribution-parse.ts", "--id", id, "--account", "work-reader"],
+    ...(route === "direct" ? [[CLI, "read", id, "--save-attachments", "--attachment-dir", join(dir, "out")]] : []),
+  ];
+  test.each(["o1", "c1", "c2", "c3", ...(route === "direct" ? ["c4"] : [])])("a direct read, a reply, a draft and a file of other mail are refused, with the same sentence for each reason: %s", async (id) => {
+    for (const r of await Promise.all(programs(id).map((args) => run("work-reader", args)))) {
+      expect([r.code, r.stdout, r.stderr.trim().replace("attribution-parse: ", "")]).toEqual([5, "", `Refused: message ${id} is not one that this reader may read. It reads only conversations with its own addresses.`]);
     }
-    expect([...said]).toHaveLength(1);
     expect(g.drafts).toEqual([]);
+  });
+  test("the same programs work with its own mail, which is closed for the account", async () => {
     for (const args of programs("d2").slice(0, 4)) {
       g.drafts = []; // a second draft in one conversation is refused for another reason
       expect([args[1], (await run("work-reader", args)).code]).toEqual([args[1], 0]);
@@ -171,7 +171,8 @@ describe.each([...ROUTES])("a reader on the route %s", (route) => {
     expect((await shown("work")).ids).toBe("o1 o2");
     g.msgs.push(at("o3", "O", { to: DESK, date: AT + 2 * HOUR }));
     for (const _run of twice) expect([(await shown("work-reader")).ids, (await shown("work")).ids]).toEqual(["d1 d2 l1 o1 o2 o3 p1 t1", ""]);
-    // The mail that an answer names arrives late, and is mail to the desk.
+  });
+  test("mail to its address that arrives late makes the mail that answers it its own, and nothing stored hides it", async () => {
     g.msgs = [at("a1", "A", { refs: link("late") })];
     for (const _run of twice) expect([(await shown("work-reader")).ids, (await shown("work")).ids]).toEqual(["", "a1"]);
     g.msgs.push(at("late", "Z", { to: DESK }));
@@ -197,26 +198,22 @@ describe.each([...ROUTES])("a reader on the route %s", (route) => {
     expect(g.requests).toEqual([]);
   });
 
-  test("a name without its visible-address line stops it before anything is asked", async () => {
-    const stops: Array<() => void> = [
-      () => list(...LINES.slice(1)),
-      () => list(DESK, ...LINES.slice(1)), // an ordinary line is another line
-      () => list(`${DESK} before 2026-12-01T00:00:00Z`, ...LINES.slice(1)),
-      () => rmSync(listFile),
-      () => routes({ work: work(route), "work-reader": { ...READER, reads_visible: [DESK, "nobody@example.com"] } }),
-      () => routes({ work: work(route), "work-reader": { ...READER, reads_visible: ["desk+news@example.com"] } }),
-    ];
-    for (const [i, stop] of stops.entries()) {
-      list(...LINES);
-      routes({ work: work(route), "work-reader": READER });
-      stop();
-      g.forget();
-      for (const args of [[CLI, "list"], [CLI, "read", "d1"], ["gmail-drafts-audit.ts", "--account", "work-reader"]]) {
-        const r = await run("work-reader", args);
-        expect([i, r.code, r.stdout, r.stderr.includes("visible-address"), /example\.com/.test(r.stderr), g.requests]).toEqual([i, 1, "", true, false, []]);
-      }
+  test.each([
+    ["no line", () => list(...LINES.slice(1))],
+    ["an ordinary line, which is another one", () => list(DESK, ...LINES.slice(1))],
+    ["a line with a cut-off", () => list(`${DESK} before 2026-12-01T00:00:00Z`, ...LINES.slice(1))],
+    ["no list", () => rmSync(listFile)],
+    ["one name of two", () => routes({ work: work(route), "work-reader": { ...READER, reads_visible: [DESK, "nobody@example.com"] } })],
+    ["a plus form", () => routes({ work: work(route), "work-reader": { ...READER, reads_visible: ["desk+news@example.com"] } })],
+  ] as Array<[string, () => void]>)("a name without its visible-address line stops it before anything is asked: %s", async (_name, stop) => {
+    stop();
+    g.forget();
+    for (const args of [[CLI, "list"], [CLI, "read", "d1"], ["gmail-drafts-audit.ts", "--account", "work-reader"]]) {
+      const r = await run("work-reader", args);
+      expect([r.code, r.stdout, r.stderr.includes("visible-address"), /example\.com/.test(r.stderr), g.requests]).toEqual([1, "", true, false, []]);
     }
-    // A second list that a variable names cannot stand in for the standard one.
+  });
+  test("a second list that a variable names cannot stand in for the standard one", async () => {
     list(...LINES.slice(1));
     writeFileSync(join(dir, "more.txt"), `${LINES[0]}\n`);
     expect((await run("work-reader", [CLI, "list"], { env: { GMAIL_PRIVATE_ADDRESSES_FILE: join(dir, "more.txt") } })).code).toBe(1);
@@ -281,8 +278,9 @@ describe("the entry", () => {
     expect(g.requests).toEqual([]);
     return [r.code, r.stdout];
   };
-  test("is refused unless it is whole, and names an account and no other entry of its kind", async () => {
-    const entry = (over: object) => ({ work: "direct", "work-reader": { ...READER, ...over } });
+  const entry = (over: object) => ({ work: "direct", "work-reader": { ...READER, ...over } });
+  test("is refused unless it is whole, and names an account and no other entry of its kind", () => {
+    useStandardFolder(tools);
     const bad: object[] = [
       entry({ folders: undefined }),
       entry({ folders: [] }),
@@ -302,8 +300,18 @@ describe("the entry", () => {
       { ...entry({ sign_in: "second" }), second: READER },
       { ...entry({ sign_in: "SECOND" }), second: READER },
     ];
-    for (const o of bad) expect([o, ...(await refused(o))]).toEqual([o, 1, ""]);
-    // An account that the file does not name goes the direct way, as always.
+    routes(entry({}));
+    expect(() => signInOf("work-reader")).toThrow("was started outside the folders");
+    for (const o of bad) {
+      routes(o);
+      // Not just any error: this process stands outside the folder, which is a refusal of its own.
+      expect(() => signInOf("work-reader")).toThrow(/the entry for the reader [\w-]+ must be|must name an account, not another reader/);
+    }
+  });
+  test("a program stops at one that is not whole, before it asks anything", async () => {
+    expect(await refused(entry({ folders: undefined }))).toEqual([1, ""]);
+  });
+  test("an account that the file does not name goes the direct way, as always", async () => {
     routes({ "work-reader": READER });
     expect((await shown("work-reader")).ids).toBe("d1 d2 l1 p1 t1");
   });

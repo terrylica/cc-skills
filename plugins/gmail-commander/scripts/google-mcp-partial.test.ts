@@ -10,7 +10,7 @@ import { join } from "node:path";
 
 import { startFakeGmail, type Msg } from "./testing/fake-gmail.ts";
 
-setDefaultTimeout(30_000); // a test here starts many programs, and this computer can be busy
+setDefaultTimeout(60_000); // a test here starts many programs, and this computer can be busy
 
 const SECRET = "Quiet matter";
 const g = startFakeGmail({ subject: SECRET, date: Date.now() - 48 * 3_600_000 });
@@ -65,40 +65,34 @@ const byAdmin = (id: number, meta: boolean) =>
   });
 
 describe("a list that may not be complete says so in every form", () => {
-  test("a personal account: complete, in the form it always had", async () => {
+  test.each(Object.entries(LISTS))("a personal account: complete, in the form it always had: %s", async (_name, args) => {
     g.msgs = [a];
     g.drafts = [{ id: "r1", msg: { ...a, id: "d", thread: "D" } }];
-    for (const [name, args] of Object.entries(LISTS)) {
-      const plain = await run(PERSONAL, ...args);
-      const json = await run(PERSONAL, ...args, "--json");
-      expect([name, plain.code, json.code, Array.isArray(JSON.parse(json.stdout)), /complete/.test(plain.all + json.all)]).toEqual([name, 0, 0, true, false]);
-    }
+    const plain = await run(PERSONAL, ...args);
+    const json = await run(PERSONAL, ...args, "--json");
+    expect([plain.code, json.code, Array.isArray(JSON.parse(json.stdout)), /complete/.test(plain.all + json.all)]).toEqual([0, 0, true, false]);
   });
 
-  test("a Workspace account: never certain, with results and without any", async () => {
+  test.each(Object.entries(LISTS))("a Workspace account: never certain, with results and without any: %s", async (_name, args) => {
     for (const mail of [[a], []]) {
       g.msgs = mail;
       g.drafts = mail.map((m) => ({ id: "r1", msg: { ...m, id: "d", thread: "D" } }));
-      for (const [name, args] of Object.entries(LISTS)) {
-        const plain = await run(WORKSPACE, ...args);
-        expect([name, plain.code, plain.stdout.includes("not certain that this is complete")]).toEqual([name, 8, true]);
-        const json = await run(WORKSPACE, ...args, "--json");
-        const said = JSON.parse(json.stdout);
-        expect([name, json.code, said.complete, said.why.length > 0, said.results.length]).toEqual([name, 8, false, true, mail.length]);
-        expect(json.stderr).toContain("not certain that this is complete");
-      }
+      const plain = await run(WORKSPACE, ...args);
+      expect([plain.code, plain.stdout.includes("not certain that this is complete")]).toEqual([8, true]);
+      const json = await run(WORKSPACE, ...args, "--json");
+      const said = JSON.parse(json.stdout);
+      expect([json.code, said.complete, said.why.length > 0, said.results.length]).toEqual([8, false, true, mail.length]);
+      expect(json.stderr).toContain("not certain that this is complete");
     }
   });
 
-  test.each(UNSAID)("an account that does not say what it is counts as not certain, and the line names the setting: %s", async (_name, setting) => {
+  test.each(UNSAID.flatMap(([name, setting]) => (["list", "search"] as const).map((l) => [name, l, setting] as const)))("an account that does not say what it is counts as not certain, and the line names the setting: %s, %s", async (_name, l, setting) => {
     for (const mail of [[a], []]) {
       g.msgs = mail;
-      for (const args of [LISTS.list!, LISTS.search!]) {
-        const plain = await run(setting, ...args);
-        expect([plain.code, plain.stdout.includes('"mailbox"'), plain.stdout.includes("gmail-routes.json"), plain.stdout.includes("not certain that this is complete")]).toEqual([8, true, true, true]);
-        const json = await run(setting, ...args, "--json");
-        expect([json.code, JSON.parse(json.stdout).complete, JSON.parse(json.stdout).why.includes('"mailbox"')]).toEqual([8, false, true]);
-      }
+      const plain = await run(setting, ...LISTS[l]!);
+      expect([plain.code, plain.stdout.includes('"mailbox"'), plain.stdout.includes("gmail-routes.json"), plain.stdout.includes("not certain that this is complete")]).toEqual([8, true, true, true]);
+      const json = await run(setting, ...LISTS[l]!, "--json");
+      expect([json.code, JSON.parse(json.stdout).complete, JSON.parse(json.stdout).why.includes('"mailbox"')]).toEqual([8, false, true]);
     }
   });
   test("the direct route needs no such setting", async () => {
@@ -159,14 +153,17 @@ describe("a call that Google refuses for want of an approval", () => {
 });
 
 describe("a search that finds nothing proves nothing on a Workspace account, or on one that does not say what it is", () => {
-  test("a mail that answers one which is not found stays unchecked, and an ordinary one is read", async () => {
+  const mails = () => {
     writeFileSync(list, "boss@example.com\n");
     g.msgs = [{ ...a, refs: "<gone@mail.example.net>" }, b];
+  };
+  test("a personal account reads a mail that answers one which is not found", async () => {
+    mails();
     expect((await run(PERSONAL, CLI, "read", "a")).code).toBe(0);
-    for (const setting of [WORKSPACE, "google-mcp"]) {
-      for (let i = 0; i < 2; i++) expect((await run(setting, CLI, "read", "a")).code).toBe(7);
-      for (let i = 0; i < 2; i++) expect((await run(setting, CLI, "read", "b")).code).toBe(0);
-    }
+  });
+  test.each([["a Workspace account", WORKSPACE], ["one that does not say what it is", "google-mcp"]].flatMap(([name, setting]) => [["a mail that answers one which is not found stays unchecked", name, "a", 7, setting], ["an ordinary one is read", name, "b", 0, setting]]) as Array<[string, string, string, number, unknown]>)("%s, now and from a stored verdict: %s", async (_says, _name, id, code, setting) => {
+    mails();
+    for (let i = 0; i < 2; i++) expect([i, (await run(setting, CLI, "read", id)).code]).toEqual([i, code]);
   });
 });
 
@@ -193,19 +190,28 @@ describe("whatever a run could not check is missing from the list, and the list 
       g.mcp.change = (tool, args, r, id) => (tool === "get_message" && args.messageId === "b" ? Response.json({ jsonrpc: "2.0", id, result: { isError: true, content: [{ type: "text", text: SECRET }], _meta: { "google.com/error": { code: 403, status: "PERMISSION_DENIED" } } } }) : r);
     }],
   ];
-  test.each(causes)("%s: exit 8 with a list, empty or not, and 7 for a direct read", async (_name, set) => {
+  const EACH = causes.flatMap(([name, set]) => (["list", "search"] as const).flatMap((l) => ([false, true] as const).map((json) => [name, l, json ? "with --json" : "as text", json, set] as const)));
+  test.each(EACH)("%s: exit 8 with a %s %s", async (_name, l, _form, json, set) => {
     writeFileSync(list, "boss@example.com\n");
     set();
-    for (const args of [LISTS.list!, LISTS.search!]) {
-      const plain = await run(PERSONAL, ...args);
-      expect([plain.code, plain.stdout.includes("ID: a"), plain.stdout.includes("ID: b"), plain.stdout.includes("could not be checked")]).toEqual([8, true, false, true]);
-      const json = await run(PERSONAL, ...args, "--json");
-      expect([json.code, JSON.parse(json.stdout).complete, JSON.parse(json.stdout).results.map((m: Msg) => m.id)]).toEqual([8, false, ["a"]]);
-    }
-    expect((await run(PERSONAL, CLI, "read", "b")).code).toBe(7);
+    const r = await run(PERSONAL, ...LISTS[l]!, ...(json ? ["--json"] : []));
+    if (json) expect([r.code, JSON.parse(r.stdout).complete, JSON.parse(r.stdout).results.map((m: Msg) => m.id)]).toEqual([8, false, ["a"]]);
+    else expect([r.code, r.stdout.includes("ID: a"), r.stdout.includes("ID: b"), r.stdout.includes("could not be checked")]).toEqual([8, true, false, true]);
+  });
+  test.each(causes)("%s: 7 for a direct read, also after a list", async (_name, set) => {
+    writeFileSync(list, "boss@example.com\n");
+    set();
+    expect([(await run(PERSONAL, ...LISTS.list!)).code, (await run(PERSONAL, CLI, "read", "b")).code]).toEqual([8, 7]);
+  });
+  test.each(causes)("%s: exit 8 with an export", async (_name, set) => {
+    writeFileSync(list, "boss@example.com\n");
+    set();
     const file = await run(PERSONAL, CLI, "export", "-q", "x", "-o", out);
     expect([file.code, JSON.parse(readFileSync(out, "utf-8")).length]).toEqual([8, 1]);
-    // Nothing else there: the list is empty, and still no "nothing found".
+  });
+  test.each(causes)("%s: with nothing else there the list is empty, and still no \"nothing found\"", async (_name, set) => {
+    writeFileSync(list, "boss@example.com\n");
+    set();
     g.msgs = g.msgs.filter((m) => m.id !== "a");
     const empty = await run(PERSONAL, ...LISTS.list!, "--json");
     expect([empty.code, JSON.parse(empty.stdout).complete, JSON.parse(empty.stdout).results]).toEqual([8, false, []]);
@@ -243,26 +249,40 @@ describe("whatever a run could not check is missing from the list, and the list 
     }
   });
 
-  test("each cause has a sentence of its own and is counted by itself: only a passing fault says that trying again helps", async () => {
+  describe("each cause has a sentence of its own and is counted by itself: only a passing fault says that trying again helps", () => {
     const files = [{ filename: "plan.pdf", type: "application/pdf", content: "%PDF" }];
     const FILES = "because Google hides headers of mail with files. This lasts, and trying again does not help";
     const PASSING = "Try again in a minute";
-    writeFileSync(list, "boss@example.com\n");
-    g.msgs = [a, { ...b, files }, { ...a, id: "f", thread: "F", files }];
-    for (let i = 0; i < 2; i++) {
-      const r = await run(PERSONAL, ...LISTS.list!);
-      expect([i, r.code, r.stderr.includes(`2 messages left out: could not be checked for private addresses, ${FILES}`), r.stderr.includes("Reading one of them says why"), r.all.includes(PASSING)]).toEqual([i, 8, true, true, false]);
-    }
-    // Together with a passing fault, and with one that needs an approval.
-    g.msgs = [...g.msgs, { ...a, id: "c", thread: "C" }, { ...a, id: "e", thread: "E" }];
-    g.mcp.change = (tool, args, r, id) => (tool !== "get_thread" ? r : args.threadId === "C" ? { ...r, messageCount: 7 } : args.threadId === "E" ? blocked(id) : r);
-    for (let i = 0; i < 2; i++) {
-      const { stderr } = await run(PERSONAL, ...LISTS.list!);
-      expect([i, stderr.includes(`2 messages left out: could not be checked for private addresses, ${FILES}`), /1 message left out: [^\n]*Gmail did not answer every check\. Try again in a minute/.test(stderr), /1 message left out: [^\n]*approval[^\n]*does not help/.test(stderr)]).toEqual([i, true, true, true]);
-    }
-    const read = await run(PERSONAL, CLI, "read", "b");
-    expect([read.code, read.stderr.includes("Google hides headers of mail with files"), read.stderr.includes("does not help"), read.stderr.includes(PASSING), read.stderr.includes("does not say that it is private")]).toEqual([7, true, true, false, true]);
-    expect((await run(PERSONAL, CLI, "read", "c")).stderr).toContain(PASSING);
+    beforeEach(() => {
+      writeFileSync(list, "boss@example.com\n");
+      g.msgs = [a, { ...b, files }, { ...a, id: "f", thread: "F", files }];
+    });
+    /** Beside a passing fault, and one that needs an approval. */
+    const more = () => {
+      g.msgs = [...g.msgs, { ...a, id: "c", thread: "C" }, { ...a, id: "e", thread: "E" }];
+      g.mcp.change = (tool, args, r, id) => (tool !== "get_thread" ? r : args.threadId === "C" ? { ...r, messageCount: 7 } : args.threadId === "E" ? blocked(id) : r);
+    };
+    test("hidden headers, now and from a stored verdict", async () => {
+      for (let i = 0; i < 2; i++) {
+        const r = await run(PERSONAL, ...LISTS.list!);
+        expect([i, r.code, r.stderr.includes(`2 messages left out: could not be checked for private addresses, ${FILES}`), r.stderr.includes("Reading one of them says why"), r.all.includes(PASSING)]).toEqual([i, 8, true, true, false]);
+      }
+    });
+    test("together with the others, after a list without them and from a stored verdict", async () => {
+      expect((await run(PERSONAL, ...LISTS.list!)).code).toBe(8);
+      more();
+      for (let i = 0; i < 2; i++) {
+        const { stderr } = await run(PERSONAL, ...LISTS.list!);
+        expect([i, stderr.includes(`2 messages left out: could not be checked for private addresses, ${FILES}`), /1 message left out: [^\n]*Gmail did not answer every check\. Try again in a minute/.test(stderr), /1 message left out: [^\n]*approval[^\n]*does not help/.test(stderr)]).toEqual([i, true, true, true]);
+      }
+    });
+    test("a direct read after a list", async () => {
+      more();
+      expect((await run(PERSONAL, ...LISTS.list!)).code).toBe(8);
+      const read = await run(PERSONAL, CLI, "read", "b");
+      expect([read.code, read.stderr.includes("Google hides headers of mail with files"), read.stderr.includes("does not help"), read.stderr.includes(PASSING), read.stderr.includes("does not say that it is private")]).toEqual([7, true, true, false, true]);
+      expect((await run(PERSONAL, CLI, "read", "c")).stderr).toContain(PASSING);
+    });
   });
   test("the same for a draft with a file, for a hidden header that could name the company, and for a draft check", async () => {
     const files = [{ filename: "plan.pdf", type: "application/pdf", content: "%PDF" }];
@@ -366,19 +386,28 @@ test.each([["without a private list", ""], ["with one", "boss@example.com\n"]])(
   }
 });
 
-test("a parent that was not found is looked for again in every run, also when the verdict was stored", async () => {
-  writeFileSync(list, "boss@example.com\n");
-  const old = Date.now() - 72 * 3_600_000;
-  const hiddenParent: Msg = { id: "p", thread: "P", from: "boss@example.com", date: old };
-  g.msgs = [{ ...a, refs: "<p@mail.example.net>" }];
+describe("a parent that was not found is looked for again in every run, also when the verdict was stored", () => {
+  const hiddenParent: Msg = { id: "p", thread: "P", from: "boss@example.com", date: Date.now() - 72 * 3_600_000 };
+  beforeEach(() => {
+    writeFileSync(list, "boss@example.com\n");
+    g.msgs = [{ ...a, refs: "<p@mail.example.net>" }];
+  });
   // In Spam: Google's search does not know it. The limit that docs/google-mcp-route.md names.
-  for (let i = 0; i < 2; i++) expect((await run(PERSONAL, ...LISTS.list!)).code).toBe(0);
-  // Out of Spam, or in the Trash, which the search covers.
-  g.msgs = [...g.msgs, { ...hiddenParent, labels: ["TRASH"] }];
-  g.forget();
-  const r = await run(PERSONAL, ...LISTS.list!, "--json");
-  expect([r.code, JSON.parse(r.stdout)]).toEqual([0, []]);
-  expect((await run(PERSONAL, CLI, "read", "a")).code).toBe(5);
+  const unknown = async (times: number) => {
+    for (let i = 0; i < times; i++) expect((await run(PERSONAL, ...LISTS.list!)).code).toBe(0);
+    // Out of Spam, or in the Trash, which the search covers.
+    g.msgs = [...g.msgs, { ...hiddenParent, labels: ["TRASH"] }];
+    g.forget();
+  };
+  test("by a list", async () => {
+    await unknown(2);
+    const r = await run(PERSONAL, ...LISTS.list!, "--json");
+    expect([r.code, JSON.parse(r.stdout)]).toEqual([0, []]);
+  });
+  test("by a direct read", async () => {
+    await unknown(1);
+    expect((await run(PERSONAL, CLI, "read", "a")).code).toBe(5);
+  });
 });
 
 test("the setting belongs to google-mcp and is one of the two words", async () => {

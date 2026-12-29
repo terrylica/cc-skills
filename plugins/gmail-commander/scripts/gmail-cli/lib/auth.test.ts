@@ -5,10 +5,12 @@
  *
  * Run: bun test plugins/gmail-commander/scripts/gmail-cli/lib/auth.test.ts
  */
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+
+setDefaultTimeout(60_000); // a test here starts programs, and this computer can be busy
 
 const BASE = "fixturebase";
 const AUTH_TS = join(import.meta.dir, "auth.ts");

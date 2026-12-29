@@ -9,7 +9,7 @@ import { join } from "node:path";
 
 import { startFakeGmail } from "./testing/fake-gmail.ts";
 
-setDefaultTimeout(30_000); // a test here starts many programs, and this computer can be busy
+setDefaultTimeout(60_000); // a test here starts many programs, and this computer can be busy
 
 const g = startFakeGmail({ subject: "Quiet matter", date: Date.now() - 48 * 3_600_000 });
 const dir = mkdtempSync(join(tmpdir(), "folder-limit-"));

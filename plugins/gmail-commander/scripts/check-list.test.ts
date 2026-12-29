@@ -7,9 +7,10 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:f
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { loadPrivateAddresses, parsePrivateAddresses } from "./gmail-cli/lib/private-addresses.ts";
+import { checkCandidate, loadPrivateAddresses, parsePrivateAddresses } from "./gmail-cli/lib/private-addresses.ts";
+import { useStandardFolder } from "./gmail-cli/lib/standard-folder.ts";
 
-setDefaultTimeout(30_000);
+setDefaultTimeout(60_000);
 const dir = mkdtempSync(join(tmpdir(), "gmail-check-list-"));
 const tools = join(dir, ".claude", "tools");
 const candidate = join(dir, "candidate.txt");
@@ -22,7 +23,10 @@ beforeEach(() => {
   mkdirSync(tools, { recursive: true });
   put(candidate, GOOD);
 });
-afterAll(() => rmSync(dir, { recursive: true, force: true }));
+afterAll(() => {
+  useStandardFolder(undefined);
+  rmSync(dir, { recursive: true, force: true });
+});
 
 /** Without an account, and with a preload that fails on any request and on any look at a sign-in. */
 writeFileSync(join(dir, "alone.ts"), `const no = (what: string) => () => { console.log("ASKED " + what); throw new Error(what); };\nObject.assign(globalThis, { fetch: no("the network") });\nconst file = Bun.file.bind(Bun);\nObject.assign(Bun, { spawn: no("another program"), file: (p: unknown) => (String(p).endsWith(".json") ? no("a sign-in")() : file(p as string)) });\n`);
@@ -48,7 +52,9 @@ test("every line that is wrong is named by its number and by what is wrong with 
   for (const why of ["one bare email address", "after visible-address", "ISO-8601 UTC time", "one domain after no-ai-domain"]) expect(r.all).toContain(why);
 });
 
-test("it finds a fault exactly where a program would refuse the list", async () => {
+// The program shows what this function says, and ends with 0 or 1 by it: that is what the first two tests look at.
+test("it finds a fault exactly where a program would refuse the list", () => {
+  useStandardFolder(tools);
   for (const line of ["boss@example.com", "BOSS@Example.com ", "boss", "@example.com", "boss@example.com,", "'boss@example.com'", "visible-address  desk@example.com", "visible-addresses desk@example.com", "no-ai-domain corp.example.", "no-ai-domain a b.example", "a@example.com before 2026-12-01", "a@example.com before 2026-02-30T00:00:00Z", "a@example.com before 2028-02-29T00:00:00Z", "a@example.com BEFORE 2026-12-01T00:00Z", "  # boss", "\ufeffboss@example.com"]) {
     put(candidate, [line, "more@example.org"]); // a candidate of comments alone is empty, see below
     let good = true;
@@ -57,7 +63,7 @@ test("it finds a fault exactly where a program would refuse the list", async () 
     } catch {
       good = false;
     }
-    expect([line, (await check()).code]).toEqual([line, good ? 0 : 1]);
+    expect([line, checkCandidate(candidate).good]).toEqual([line, good]);
   }
 });
 

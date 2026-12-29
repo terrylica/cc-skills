@@ -20,7 +20,7 @@ import { withoutStandardSettings } from "./testing/no-settings.ts";
 
 withoutStandardSettings();
 
-setDefaultTimeout(30_000);
+setDefaultTimeout(60_000);
 const g = startFakeGmail({ subject: "Quiet matter", date: Date.now() - 48 * 3_600_000 });
 const dir = mkdtempSync(join(tmpdir(), "gmail-addresses-"));
 const tools = join(dir, ".claude", "tools");

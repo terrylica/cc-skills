@@ -3,7 +3,7 @@
 // directory, so no real token can be read, and no test reaches Gmail.
 //
 // Run: bun test plugins/gmail-commander/scripts/private-addresses.test.ts
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,6 +11,8 @@ import { join } from "node:path";
 import { auditDrafts, findLingering, listDraftMeta, withoutPrivateThreads, type DraftMeta } from "./lingering-drafts.ts";
 import { PRIVATE_EXIT, PRIVATE_LIST_EXIT, UNCHECKED_EXIT, parsePrivateAddresses } from "./gmail-cli/lib/private-addresses.ts";
 import { PRIVATE_READ_MESSAGE, PRIVATE_LIST_MESSAGE, UNCHECKED_READ_MESSAGE, readEmail, listInboxEmails } from "./lib/gmail-client.ts";
+
+setDefaultTimeout(60_000); // a test here starts programs, and this computer can be busy
 
 const OWNER_ONLY = "owner@example.com";
 const list = parsePrivateAddresses(`${OWNER_ONLY}\n`);

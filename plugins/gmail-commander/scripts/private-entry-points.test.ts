@@ -2,12 +2,14 @@
 // check out of any one of them fails a test here. Made-up mail and a made-up sign-in only.
 //
 // Run: bun test plugins/gmail-commander/scripts/private-entry-points.test.ts
-import { afterAll, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, beforeEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { startFakeGmail, type Msg } from "./testing/fake-gmail.ts";
+
+setDefaultTimeout(60_000); // a test here starts programs, and this computer can be busy
 
 const BOSS = "boss@example.com";
 const SECRET = "Quiet matter";

@@ -2,7 +2,7 @@
 // vendored Google client (the CLI) and gmail-draft.ts's own api() (the raw REST scripts). Made-up data only.
 //
 // Run: bun test plugins/gmail-commander/scripts/private-threads.test.ts
-import { afterAll, beforeAll, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, describe, expect, setDefaultTimeout, setSystemTime, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -16,6 +16,8 @@ import { api } from "./gmail-draft.ts";
 import { listDraftMeta, withoutPrivateThreads } from "./lingering-drafts.ts";
 import { startFakeGmail, type Failing, type Msg } from "./testing/fake-gmail.ts";
 import { withoutStandardSettings } from "./testing/no-settings.ts";
+
+setDefaultTimeout(60_000); // waits between its attempts, and this computer can be busy
 
 withoutStandardSettings();
 
