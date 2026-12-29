@@ -7,7 +7,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { DAY_STOP, DayCount, McpClient } from "./gmail-cli/lib/google-mcp-client.ts";
+import { DayCount, dayStop, McpClient } from "./gmail-cli/lib/google-mcp-client.ts";
 import { McpMailbox } from "./gmail-cli/lib/google-mcp.ts";
 import { parsePrivateAddresses, screenThreads } from "./gmail-cli/lib/private-addresses.ts";
 import { limitWithoutWaiting } from "./testing/fake-google-mcp.ts";
@@ -154,7 +154,7 @@ test("14: two programs that count at the same moment stay under the day's limit"
   const usage = join(dir, "usage");
   const now = () => new Date();
   const [a, b] = [new DayCount("home", now, usage), new DayCount("home", now, usage)];
-  a.add(DAY_STOP - 10);
+  a.add(dayStop() - 10);
   let accepted = 0;
   const add = (c: DayCount) => {
     try {

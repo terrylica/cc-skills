@@ -184,7 +184,8 @@ TWO ROUTES:
   when every listed private address has a cut-off time and everything in the thread
   came after the latest one. Files are named, never opened. A draft with a file is
   not shown and hides its conversation.
-  Google allows 5,000 requests a day; the CLI stops before that and says so.
+  Google allows 5,000 requests a day, or what gmail-routes.json names for the
+  account; the CLI stops before that and says so.
 
 EXIT CODES:
   0 ok · 1 error · 2 usage (exists) · 5 refused: private message · 6 private-address list unreadable

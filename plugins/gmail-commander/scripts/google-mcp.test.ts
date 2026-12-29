@@ -7,7 +7,7 @@ import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { DAY_STOP, DayCount, McpClient, MinuteLimit, TOOLS, parseReply, type Tool } from "./gmail-cli/lib/google-mcp-client.ts";
+import { DayCount, dayStop, McpClient, MinuteLimit, TOOLS, parseReply, type Tool } from "./gmail-cli/lib/google-mcp-client.ts";
 import { McpMailbox } from "./gmail-cli/lib/google-mcp.ts";
 import { accessToken } from "./gmail-draft.ts";
 import { headerOf, readMime } from "./gmail-cli/lib/mime.ts";
@@ -128,7 +128,7 @@ describe("the shared rules over Google's connection", () => {
     "a raw message without content": () => (g.mcp.change = (tool, a, r) => (a.messageFormat === "RAW" ? { ...r, raw: undefined } : r)),
     "a raw message that is cut short": () => (g.mcp.change = (tool, a, r) => (a.messageFormat === "RAW" ? { ...r, raw: Buffer.from("From: a@b.example\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n--b\r\n\r\nx").toString("base64url") } : r)),
     "a reply link search with omitted content": () => (g.mcp.change = (tool, a, r) => (tool === "search_threads" ? { ...r, omittedContent: { omittedReasonCounts: [] } } : r)),
-    "drafts with omitted content": () => (g.mcp.change = (tool, _a, r) => (tool === "list_drafts" ? { ...r, omittedContent: {} } : r)),
+    "drafts with omitted content": () => (g.drafts.push({ id: "r1", msg: { id: "d", from: "me@example.net" } }), (g.mcp.change = (tool, _a, r) => (tool === "list_drafts" ? { ...r, omittedContent: {} } : r))),
     "a refusal that is not about the raw form": () =>
       (g.mcp.change = (_tool, a, _r, id) => (a.messageFormat === "RAW" ? Response.json({ jsonrpc: "2.0", id, result: { isError: true, _meta: { "google.com/error": { code: 403, status: "PERMISSION_DENIED" } } } }) : undefined)),
     "an answer that is not JSON-RPC": () => (g.mcp.change = (tool) => (tool === "get_thread" ? new Response("busy") : undefined)),
@@ -302,17 +302,17 @@ describe("speed and limits", () => {
     g.msgs = talk("t", 10);
     const mailbox = open();
     expect(await verdict(BOSS, "t", mailbox)).toBe("clear");
-    expect([asked("search_threads"), asked("get_message"), asked("list_drafts"), units]).toEqual([0, 10, 2, 32]);
+    expect([asked("search_threads"), asked("get_message"), asked("list_drafts"), units]).toEqual([0, 10, 0, 12]);
     await mailbox.getMessage("t-3");
-    expect(units).toBe(32);
+    expect(units).toBe(12);
     expect(await verdict(BOSS, "t", mailbox)).toBe("clear");
-    expect(units).toBe(43);
+    expect(units).toBe(13);
   });
 
-  test("when its first message is not in the mailbox, two searches answer for all ten", async () => {
+  test("when its first message is not in the mailbox, one search answers for all ten", async () => {
     g.msgs = talk("t", 10, true);
     expect(await verdict()).toBe("clear");
-    expect([asked("search_threads"), units]).toEqual([2, 52]);
+    expect([asked("search_threads"), units]).toEqual([1, 22]);
   });
 
   test("a message read in another conversation is searched for all the same: a second copy can be private", async () => {
@@ -336,9 +336,8 @@ describe("speed and limits", () => {
     const refs = await mailbox.listMessages({ q: "x", maxResults: 10 });
     const s = await screenThreads(mailbox.source, g.msgs.map((m) => ({ id: m.id, threadId: m.thread })), parsePrivateAddresses(BOSS));
     expect([refs.length, s.private.size, s.unchecked.size, asked("search_threads"), asked("get_message")]).toEqual([10, 0, 0, 1, 100]);
-    // Two looks at each thread, and the drafts once at first and once for the threads that end together.
-    expect(units).toBe(10 + 100 + 20 + 10 * asked("list_drafts"));
-    expect(asked("list_drafts")).toBeLessThanOrEqual(11);
+    // Two looks at each thread, and none at the drafts: the numbers say that there are none.
+    expect([units, asked("list_drafts")]).toEqual([10 + 100 + 20, 0]);
   });
 
   test("the day's count is shared by all programs, starts anew each Pacific day and stops before Google does", () => {
@@ -346,8 +345,8 @@ describe("speed and limits", () => {
     const evening = () => new Date("2026-12-28T07:59:00Z"); // 23:59 on the 27th in California
     const a = new DayCount("home", evening, usage);
     a.add(10);
-    new DayCount("home", evening, usage).add(DAY_STOP - 10);
-    expect(a.used).toBe(DAY_STOP);
+    new DayCount("home", evening, usage).add(dayStop() - 10);
+    expect(a.used).toBe(dayStop());
     expect(() => a.add(1)).toThrow(RunStoppedError);
     expect(() => a.add(1)).toThrow("midnight Pacific time");
     for (const other of ["other", "home.1", "home.2026-12-01"]) new DayCount(other, evening, usage).add(1);
@@ -359,7 +358,7 @@ describe("speed and limits", () => {
     const usage = join(dir, "usage-night");
     let now = new Date("2026-12-28T07:59:00Z");
     const count = new DayCount("home", () => now, usage);
-    count.add(DAY_STOP);
+    count.add(dayStop());
     expect(() => count.add(1)).toThrow(RunStoppedError);
     now = new Date("2026-12-28T08:01:00Z");
     count.add(3);

@@ -36,6 +36,7 @@ import {
   screenItems,
   screening,
   uncheckedLine,
+  hiddenLine,
   withheldLine,
   type ThreadSource,
 } from "./private-addresses.ts";
@@ -124,10 +125,14 @@ export async function messageExists(client: gmail_v1.Gmail, rawId: string, allow
 }
 
 /** Default report of what a list left out: one count line on stderr per reason, never a subject or sender. */
-export function reportWithheld(count: number, unchecked = 0, noun = "message"): void {
+export function reportWithheld(count: number, unchecked = 0, noun = "message", hidden = 0): void {
   if (count > 0) console.error(withheldLine(count, noun));
   if (unchecked > 0) console.error(uncheckedLine(unchecked, noun));
+  if (hidden > 0) console.error(hiddenLine(hidden, noun));
 }
+
+const report = (options: Pick<ListOptions, "onWithheld">, s: { withheld: number; unchecked: number; hidden: number }) =>
+  options.onWithheld ? options.onWithheld(s.withheld, s.unchecked, s.hidden) : reportWithheld(s.withheld, s.unchecked, "message", s.hidden);
 
 /** The messages a list names. */
 const listed = (messages: gmail_v1.Schema$Message[] | undefined) => (messages ?? []).filter((m) => m.id);
@@ -325,9 +330,9 @@ export async function listEmails(client: gmail_v1.Gmail, options: ListOptions): 
     ...(options.labelIds ? { labelIds: options.labelIds } : {}),
   });
 
-  const { shown, withheld, unchecked } = await screenItems(threadSourceOf(client), listed(res.data.messages), (m) => m, list);
-  (options.onWithheld ?? reportWithheld)(withheld, unchecked);
-  return fetchMessages(client, shown.map((m) => m.id!));
+  const screened = await screenItems(threadSourceOf(client), listed(res.data.messages), (m) => m, list);
+  report(options, screened);
+  return fetchMessages(client, screened.shown.map((m) => m.id!));
 }
 
 /**
@@ -341,9 +346,9 @@ export async function searchEmails(client: gmail_v1.Gmail, options: SearchOption
     maxResults: options.maxResults,
   });
 
-  const { shown, withheld, unchecked } = await screenItems(threadSourceOf(client), listed(res.data.messages), (m) => m, list);
-  (options.onWithheld ?? reportWithheld)(withheld, unchecked);
-  return fetchMessages(client, shown.map((m) => m.id!));
+  const screened = await screenItems(threadSourceOf(client), listed(res.data.messages), (m) => m, list);
+  report(options, screened);
+  return fetchMessages(client, screened.shown.map((m) => m.id!));
 }
 
 /**
@@ -387,6 +392,7 @@ export async function exportEmails(
   onProgress?: (current: number, total: number) => void
 ): Promise<Email[]> {
   const list = loadPrivateAddresses();
+  mailboxOf(client)?.wantWholeTexts();
   const res = await client.users.messages.list({
     userId: "me",
     q: options.query,
@@ -408,7 +414,7 @@ export async function exportEmails(
     onProgress?.(i + 1, messageIds.length);
     emails.push(formatMessage(msg.data, true));
   }
-  (options.onWithheld ?? reportWithheld)(screened.withheld, screened.unchecked);
+  report(options, screened);
 
   await writeFile(options.outputPath, JSON.stringify(emails, null, 2), "utf-8");
 

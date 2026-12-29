@@ -50,18 +50,20 @@ for (const [name, run] of Object.entries(COMMANDS)) {
   test(`${name}: nothing is asked for after the verdict, and a change after it is not shown`, async () => {
     g.msgs = [{ id: "a", body: "An ordinary answer." }];
     g.drafts = [{ id: "r1", msg: { id: "d", thread: "o", from: "me@example.net", body: "An ordinary draft." } }];
-    // The last question of every verdict is the second look at the drafts. Everything changes right after it.
+    // The last question of a verdict is the second look at the thread, or at the drafts when there are any. Everything
+    // changes right after it.
+    const last = name === "drafts" ? "list_drafts" : "get_thread";
     let looks = 0;
     g.mcp.change = (tool) => {
-      if (tool !== "list_drafts" || ++looks < 2) return;
+      if (tool !== last || ++looks < 2) return;
       Object.assign(g.msgs[0]!, SECRET);
       Object.assign(g.drafts[0]!.msg, SECRET);
     };
     const said = JSON.stringify(await run());
     expect(said).toContain("An ordinary");
     expect(said).not.toContain("Quiet matter");
-    const last = g.requests.findLastIndex((r) => r === "mcp list_drafts");
-    expect(g.requests.slice(last + 1)).toEqual([]);
+    expect(looks).toBe(2);
+    expect(g.requests.at(-1)).toStartWith(`mcp ${last}`);
   });
 }
 
