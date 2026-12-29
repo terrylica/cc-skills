@@ -3,6 +3,8 @@
  * answers that fail or change on request. It answers 204 without content where Gmail does.
  */
 
+import { answerMcp } from "./fake-google-mcp.ts";
+
 export interface Msg {
   id: string;
   thread?: string;
@@ -15,6 +17,12 @@ export interface Msg {
   /** An HTML-only message, with a snippet that shows nothing. */
   html?: string;
   refs?: string;
+  cc?: string;
+  /** Mail with files: Google's MCP server refuses its raw form. */
+  files?: Array<{ filename: string; type: string; content: string }>;
+  /** Further headers, such as Delivered-To. */
+  more?: Record<string, string>;
+  labels?: string[];
   /** Instead of the payload made from `body` or `html`; its headers are added when it has none. */
   payload?: Record<string, unknown>;
 }
@@ -53,7 +61,23 @@ function mimePayload(raw: string): Json {
   return { mimeType, headers, body: { size: bytes.length, data: bytes.toString("base64url") } };
 }
 
+/** What a test can change about the fake's MCP side; see fake-google-mcp.ts. */
+export interface McpBehaviour {
+  /** Change a tool's answer, or answer with a Response of its own. */
+  change?: (tool: string, args: Record<string, any>, result: Record<string, any>, id: number) => unknown;
+  /** Ids of messages Google holds back: counted, not returned. */
+  heldBack?: string[];
+  /** Whether the search knows a message; new mail may not be known yet. */
+  indexed?: (m: Msg) => boolean;
+  /** A reply draft names the message it answers. The live run could not confirm that it does. */
+  replyLink?: boolean;
+  /** The mailbox's own address, which every draft is made from. */
+  mailbox?: string;
+}
+
 const none = () => new Response(null, { status: 204 });
+
+export type FakeGmail = ReturnType<typeof startFakeGmail>;
 
 export function startFakeGmail(defaults: { subject: string; date: number }) {
   const g = {
@@ -65,6 +89,7 @@ export function startFakeGmail(defaults: { subject: string; date: number }) {
     failing: undefined as Failing | undefined,
     /** Change an answer before it is sent; `what` as in Failing, or the path. Nothing returned: as it is; a string or a Response is sent as such. */
     change: undefined as ((what: string, answer: Json, url: URL) => unknown) | undefined,
+    mcp: {} as McpBehaviour,
     atOnce: Number.POSITIVE_INFINITY,
     failures: 0,
     running: 0,
@@ -77,7 +102,7 @@ export function startFakeGmail(defaults: { subject: string; date: number }) {
     },
     /** Back to an empty mailbox that answers everything. */
     reset() {
-      Object.assign(g, { msgs: [], drafts: [], files: {}, failing: undefined, change: undefined, atOnce: Number.POSITIVE_INFINITY });
+      Object.assign(g, { msgs: [], drafts: [], files: {}, failing: undefined, change: undefined, mcp: {}, atOnce: Number.POSITIVE_INFINITY });
       g.forget();
     },
     stop: () => server.stop(true),
@@ -91,6 +116,8 @@ export function startFakeGmail(defaults: { subject: string; date: number }) {
       { name: "Subject", value: m.subject ?? defaults.subject },
       { name: "Message-ID", value: `<${m.id}@mail.example.net>` },
       ...(m.refs ? [{ name: "References", value: m.refs }] : []),
+      ...(m.cc ? [{ name: "Cc", value: m.cc }] : []),
+      ...Object.entries(m.more ?? {}).map(([name, value]) => ({ name, value })),
     ];
     const content = m.payload ?? { mimeType: m.html ? "text/html" : "text/plain", body: { size: Buffer.byteLength(text), data: Buffer.from(text).toString("base64url") } };
     return {
@@ -128,6 +155,7 @@ export function startFakeGmail(defaults: { subject: string; date: number }) {
     port: 0,
     async fetch(req) {
       const url = new URL(req.url);
+      if (url.pathname === "/mcp/v1") return answerMcp(g, defaults, req);
       const path = url.pathname.split("/me/")[1] ?? "";
       const [kind = "", id, ...rest] = path.split("/");
       const format = url.searchParams.get("format") ?? "full";

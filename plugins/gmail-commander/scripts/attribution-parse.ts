@@ -31,7 +31,8 @@
  * prevent, so "I cannot tell" is a valid and preferred output.
  *
  * USAGE
- *   bun attribution-parse.ts --id <messageId> --token-cmd '<cmd printing an access token>'
+ *   bun attribution-parse.ts --id <messageId> --account <tokenbase>
+ *   bun attribution-parse.ts --id <messageId> --token-cmd '<cmd printing an access token>'   # direct route only
  *   bun attribution-parse.ts --html msg.html --plain msg.txt
  *   bun attribution-parse.ts --id <id> --token-cmd '...' --json
  */
@@ -46,6 +47,8 @@ import {
   loadPrivateAddresses,
   restThreadSource,
 } from "./gmail-cli/lib/private-addresses.ts"
+import { anyGoogleMcp } from "./gmail-cli/lib/route.ts"
+import { connect, type Connection } from "./gmail-draft.ts"
 
 type Seg = {
   text: string
@@ -228,26 +231,33 @@ async function main() {
   const plainFile = flag("--plain")
   const id = flag("--id")
   const tokenCmd = flag("--token-cmd")
+  const account = flag("--account")
 
   if (htmlFile) html = await Bun.file(htmlFile).text()
   if (plainFile) plain = await Bun.file(plainFile).text()
 
   if (id) {
-    if (!tokenCmd) throw new Error("--id needs --token-cmd (a command that prints an access token)")
+    if (!tokenCmd && !account) throw new Error("--id needs --account, or --token-cmd (a command that prints an access token)")
+    // A token does not say whose it is, so it cannot choose the route.
+    if (!account && anyGoogleMcp()) throw new Error("an account on this computer uses Google's MCP connection: name the account with --account, so that the right route is taken")
     // Private addresses: an unreadable list refuses (exit 6) before the token command runs.
     const privateList = loadPrivateAddresses()
-    const tok = (await sh(tokenCmd)).split("\n").pop()!.trim()
-    if (!tok) throw new Error("token command produced nothing — refusing to proceed blind")
-    const get = async (path: string): Promise<Record<string, unknown>> => {
-      const res = await fetch(`https://gmail.googleapis.com/gmail/v1/users/me/${path}`, {
-        headers: { Authorization: `Bearer ${tok}` },
-      })
-      if (!res.ok) throw await gmailHttpError(res)
-      return gmailJson(res)
+    const direct = async (): Promise<Connection> => {
+      const tok = (await sh(tokenCmd!)).split("\n").pop()!.trim()
+      if (!tok) throw new Error("token command produced nothing — refusing to proceed blind")
+      const get = async (path: string): Promise<Record<string, unknown>> => {
+        const res = await fetch(`https://gmail.googleapis.com/gmail/v1/users/me/${path}`, {
+          headers: { Authorization: `Bearer ${tok}` },
+        })
+        if (!res.ok) throw await gmailHttpError(res)
+        return gmailJson(res)
+      }
+      return { call: get, source: restThreadSource(get) }
     }
+    const { call, source } = account ? await connect(account, privateList) : await direct()
     // The whole thread is checked before the message is fetched (exit 5 when private, 7 when unchecked).
-    await assertMessageNotPrivate(restThreadSource(get), id, privateList)
-    const msg = (await get(`messages/${id}?format=full`)) as any
+    await assertMessageNotPrivate(source, id, privateList)
+    const msg = (await call(`messages/${id}?format=full`)) as any
     for (const p of walkParts(msg.payload)) {
       const data = p?.body?.data
       if (!data) continue

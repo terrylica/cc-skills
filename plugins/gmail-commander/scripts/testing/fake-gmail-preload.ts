@@ -10,6 +10,7 @@ const network = globalThis.fetch;
 const toFake = (async (input: string | URL | Request, init?: RequestInit) => {
   const url = new URL(input instanceof Request ? input.url : String(input));
   if (url.hostname === "oauth2.googleapis.com") return Response.json({ access_token: "made-up", expires_in: 3600 });
+  if (url.hostname === "gmailmcp.googleapis.com") return network(`${base}/mcp/v1`, init);
   if (url.hostname !== "gmail.googleapis.com") throw new Error("the test tried to reach another host");
   return network(`${base}${url.pathname}${url.search}`, init);
 }) as typeof fetch;

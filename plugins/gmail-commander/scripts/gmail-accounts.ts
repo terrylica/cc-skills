@@ -24,6 +24,8 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { getTokenPath } from "./gmail-cli/lib/config.ts";
+import { routeOf, type Route } from "./gmail-cli/lib/route.ts";
 
 const TOKENS_DIR = join(homedir(), ".claude", "tools", "gmail-tokens");
 const API = "https://gmail.googleapis.com/gmail/v1/users/me";
@@ -96,9 +98,11 @@ async function getJson<T>(url: string, token: string): Promise<T> {
 
 async function report(account: string): Promise<AccountReport> {
   let tok: SavedToken;
+  let route: Route;
   try {
+    route = routeOf(account);
     tok = JSON.parse(
-      readFileSync(join(TOKENS_DIR, `${account}.json`), "utf8"),
+      readFileSync(getTokenPath(account), "utf8"),
     ) as SavedToken;
   } catch (e) {
     return { account, status: "unreadable", error: (e as Error).message };
@@ -115,6 +119,10 @@ async function report(account: string): Promise<AccountReport> {
     (expiresInMinutes !== undefined && expiresInMinutes <= 0)
   ) {
     return { account, status: "expired", scopes, expiresInMinutes };
+  }
+  if (route === "google-mcp") {
+    // Google's MCP server names neither the mailbox nor its sender addresses, and this account's agents may use nothing else.
+    return { account, status: "ok", scopes, expiresInMinutes, error: "uses Google's MCP connection, which does not tell the mailbox or its sender addresses; every draft is made from the mailbox's own address" };
   }
   try {
     const profile = await getJson<{ emailAddress: string }>(

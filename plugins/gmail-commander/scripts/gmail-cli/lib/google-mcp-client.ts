@@ -1,0 +1,221 @@
+/**
+ * One tool call to Google's Gmail MCP server: a stateless HTTPS POST, counted against Google's limits.
+ *
+ * - The token comes from the plugin's sign-in code through a function, goes only to Google's address,
+ *   and is never written, printed or put in an error. Google's own words are not passed on either:
+ *   they could repeat a query or mail.
+ * - Only the tools below can be called, so this client cannot send, delete or relabel mail.
+ * - Limits (https://developers.google.com/workspace/gmail/api/reference/quota, read 2026-12-28): 5,000
+ *   requests a day per Cloud project, some tools counting as 10, and 15,000 cost units a minute per user.
+ */
+import { appendFileSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { GmailHttpError, IncompleteAnswerError, RunStoppedError } from "./private-addresses.ts";
+
+export const GOOGLE_MCP_URL = "https://gmailmcp.googleapis.com/mcp/v1";
+const PROTOCOL = "2026-07-28";
+
+/** What each tool counts as: requests toward the day's limit, cost units toward the minute's. */
+export const TOOLS = {
+  search_threads: { day: 10, minute: 700 },
+  list_drafts: { day: 10, minute: 600 },
+  get_thread: { day: 1, minute: 110 },
+  get_message: { day: 1, minute: 60 },
+  get_draft: { day: 1, minute: 45 },
+  list_labels: { day: 1, minute: 1 },
+  create_draft: { day: 1, minute: 10 },
+} as const;
+export type Tool = keyof typeof TOOLS;
+
+export const DAY_LIMIT = 5000;
+/** The run stops here, so that Google never has to refuse. */
+export const DAY_STOP = 4900;
+const MINUTE_LIMIT = 13_000;
+const AT_ONCE = 8;
+
+/** The tool itself refused (`isError`), with Google's status word when it gave one. */
+export class ToolRefusedError extends Error {
+  constructor(readonly tool: Tool, readonly reason: string) {
+    super(`Google's Gmail connection refused ${tool}${reason ? ` (${reason})` : ""}`);
+    this.name = "ToolRefusedError";
+  }
+}
+
+type Json = Record<string, unknown>;
+const isObject = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v);
+
+/** The JSON-RPC reply in a plain JSON body or in server-sent events; Google documents both. */
+export function parseReply(text: string, contentType: string, id: number): Json | undefined {
+  const bodies = contentType.includes("text/event-stream")
+    ? text.split(/\r?\n\r?\n/).map((e) => e.split(/\r?\n/).filter((l) => l.startsWith("data:")).map((l) => l.slice(5)).join("\n"))
+    : [text];
+  for (const body of bodies) {
+    try {
+      const v: unknown = JSON.parse(body);
+      if (isObject(v) && v.id === id) return v;
+    } catch {
+      // Not this event; no reply at all is reported by the caller.
+    }
+  }
+  return undefined;
+}
+
+/**
+ * The day's count for one account, shared by every program on this computer: a file that grows by one
+ * byte per counted request, so programs running at the same time never lose each other's count. Google's
+ * day starts at midnight Pacific time.
+ */
+export class DayCount {
+  readonly #name: string;
+  constructor(
+    account: string,
+    private readonly now: () => Date = () => new Date(),
+    private readonly dir = join(homedir(), ".claude", "tools", "gmail-mcp-usage"),
+  ) {
+    this.#name = `${encodeURIComponent(account)}.`;
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    // The counts of earlier days, of exactly this account: home.1 is another one.
+    for (const old of readdirSync(dir)) {
+      const day = old.startsWith(this.#name) ? old.slice(this.#name.length) : "";
+      if (/^\d{4}-\d{2}-\d{2}$/.test(day) && day < this.#day()) rmSync(join(dir, old), { force: true });
+    }
+  }
+  #day(): string {
+    return new Intl.DateTimeFormat("en-CA", { timeZone: "America/Los_Angeles" }).format(this.now());
+  }
+  /** Named by the day of this very moment, so a run over midnight counts for both days. */
+  get #file(): string {
+    return join(this.dir, this.#name + this.#day());
+  }
+  get used(): number {
+    return statSync(this.#file, { throwIfNoEntry: false })?.size ?? 0;
+  }
+  /** Counts first and looks afterwards, so of two programs at the same moment at least one sees both. */
+  add(units: number): void {
+    appendFileSync(this.#file, ".".repeat(units), { mode: 0o600 });
+    if (this.used > DAY_STOP) {
+      throw new RunStoppedError(
+        `Stopped: this account has used ${DAY_STOP} of the ${DAY_LIMIT.toLocaleString("en-US")} requests Google allows its Gmail MCP connection per day. The count starts again at midnight Pacific time.`,
+      );
+    }
+  }
+}
+
+/** Keeps a run under the minute's limit by waiting. */
+export class MinuteLimit {
+  #spent: Array<{ at: number; cost: number }> = [];
+  #turn: Promise<void> = Promise.resolve();
+  constructor(
+    private readonly now: () => number = Date.now,
+    private readonly sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms)),
+  ) {}
+  /** Resolves when `cost` fits into the last 60 seconds; callers are served in order. */
+  spend(cost: number): Promise<void> {
+    const mine = this.#turn.then(async () => {
+      for (;;) {
+        this.#spent = this.#spent.filter((s) => s.at > this.now() - 60_000);
+        if (this.#spent.reduce((n, s) => n + s.cost, cost) <= MINUTE_LIMIT) break;
+        const wait = this.#spent[0]!.at + 60_001 - this.now();
+        if (wait > 2000) console.error(`Waiting ${Math.ceil(wait / 1000)} s for Google's per-minute limit...`);
+        await this.sleep(wait);
+      }
+      this.#spent.push({ at: this.now(), cost });
+    });
+    this.#turn = mine;
+    return mine;
+  }
+}
+
+export interface McpOptions {
+  token: () => Promise<string>;
+  day: Pick<DayCount, "add">;
+  minute?: MinuteLimit;
+  /** For the tests. */
+  fetch?: typeof fetch;
+}
+
+export class McpClient {
+  #id = 0;
+  #running = 0;
+  readonly #waiting: Array<() => void> = [];
+  readonly #o: Required<McpOptions>;
+  constructor(options: McpOptions) {
+    this.#o = { minute: new MinuteLimit(), fetch: (...a) => fetch(...a), ...options } as Required<McpOptions>;
+  }
+
+  async call(tool: Tool, args: Json): Promise<Json> {
+    if (this.#running >= AT_ONCE) await new Promise<void>((r) => this.#waiting.push(r));
+    else this.#running++;
+    try {
+      await this.#o.minute.spend(TOOLS[tool].minute);
+      this.#o.day.add(TOOLS[tool].day);
+      return await this.#send(tool, args);
+    } finally {
+      const next = this.#waiting.shift();
+      if (next) next();
+      else this.#running--;
+    }
+  }
+
+  async #send(tool: Tool, args: Json): Promise<Json> {
+    const id = ++this.#id;
+    const res = await this.#o.fetch(GOOGLE_MCP_URL, {
+      method: "POST",
+      redirect: "error",
+      signal: AbortSignal.timeout(60_000),
+      headers: {
+        authorization: `Bearer ${await this.#o.token()}`,
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        "mcp-protocol-version": PROTOCOL,
+        // Without these two the server answers 400 "Header mismatch" (measured 2026-12-28).
+        "mcp-method": "tools/call",
+        "mcp-name": tool,
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id,
+        method: "tools/call",
+        params: {
+          name: tool,
+          arguments: args,
+          _meta: {
+            "io.modelcontextprotocol/protocolVersion": PROTOCOL,
+            "io.modelcontextprotocol/clientInfo": { name: "gmail-commander", version: "1" },
+            // No approval form: a call that needs a person's yes fails instead of waiting for it.
+            "io.modelcontextprotocol/clientCapabilities": {},
+          },
+        },
+      }),
+    });
+    const text = await res.text();
+    if (!res.ok) {
+      const why = res.status === 401 ? "the sign-in was refused; it must come from an OAuth client marked for an AI-powered agent" : res.status === 429 ? "too many requests" : "refused";
+      throw new GmailHttpError(`Google's Gmail connection answered HTTP ${res.status} to ${tool}: ${why}`, res.status, res.headers.get("retry-after"));
+    }
+    const reply = parseReply(text, res.headers.get("content-type") ?? "", id);
+    if (!reply) throw new IncompleteAnswerError();
+    if (reply.error !== undefined) throw new ToolRefusedError(tool, "protocol error");
+    const result = reply.result;
+    if (!isObject(result)) throw new IncompleteAnswerError();
+    if (result.resultType === "input_required") throw new ToolRefusedError(tool, "it needs the owner's approval in Gmail");
+    if (result.isError) {
+      const error = isObject(result._meta) ? result._meta["google.com/error"] : undefined;
+      const { code, status } = isObject(error) ? error : {};
+      if (code === 404 || code === 429 || (typeof code === "number" && code >= 500)) throw new GmailHttpError(`Google's Gmail connection answered ${code} to ${tool}`, code);
+      throw new ToolRefusedError(tool, typeof status === "string" && /^[A-Z_]+$/.test(status) ? status : "");
+    }
+    if (isObject(result.structuredContent)) return result.structuredContent;
+    // The same answer as one block of JSON text.
+    const [block, ...more] = Array.isArray(result.content) ? (result.content as unknown[]) : [];
+    if (!isObject(block) || typeof block.text !== "string" || more.length > 0) throw new IncompleteAnswerError();
+    try {
+      const v: unknown = JSON.parse(block.text);
+      if (isObject(v)) return v;
+    } catch {
+      // Not JSON: reported below like any answer that lacks what was asked for.
+    }
+    throw new IncompleteAnswerError();
+  }
+}

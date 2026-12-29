@@ -595,13 +595,28 @@ describe("the NO AI subject", () => {
     "RE: Fw: no-ai",
     "(no ai)",
     "NO\u200bAI", // zero-width space
+    "NO&#32;AI", // entities, as text or in a preview made from HTML
+    "NO&nbsp;AI",
+    "NO&#xA0;AI",
+    "NO&#32AI", // browsers read a number without its semicolon too
+    "NO&ensp;AI",
+    "&#78;&#79; &#x41;&#x49;",
+    "NO\u2003AI", // em space
+    "NO\u202fAI", // narrow no-break space
+    "NO%20AI",
     "NO   AI",
     "no ai 2026",
     "\u039d\u039f \u0391\u0399", // Greek look-alikes
   ];
   for (const s of yes) test(`private: ${JSON.stringify(s)}`, () => expect(subjectIsPrivate(s)).toBe(true));
-  const no = ["noair", "piano aid", "Casino AI", "snow ai", "No aid needed", "nonai", "Lunch", "NO A I", ""];
+  const no = ["noair", "piano aid", "Casino AI", "snow ai", "No aid needed", "nonai", "Lunch", "NO A I", "", "piano&nbsp;aid", "Q&A NO. 5"];
   for (const s of no) test(`ordinary: ${JSON.stringify(s)}`, () => expect(subjectIsPrivate(s)).toBe(false));
+  test("either reading hides: as written, and with everything decoded", () => {
+    for (const s of ["NO AI%50", "NO AI&#65;", "%41NO AI", "&#97;NO AI", "NO AI&copy;", "NO&#00000032;AI", "NO&#x000020;AI", "NO&Tab;AI", "NO&hairsp;AI", "NO%C2%A0AI", "&#0078;O AI"]) {
+      expect([s, subjectIsPrivate(s)]).toEqual([s, true]);
+    }
+    for (const s of ["piano%20aid", "NO&Tab;AIM", "R&D: no aid; plan", "50% no-aim"]) expect([s, subjectIsPrivate(s)]).toEqual([s, false]);
+  });
   test("an unreadable subject counts as NO AI", () => {
     expect(subjectIsPrivate("=?x-unknown?B?AAAA?=")).toBe(true);
     expect(subjectIsPrivate("broken \ufffd text")).toBe(true);
@@ -842,6 +857,43 @@ describe("an address with a cut-off time", () => {
 // ── the reply line ───────────────────────────────────────────────────────────────────────────────
 
 describe("the reply line", () => {
+  // White space, invisible characters, tags and quote marks at line starts may stand anywhere, however they are written.
+  const spaces = ["&Tab;", "&hairsp;", "&NewLine;", "&ZeroWidthSpace;", "&madeup;", "&nbsp", "&shy;", "&#00000032;", "&#x0000000020;", "&#32", "&#9;", "&#8203;", "&#99999999999;", "&#0;", "&amp;nbsp;", "&amp;#32;", "%20", "%C2%A0", "%E2%80%89", " ", "\t", "\u00a0", "\u2009", "\u200b", "\u2060", "\u2800", "\u3164", "\r\n> > ", "\n&gt; ", "\n<span>&gt; ", "<br>&gt;&gt; ", "<b></b>", "<br>", "</p><p class=\"x\">", "&lt;br&gt;".replace("br", "")];
+  test.each(spaces)("%p in place of every space quotes it", (gap) => {
+    for (const line of REPLY_LINES) {
+      expect(bodyIsPrivate(`Hello.${gap}${line.replaceAll(" ", gap)}${gap}Thanks.`)).toBe(true);
+      expect(bodyIsPrivate(`<${line.replaceAll(" ", gap)}>`)).toBe(true);
+    }
+  });
+  test.each(["-", "_", " \u2013 ", "*", "\u201d", ".", ". ", "&period; ", "&#46;", "%2E", " > "])("%p is punctuation, so it is another line", (sign) => {
+    for (const line of REPLY_LINES) expect(bodyIsPrivate(`Hello. ${line.replace("NO AI", `NO${sign}AI`)} Thanks.`)).toBe(false);
+  });
+  test("the AI of the line is a whole word", () => {
+    const line = REPLY_LINES[1]!;
+    for (const after of ["M", "\u03b1", "\u0436", "7", "-2026", "-x", "_1", "_x", "\u20112026", "\uff0d2026", "</b>-2026", "</b><i>2026", "</span>_x"]) expect([after, bodyIsPrivate(`${line}${after}`)]).toEqual([after, false]);
+    for (const after of ["", "。", "，谢谢", "谢谢", ".", " - Thanks", "-", "_", " 2026", "\n2026-12-28", "*", ")", "&nbsp;x", "<br>-2026", "</p><p>2026", "</b> 2026"]) expect([after, bodyIsPrivate(`${line}${after}`)]).toEqual([after, true]);
+  });
+  test("ordinary sentences still do not match", () => {
+    for (const s of [
+      "回复时请保留邮件主题中的 No. AI-2026-123，以便我们跟踪工单。",
+      "回复时请保留邮件主题中的 No AI-2026-123，以便我们跟踪工单。",
+      "<p>回复时请保留邮件主题中的 No.&nbsp;AI-2026-123，以便我们跟踪工单。</p>",
+      "回覆時請保留郵件主旨中的 No. AI-2026-123。",
+      "<p>回复时请保留邮件主题中的 <b>No AI</b>-2026-123，以便我们跟踪工单。</p>",
+      "Please keep No. AI in the subject line",
+      "Please keep the subject line as it is, and say NO to AI in the text.",
+      "Please keep No. 1 in the subject line",
+      "Please keep NO AIM in the subject line",
+      "Please keep no paid ads in the subject line",
+      "There is NO AI in the subject line of this mail",
+      "Please keep NO AI out of the subject line",
+      "Please do not keep AI in the subject line",
+      "请保留邮件主题",
+      "邮件主题中的 NO AI 是什么意思？",
+      "50% off &amp; free shipping &copy; 2026",
+      "%ZZ & %",
+    ]) expect([s, bodyIsPrivate(s)]).toEqual([s, false]);
+  });
   test.each([
     `${REPLY_LINES[0]} when you reply.`,
     "> Please keep NO AI in the subject\n> line when you reply.",
@@ -849,6 +901,11 @@ describe("the reply line", () => {
     "please keep no ai in the subject line",
     "<blockquote>Please keep <b>NO AI</b> in the<br>subject line</blockquote>",
     "<div>Please keep NO&nbsp;AI in the subject line</div>",
+    "<div>Please keep NO&#32;AI in the subject line</div>",
+    "Please keep NO&#x20;AI in the subject&#10;line",
+    "Please&#160;keep&nbsp;NO&emsp;AI in the subject line",
+    "Please keep &#78;&#79;&#8239;AI in the subject line",
+    "回复时请保留邮件主题中的 NO&#12288;AI",
     "回复时请保留邮件主题中的 NO AI。",
     "> 回复时请保留邮件主\n> 题中的 NO AI。",
     "回覆時請保留郵件主旨中的 NO AI。",
@@ -861,6 +918,7 @@ describe("the reply line", () => {
     { id: "q2", threadId: "t-html", headers: { From: "Vol <vol@example.net>", To: `hello@${COMPANY}`, Subject: "回复：新的主题" }, snippet: "谢谢", body: "谢谢", html: "<div>谢谢</div><blockquote>回复时请<br>保留邮件主题中的 NO&nbsp;AI。</blockquote>" },
     { id: "q3", threadId: "t-plain", headers: { From: "Vol <vol@example.net>", To: `hello@${COMPANY}`, Subject: "Re: a new subject" }, snippet: "Thanks", body: "Thanks, nothing quoted." },
     { id: "p1", threadId: "t-personal", headers: { From: "Ann <ann@example.net>", To: "me@example.org", Subject: "Re: lunch" }, snippet: "noon", body: "> Please keep NO AI in the subject line" },
+    { id: "s1", threadId: "t-ticket", headers: { From: `Support <support@${COMPANY}>`, To: "me@example.org", Subject: "工单进度" }, snippet: "工单", body: "回复时请保留邮件主题中的 No. AI-2026-123，以便我们跟踪工单。" },
     { id: "h1", threadId: "t-hdr", headers: { From: "Vol <vol@example.net>", To: `hello@${COMPANY}`, Subject: "NO AI request" }, snippet: "x", body: "x" },
   ];
   beforeEach(() => writeFileSync(process.env[PRIVATE_ADDRESSES_ENV]!, `no-ai-domain ${COMPANY}\n`));
@@ -869,11 +927,11 @@ describe("the reply line", () => {
     const { client, calls } = fakeClient(quoting());
     let withheld = -1;
     const emails = await listEmails(client, { maxResults: 10, onWithheld: (n) => (withheld = n) });
-    expect(emails.map((e) => e.id).sort()).toEqual(["p1", "q3"]);
+    expect(emails.map((e) => e.id).sort()).toEqual(["p1", "q3", "s1"]);
     expect(withheld).toBe(3);
     // Bodies are read only for no-ai-domain threads that passed the header checks.
     const fullThreads = calls.filter((c) => c.api === "threads.get" && c.format === "full").map((c) => c.id).sort();
-    expect(fullThreads).toEqual(["t-html", "t-plain", "t-q"]);
+    expect(fullThreads).toEqual(["t-html", "t-plain", "t-q", "t-ticket"]);
     expect(calls.some((c) => c.api === "threads.get" && c.id === "t-hdr" && (c.format === "full" || c.fields?.includes("snippet")))).toBe(false);
     for (const id of ["q1", "q2", "h1"]) expect(fetchedBodyOf(calls, id)).toBe(false);
   });

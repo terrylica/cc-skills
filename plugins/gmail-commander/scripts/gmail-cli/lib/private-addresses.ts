@@ -178,6 +178,9 @@ export class PrivateMessageError extends Error {
   }
 }
 
+/** A fault of the whole run (a day's limit is used up), not a verdict about a thread: it ends the program with its own words. */
+export class RunStoppedError extends Error {}
+
 /** The thread could not be checked, so it is not shown. Says only the HTTP status, never what was asked. */
 export class UncheckedThreadError extends Error {
   readonly exitCode = UNCHECKED_EXIT;
@@ -355,8 +358,11 @@ const UNREAD_SUBJECT = /=\?[^?\s]+\?[bq]\?|\uFFFD/iu;
  */
 export function subjectIsPrivate(subject: unknown): boolean {
   if (typeof subject !== "string") return true;
-  const s = subject.normalize("NFKC").replace(/\p{Cf}/gu, "");
-  return UNREAD_SUBJECT.test(s) || NO_AI.test(s);
+  // As written and as decoded: decoding can add a letter that hides the words (`NO AI%50`), or show them (`NO&#32;AI`).
+  return [subject, decoded(subject)].some((form) => {
+    const s = form.normalize("NFKC").replace(/\p{Cf}/gu, "");
+    return UNREAD_SUBJECT.test(s) || NO_AI.test(s);
+  });
 }
 
 /** Message-IDs named in In-Reply-To and References, without angle brackets, deduplicated. */
@@ -412,14 +418,40 @@ export function decodeEncodedWords(value: string): string {
 
 const NAMED_ENTITIES: Record<string, string> = { lt: "<", gt: ">", quot: '"', apos: "'", amp: "&", nbsp: " ", commat: "@", period: ".", plus: "+" };
 
-/** A text as a reader sees it: `&#64;` and `%40` are an at sign, and invisible characters are gone. */
+/** `&#64;`, `&#x40;` or either with more zeros or without the semicolon, as browsers read them. No character: a space. */
+const withoutNumbers = (text: string): string =>
+  text.replace(/&#(?:x([0-9a-f]+)|(\d+));?/gi, (_whole, hex?: string, dec?: string) => {
+    const code = hex ? parseInt(hex, 16) : Number(dec);
+    return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : " ";
+  });
+
+/**
+ * A text for the rules that look for words: numbers and `%20` decoded, and every named entity a space, whatever
+ * its name, because no spelling of a space may matter; `signs` names those that stand for a sign instead. Again
+ * until nothing changes, for `&amp;nbsp;`.
+ */
+function decoded(text: string, signs: Record<string, string> = {}): string {
+  let now = text;
+  for (let round = 0, last = ""; now !== last && round < 5; round++) {
+    last = now;
+    now = withoutNumbers(now)
+      .replace(/(?:%[0-9a-f]{2})+/gi, (run) => {
+        try {
+          return decodeURIComponent(run);
+        } catch {
+          return " ";
+        }
+      })
+      .replace(/&amp;/gi, "&")
+      .replace(/&(?:([a-z][a-z0-9]*);|nbsp|shy)/gi, (_whole, name = "") => signs[name.toLowerCase()] ?? " ");
+  }
+  return now;
+}
+
+/** A text as a reader sees it, for the search for addresses: `&#64;` and `%40` are an at sign, and invisible characters are gone. */
 function readable(text: string): string {
-  return text
-    .replace(/&(?:#x([0-9a-f]{1,6})|#(\d{1,7})|([a-z]{2,6}));/gi, (whole, hex?: string, dec?: string, name?: string) => {
-      if (name) return NAMED_ENTITIES[name.toLowerCase()] ?? whole;
-      const code = hex ? parseInt(hex, 16) : Number(dec);
-      return code <= 0x10ffff ? String.fromCodePoint(code) : whole;
-    })
+  return withoutNumbers(text)
+    .replace(/&([a-z]{2,6});/gi, (whole, name: string) => NAMED_ENTITIES[name.toLowerCase()] ?? whole)
     .replace(/%([2-7][0-9a-f])/gi, (_m, h: string) => String.fromCharCode(parseInt(h, 16)))
     .replace(/\p{Cf}/gu, "");
 }
@@ -463,16 +495,23 @@ export const REPLY_LINES = [
   "请保留邮件主题中的 NO AI",
   "請保留郵件主旨中的 NO AI",
 ];
-const squash = (s: string) => s.normalize("NFKC").replace(/\p{Cf}/gu, "").replace(/(^|\n)[\s>]+/g, "\n").replace(/\s+/g, "").toLowerCase();
-const LINE_KEYS = REPLY_LINES.map(squash);
+/** White space and invisible characters (U+2800 is the empty Braille cell): they may stand anywhere in the line. */
+const GAP = String.raw`[\s\p{Default_Ignorable_Code_Point}\p{Cf}\p{Cc}\u2800]*`;
+/** The AI of the line is a whole word: `No AI-2026-123` is a ticket number. All other punctuation counts as written, so `No. AI` is no NO AI. */
+const WORD_ENDS = String.raw`(?!${LETTER}|(?:<[^<>]*>|\u2060)*(?:\p{N}|[\p{Pd}\u2212_][\p{L}\p{N}]))`;
+const LINES = REPLY_LINES.map((line) => new RegExp([...line.replaceAll(" ", "")].join(GAP).replace(`A${GAP}I`, `$&${WORD_ENDS}`), "iu"));
+/** A tag that ends the words before it becomes a line end, any other an invisible joiner: `<b>No AI</b>-2026` reads `No AI-2026`. */
+const withoutTags = (s: string) => s.replace(/<[^<>]*>/g, (tag) => (tag.search(BOUNDARY_TAG) === 0 ? "\n" : "\u2060"));
+/** The marks that mail programs put in front of quoted lines. */
+const withoutQuoteMarks = (s: string) => s.normalize("NFKC").replace(/^(?:[^\S\n]|\u2060)*>[\s\u2060>]*/gm, "");
 
 /** Whether a message text (plain, or HTML) quotes the reply line. Decided in this process; nothing is printed. */
 export function bodyIsPrivate(text: string | undefined | null): boolean {
   if (!text) return false;
-  const plain = text.replace(/<br\s*\/?>|<\/(p|div|blockquote|li)>/gi, "\n").replace(/<[^<>]+>/g, " ")
-    .replace(/&gt;/gi, ">").replace(/&lt;/gi, "<").replace(/&nbsp;|&#160;/gi, " ").replace(/&amp;/gi, "&");
-  const flat = squash(plain);
-  return LINE_KEYS.some((k) => flat.includes(k));
+  // With and without what looks like a tag, because a plain text can hold the line in angle brackets.
+  const read = [text, decoded(text, NAMED_ENTITIES), decoded(withoutTags(text), NAMED_ENTITIES)];
+  const forms = read.flatMap((form) => [form, withoutTags(form)]).map(withoutQuoteMarks);
+  return LINES.some((line) => forms.some((form) => line.test(form)));
 }
 
 export interface Header {
@@ -581,22 +620,27 @@ export interface MessageRef {
 }
 
 /**
- * How a caller reaches Gmail for screening. Two adapters exist: `restThreadSource` here (for the raw
- * REST scripts) and `clientThreadSource` in gmail.ts (for the googleapis client). Every answer about a
+ * How a caller reaches Gmail for screening. Three adapters exist: `restThreadSource` here (for the raw
+ * REST scripts), `clientThreadSource` in gmail.ts (for the googleapis client) and the one of a
+ * `McpMailbox` in google-mcp.ts (for accounts on Google's MCP server). Every answer about a
  * thread is keyed by message id, so the check can see that all of them are about the same messages.
  */
 export interface ThreadSource {
   /** Each message's screened headers, fetched with format=metadata and no snippet. */
   headers(threadId: string): Promise<Map<string, Header[]>>;
+  /** Only for a connection that hides headers of some messages: called when those it shows passed; throws when a hidden one could make the thread private. */
+  unseen?(threadId: string): Promise<void>;
+  /** Only for a connection that cannot give a whole thread at once: the last step before `clear`; throws when the thread changed during the check. */
+  unchanged?(threadId: string): Promise<void>;
   /** Each message's snippet; called only after the headers passed. */
   snippets(threadId: string): Promise<Map<string, string>>;
   /** The thread a message belongs to (format=minimal, id and threadId only). */
   threadOf(messageId: string): Promise<string>;
   /**
    * One page of the messages whose Message-ID header is `rfcId` (search `rfc822msgid:`, ids only, Spam and
-   * Trash included): Gmail's answer as it is, or NO_SUCH_MESSAGE for its 204.
+   * Trash included): Gmail's answer as it is, or NO_SUCH_MESSAGE for its 204. `threadId`: the thread that is judged.
    */
-  linkedPage(rfcId: string, pageToken?: string): Promise<unknown>;
+  linkedPage(rfcId: string, pageToken?: string, threadId?: string): Promise<unknown>;
   /** Each message's payload (format=full), kept in memory, never printed. Called once, and only for threads that passed every other check and need it. */
   payloads(threadId: string): Promise<Map<string, unknown>>;
   /** The content (base64url) of a text part that Gmail sent by id only. */
@@ -780,11 +824,12 @@ async function linksVerdict(src: ThreadSource, threadId: string, messages: Map<s
   if (linked.length > MAX_REPLY_LINKS) return hiddenBy("links");
   // A reply link that cannot be followed cannot be cleared; a private one found beside it still decides.
   const failed: unknown[] = [];
-  const found = await Promise.all(linked.map((id) => linkedMessages(src, id, send).catch((e: unknown) => (failed.push(e), []))));
+  const found = await Promise.all(linked.map((id) => linkedMessages(src, id, threadId, send).catch((e: unknown) => (failed.push(e), []))));
   for (const [other, ids] of byThread(found.flat())) {
     try {
       const h = other === threadId ? withAll(messages, ids) : await headersWith(src, other, ids, send);
       if ([...h.values()].some((m) => headersArePrivate(m, list))) return hiddenBy("links");
+      if (src.unseen && other !== threadId) await send(() => src.unseen!(other));
     } catch (e) {
       failed.push(e);
     }
@@ -811,11 +856,25 @@ async function messageText(src: ThreadSource, id: string, payload: unknown, send
  * an address, a subject or a text.
  */
 async function threadVerdict(src: ThreadSource, threadId: string, asked: Iterable<string>, list: PrivateAddresses, send: Send): Promise<ThreadVerdict> {
+  let v = await threadChecks(src, threadId, asked, list, send);
+  if (v.state === "clear" && src.unchanged) {
+    try {
+      await send(() => src.unchanged!(threadId));
+    } catch (cause) {
+      v = { state: "unchecked", rule: "headers", cause };
+    }
+  }
+  if (v.state === "unchecked" && v.cause instanceof RunStoppedError) throw v.cause;
+  return v;
+}
+
+async function threadChecks(src: ThreadSource, threadId: string, asked: Iterable<string>, list: PrivateAddresses, send: Send): Promise<ThreadVerdict> {
   let rule: ThreadRule = "headers";
   try {
     const messages = await headersWith(src, threadId, asked, send);
     const all = [...messages.values()];
     if (all.some((h) => headersArePrivate(h, list))) return hiddenBy(rule);
+    if (src.unseen) await send(() => src.unseen!(threadId));
     // Reply links before snippets, so no snippet of a reply to private mail is fetched.
     const links = await linksVerdict(src, threadId, messages, list, send);
     if (links.state !== "clear") return links;
@@ -910,6 +969,7 @@ export async function assertMessageNotPrivate(src: ThreadSource, messageId: stri
   try {
     threadId = await send(() => src.threadOf(messageId));
   } catch (e) {
+    if (e instanceof RunStoppedError) throw e;
     // "No such message" is an answer about the id; anything else means that the check could not finish.
     throw failureOf(e).status === 404 ? e : new UncheckedThreadError(messageId, e);
   }
@@ -944,12 +1004,12 @@ export const NO_SUCH_MESSAGE = Symbol("no such message");
  * the mailbox does not hold the message is common and hides nothing. Anything else that is not a
  * complete list of messages with their ids, within MAX_LINK_PAGES, fails the lookup.
  */
-async function linkedMessages(src: ThreadSource, rfcId: string, send: Send): Promise<MessageRef[]> {
+async function linkedMessages(src: ThreadSource, rfcId: string, threadId: string, send: Send): Promise<MessageRef[]> {
   const found: MessageRef[] = [];
   let token: string | undefined;
   for (const _page of Array(MAX_LINK_PAGES)) {
     const pageToken = token;
-    const answer = await send(() => src.linkedPage(rfcId, pageToken));
+    const answer = await send(() => src.linkedPage(rfcId, pageToken, threadId));
     if (answer === NO_SUCH_MESSAGE && !pageToken) return [];
     if (!answer || typeof answer !== "object" || Array.isArray(answer)) throw new IncompleteAnswerError();
     const { messages = [], nextPageToken } = answer as { messages?: MessageRef[]; nextPageToken?: string };

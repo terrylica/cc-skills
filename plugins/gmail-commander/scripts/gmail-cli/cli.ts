@@ -25,6 +25,8 @@ import {
   printProgress,
   messageExists,
   ProbeUsageError,
+  CANNOT_DOWNLOAD,
+  mailboxOf,
 } from "./lib/index.ts";
 import type { SavedImage, SavedAttachment } from "./lib/types.ts";
 import { PrivateListError, PrivateMessageError, UncheckedThreadError, httpReason, loadPrivateAddresses, probeMessageId } from "./lib/private-addresses.ts";
@@ -165,6 +167,25 @@ PRIVATE ADDRESSES:
   exit 7, and the others leave it out and count it on a line of its own. A rule in
   this tool, not a lock on the mailbox.
 
+TWO ROUTES:
+  An account reaches Gmail directly, or through Google's Gmail MCP connection when
+  ~/.claude/tools/gmail-routes.json says so: { "<GMAIL_OP_UUID>": "google-mcp" }.
+  The commands are the same. Through Google's connection these end with a message
+  of their own, because Google offers no way to do them:
+    read --save-images, --image-dir, --save-attachments, --attachment-dir
+    draft-delete                  the owner deletes the draft in Gmail
+    exists; list -l SPAM or DRAFT
+  Drafts are made from the mailbox's own address. When --from or the answered
+  message asks for another one, the draft is made and the output says that the
+  owner must choose the sender in Gmail. draft-update makes a new draft and leaves
+  the old one: the owner deletes it in Gmail.
+  A search finds conversations and lists up to five messages of each. Google hides
+  most headers of a message with attachments. So a thread with one is shown only
+  when every listed private address has a cut-off time and everything in the thread
+  came after the latest one. Files are named, never opened. A draft with a file is
+  not shown and hides its conversation.
+  Google allows 5,000 requests a day; the CLI stops before that and says so.
+
 EXIT CODES:
   0 ok · 1 error · 2 usage (exists) · 5 refused: private message · 6 private-address list unreadable
   7 not shown: the thread could not be checked (try again)
@@ -172,6 +193,7 @@ EXIT CODES:
 ENVIRONMENT:
   GMAIL_OP_UUID     1Password item UUID for OAuth credentials (required)
   GMAIL_OP_VAULT    1Password vault (default: Employee)
+  GMAIL_ROUTES_FILE Another routes file than ~/.claude/tools/gmail-routes.json
   GMAIL_ALLOW_BROWSER_CONSENT
                     Set to 1 to let a non-interactive process (stdin not a terminal)
                     open the consent page. Without it, such a process exits 1 with
@@ -258,6 +280,12 @@ async function main() {
     switch (command) {
       case "auth": {
         // createGmailClient above already ran consent if there was no token; prove the token works.
+        const mailbox = mailboxOf(client);
+        if (mailbox) {
+          await mailbox.probe();
+          console.log(`Authorized: GMAIL_OP_UUID=${process.env.GMAIL_OP_UUID} works over Google's MCP connection, which does not say which mailbox it is`);
+          break;
+        }
         const profile = await client.users.getProfile({ userId: "me" });
         console.log(`Authorized: GMAIL_OP_UUID=${process.env.GMAIL_OP_UUID} is ${profile.data.emailAddress}`);
         break;
@@ -301,6 +329,7 @@ async function main() {
         const imageDir = values["image-dir"];
         const shouldSaveAttachments = values["save-attachments"] || !!values["attachment-dir"];
         const attachmentDir = values["attachment-dir"];
+        if (mailboxOf(client) && (shouldSaveImages || shouldSaveAttachments)) throw CANNOT_DOWNLOAD();
 
         const result = await readEmailWithImages(client, messageId, {
           saveImages: shouldSaveImages,
@@ -384,6 +413,7 @@ async function main() {
           if (result.fromAddress) {
             console.log(`From: ${result.fromAddress}${result.fromAutoDetected ? " (auto-detected from original email)" : ""}`);
           }
+          for (const note of result.notes ?? []) console.log(note);
           console.log(`\nOpen Gmail to review: https://mail.google.com/mail/u/0/#drafts`);
         }
         break;
@@ -455,13 +485,14 @@ async function main() {
         if (asJson) {
           printJson(result);
         } else {
-          console.log(`Updated draft (old: ${draftId} → new: ${result.draftId})`);
+          console.log(mailboxOf(client) ? `Made a new draft: ${result.draftId}` : `Updated draft (old: ${draftId} → new: ${result.draftId})`);
           if (result.threadId) {
             console.log(`Thread ID: ${result.threadId}`);
           }
           if (result.fromAddress) {
             console.log(`From: ${result.fromAddress}${result.fromAutoDetected ? " (auto-detected)" : ""}`);
           }
+          for (const note of result.notes ?? []) console.log(note);
           console.log(`\nOpen Gmail to review: https://mail.google.com/mail/u/0/#drafts`);
         }
         break;

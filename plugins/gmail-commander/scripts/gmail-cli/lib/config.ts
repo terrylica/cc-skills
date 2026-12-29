@@ -35,7 +35,8 @@ export function getOpVault(): string {
 }
 
 /**
- * Get token storage path for a given 1Password UUID
+ * Get token storage path for a given 1Password UUID, or any other account name. The one place that makes this
+ * path: route.ts compares accounts by it, so every program has to open exactly this file.
  * Tokens stored centrally at ~/.claude/tools/gmail-tokens/<uuid>.json
  */
 export function getTokenPath(uuid?: string): string {
