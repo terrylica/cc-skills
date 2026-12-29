@@ -31,7 +31,7 @@ The exit code of a list does not change for `dropped`, because this is no doubt 
 ## Limits
 
 - **A delivery header is not looked at.** Mail that reached the mailbox only through Delivered-To or a similar header, without the address in To, Cc or Bcc, is shown. Google's MCP server hides such headers for mail with files, so the rule leaves them out on both routes instead of working differently on each. From, To, Cc and Bcc come with every message on both routes.
-- When an answer comes without any header, or an entry of a header is not clearly one address and names one of the list, the message could not be checked: it is left out, counted in `unchecked`, the list ends with exit 8 because it may not be complete, and a direct read ends with exit 7.
+- When an answer comes without any header, or an entry of a header is not clearly one address (`ann@example.net Bob <bob@example.net>`) and names one of the list, the message could not be checked: it is left out, counted in `unchecked`, the list ends with exit 8 because it may not be complete, and a direct read ends with exit 7.
 - This is no privacy rule. Another message of the conversation can quote the one that was left out. To close a whole conversation, use the private-address list or a [closed label](./closed-labels.md).
 - The search itself still finds such messages, so a list with `-n 10` can show fewer than ten.
 

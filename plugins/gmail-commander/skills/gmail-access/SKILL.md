@@ -267,7 +267,7 @@ $GMAIL_CLI draft-update <draft_id> --to "user@example.com" --from "me@example.co
 
 ### Recipients of a draft
 
-Write each recipient as `name@example.com` or `Name <name@example.com>`, with commas between them. An address goes out exactly as it is written, signs such as an apostrophe at its start included. When one cannot be read with certainty, both draft commands refuse with "cannot be read with certainty" and make nothing: ask for the right address, never guess it.
+Write each recipient as `name@example.com` or `Name <name@example.com>`, with commas between them. An address goes out exactly as it is written, signs such as an apostrophe at its start included. When one cannot be read with certainty, both draft commands refuse with "cannot be read with certainty" and make nothing: ask for the right address, never guess it. They also refuse a list that names nobody (`undisclosed-recipients:;`) and an address with letters outside ASCII, which Google documents no way to pass on; a domain can be written in its ASCII form (`xn--...`).
 
 ## Drop list
 

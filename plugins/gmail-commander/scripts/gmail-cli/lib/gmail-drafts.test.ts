@@ -60,19 +60,24 @@ describe("encodeMimeHeader", () => {
 
 describe("encodeAddressHeader", () => {
   test("leaves a bare ASCII address alone", () => {
-    expect(encodeAddressHeader("a@b.com")).toBe("a@b.com");
+    expect(encodeAddressHeader("a@example.net")).toBe("a@example.net");
   });
 
   test("encodes only the display name, never the angle-addr", () => {
-    const out = encodeAddressHeader("Café Owner <a@b.com>");
-    expect(out).toContain("<a@b.com>");
+    const out = encodeAddressHeader("Café Owner <a@example.net>");
+    expect(out).toContain("<a@example.net>");
     expect(out).toContain("=?UTF-8?B?");
-    expect(decodeMimeHeader(out)).toBe("Café Owner <a@b.com>");
+    expect(decodeMimeHeader(out)).toBe("Café Owner <a@example.net>");
+  });
+
+  test("never encodes an address, and drops the quotes of a name that it encodes", () => {
+    expect(encodeAddressHeader("jörg@example.net")).toBe("jörg@example.net");
+    expect(decodeMimeHeader(encodeAddressHeader('"Zoë, \\"X\\"" <a@example.net> (Büro), c@example.net'))).toBe('Zoë, "X" <a@example.net>, c@example.net');
   });
 
   test("passes an ASCII display name through verbatim", () => {
-    expect(encodeAddressHeader('"Dr. Jane Q. Smith Inc." <a@b.com>')).toBe(
-      '"Dr. Jane Q. Smith Inc." <a@b.com>',
+    expect(encodeAddressHeader('"Dr. Jane Q. Smith Inc." <a@example.net>')).toBe(
+      '"Dr. Jane Q. Smith Inc." <a@example.net>',
     );
   });
 });

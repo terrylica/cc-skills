@@ -118,6 +118,7 @@
  */
 
 import { readFileSync } from "node:fs";
+import { mailboxes, withoutComments } from "./addresses.ts";
 import type { ClosedLabels, Labelled } from "./closed-labels.ts";
 import type { DropRules } from "./drop-rules.ts";
 import { entity } from "./html-entities.ts";
@@ -636,10 +637,15 @@ const searched = (h: Header): string => (ID_HEADER.test(h.name ?? "") ? (h.value
 /** Headers that say who a message involves, for the NO AI domain condition: SCREENED without Subject. */
 const ADDRESS_HEADERS = new Set([...SCREENED].filter((h) => h !== "subject"));
 
+/** Beside the search above, by the reader of address headers: it knows the comments and white space that may stand inside an address. It only closes more. */
+const readerFinds = (value: string, list: PrivateAddresses, received: number): boolean =>
+  mailboxes(value).addresses.some((a) => addressIsPrivate(a, list, received)) || textIsPrivate(withoutComments(value), list, received);
+
 function involvesNoAiDomain(headers: Header[], domains: string[]): boolean {
   return headers.some((h) => {
     if (!ADDRESS_HEADERS.has((h.name ?? "").toLowerCase())) return false;
-    return addressesIn(decodeEncodedWords(h.value ?? "")).some((a) => {
+    const value = h.value ?? "";
+    return [...addressesIn(decodeEncodedWords(value)), ...addressesIn(withoutComments(value)), ...mailboxes(value).addresses].some((a) => {
       const domain = a.slice(a.lastIndexOf("@") + 1).toLowerCase().replace(/\.+$/, "");
       return domains.some((d) => domain === d || domain.endsWith(`.${d}`));
     });
@@ -657,6 +663,7 @@ export function headersArePrivate(headers: Header[] | null | undefined, list: Pr
   if (headers.some((h) => !h || typeof h.name !== "string" || typeof h.value !== "string")) return true;
   const received = receivedAt(headers);
   if (headers.some((h) => (SCREENED.has(h.name!.toLowerCase()) || LINKS.has(h.name!.toLowerCase())) && textIsPrivate(searched(h), list, received))) return true;
+  if (headers.some((h) => ADDRESS_HEADERS.has(h.name!.toLowerCase()) && readerFinds(h.value!, list, received))) return true;
   const domains = list.noAiDomains ?? [];
   if (!domains.length || !involvesNoAiDomain(headers, domains)) return false;
   return headers.some((h) => h.name!.toLowerCase() === "subject" && subjectIsPrivate(decodeEncodedWords(h.value!)));

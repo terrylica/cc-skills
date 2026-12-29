@@ -7,7 +7,7 @@
  * Bcc for `to`: Google's MCP server names those of every message, also where it hides all other headers. So mail that
  * reached the mailbox only through a delivery header, such as Delivered-To, is not recognised, on either route.
  */
-import { mailboxes } from "./addresses.ts";
+import { mailboxes, withoutComments } from "./addresses.ts";
 import { isListed, listOf, textIsPrivate, type Header, type PrivateAddresses } from "./private-addresses.ts";
 
 export interface DropSetting {
@@ -43,7 +43,7 @@ export class DropRules {
     );
     if (judged.some(({ addresses, list }) => addresses.some((a) => isListed(a, list)))) return "dropped";
     // An entry that is not clearly one address, and names one of the list: nobody knows whether it is meant.
-    return judged.some(({ unread, list }) => unread.some((entry) => textIsPrivate(entry, list))) ? "unchecked" : "shown";
+    return judged.some(({ unread, list }) => unread.some((entry) => textIsPrivate(entry, list) || textIsPrivate(withoutComments(entry), list))) ? "unchecked" : "shown";
   }
 
   /** What was left out so far, with the line that says so; undefined when nothing was. */

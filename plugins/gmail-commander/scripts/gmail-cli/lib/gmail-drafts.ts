@@ -14,7 +14,7 @@
 
 import type { gmail_v1 } from "@googleapis/gmail";
 import { basename } from "node:path";
-import { addressesAsked, entriesOf } from "./addresses.ts";
+import { addressesAsked, entriesOf, type Entry } from "./addresses.ts";
 import { withDropHeaders } from "./drop-rules.ts";
 import { splitInlineQuotes } from "./inline-quotes.ts";
 import {
@@ -118,17 +118,16 @@ export function encodeMimeHeader(value: string): string {
 /**
  * Encode a `From`/`To`-style address whose display name may contain non-ASCII.
  *
- * Only the display-name portion is RFC 2047-encoded; the `<addr@host>` is left
- * untouched. A bare `addr@host` (no display name) passes straight through.
+ * Each entry of a list by itself, and only its name; an address is never encoded, because RFC 2047 allows that
+ * nowhere. An entry in ASCII stays as it is written. Of any other the comment behind the address is left out, and a
+ * name that is encoded needs no quotes.
  */
 export const encodeAddressHeader = (value: string): string => entriesOf(value).map(encodeMailbox).join(", ");
-function encodeMailbox(value: string): string {
-  const m = value.match(/^\s*(.*?)\s*(<[^>]+>)\s*$/);
-  if (!m?.[2]) return encodeMimeHeader(value);
-  const display = m[1];
-  const addr = m[2];
-  if (!display || display === "") return addr;
-  return `${encodeMimeHeader(display)} ${addr}`;
+function encodeMailbox({ text, name, address }: Entry): string {
+  if (!address || /^[\x20-\x7e]*$/.test(text)) return text;
+  if (!name) return text.startsWith("<") ? `<${address}>` : address;
+  const inQuotes = /^"((?:[^"\\]|\\.)*)"$/su.exec(name)?.[1];
+  return `${encodeMimeHeader(inQuotes?.replace(/\\(.)/gsu, "$1") ?? name)} <${address}>`;
 }
 
 /**

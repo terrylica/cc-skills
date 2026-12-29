@@ -1121,7 +1121,7 @@ export function encodeHeaderValueAsRfc2047EncodedWordIfNonAscii(headerValue: str
 const RFC5322_SPECIALS = /[()<>[\]:;@\\,."]/;
 
 /** Split an address list on the commas that separate mailboxes, not those inside quotes or `<…>`. */
-export const splitAddressList = entriesOf;
+export const splitAddressList = (value: string): string[] => entriesOf(value).map((entry) => entry.text);
 
 /**
  * Write every mailbox of an address header so its display name is valid RFC 5322: a name holding a
