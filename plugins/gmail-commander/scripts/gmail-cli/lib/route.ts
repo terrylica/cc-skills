@@ -33,6 +33,15 @@
  *
  *   { "my-work-account": { "route": "direct", "drop": { "from": ["news@example.com"], "to": ["team@example.org"] } } }
  *
+ * An entry can also be a READER: it has no sign-in of its own, uses that of the account it names, and sees only the
+ * conversations in which one of its addresses can be read. They stand on `visible-address` lines of the private-address
+ * list, so for that account the same conversations are closed (`forReader`, private-addresses.ts):
+ *
+ *   { "work-reader": { "sign_in": "my-work-account", "reads_visible": ["desk@example.com"], "folders": ["~/a/bot"] } }
+ *
+ * All settings of the account count for its reader, but for the folders: a reader has to name its own. Only the standard
+ * file can hold a reader, and for it the route and the kind of mailbox count as they stand there.
+ *
  * GMAIL_ROUTES_FILE names a further file, for a deployment. For an account that both name, its route and its limit count
  * there, and what closes mail counts from both: no variable switches off a setting of the standard file.
  *
@@ -70,6 +79,8 @@ interface Setting {
   folders?: readonly string[] | undefined;
   /** On google-mcp: what the account says it is. */
   kind?: MailboxKind | undefined;
+  /** Set for a reader: whose sign-in it uses, and the addresses whose conversations it sees. */
+  reader?: { signIn: string; reads: readonly string[] } | undefined;
   /** The last day, in UTC, on which the lists of a Workspace account count as complete. */
   completeUntil?: string | undefined;
 }
@@ -140,6 +151,16 @@ function settingOf(v: unknown): Setting | undefined {
   return { route: route as Route, drop, limit: (limit as number | undefined) ?? DAY_LIMIT, closed: (closed as string[] | undefined) ?? [], kind: kind as MailboxKind | undefined, completeUntil: until as string | undefined, folders: folders as string[] | undefined };
 }
 
+const READER_FORM = '{"sign_in": "name of an account", "reads_visible": ["desk@example.com"], "folders": ["/a/folder"]}, all three and nothing else';
+/** A reader's entry, by the words that only it has. Undefined when it is not whole. */
+function readerIn(v: object): Setting | undefined {
+  const { sign_in: signIn, reads_visible: reads, folders, ...more } = v as { sign_in?: unknown; reads_visible?: unknown; folders?: unknown };
+  if (Object.keys(more).length > 0 || typeof signIn !== "string" || !PLAIN_NAME.test(signIn)) return undefined;
+  if (!isFilled(reads) || !reads.every((a) => BARE_ADDRESS.test(a)) || !isFilled(folders) || !folders.every(isFolder)) return undefined;
+  return { route: "direct", limit: DAY_LIMIT, closed: [], folders, reader: { signIn, reads } };
+}
+const looksLikeReader = (v: unknown): v is object => typeof v === "object" && v !== null && (Object.hasOwn(v, "sign_in") || Object.hasOwn(v, "reads_visible"));
+
 type Routes = Record<string, Setting>;
 function readFile(path: string, set: boolean): Routes {
   let text: string;
@@ -162,9 +183,20 @@ function readFile(path: string, set: boolean): Routes {
     if (!PLAIN_NAME.test(account)) throw new RouteConfigError(`${path}: an account is named by letters, digits and _ . @ + - only, without a path`);
     if (seen.has(account.toLowerCase())) throw new RouteConfigError(`${path}: names ${account} twice, with other capitals`);
     seen.add(account.toLowerCase());
+    if (looksLikeReader(route)) {
+      if (set) throw new RouteConfigError(`${path}: ${account} is an entry for a reader, which counts only in the standard gmail-routes.json`);
+      const reader = readerIn(route);
+      if (!reader) throw new RouteConfigError(`${path}: the entry for the reader ${account} must be ${READER_FORM}`);
+      out[account] = reader;
+      continue;
+    }
     const setting = settingOf(route);
     if (!setting) throw new RouteConfigError(`${path}: the route of ${account} must be one of: ${ROUTES.join(", ")}; or {"route": "google-mcp", "requests_a_day": N} with a whole number from ${LEAST_LIMIT} up; or {"route": ..., "closed_labels": ["name of a label", ...]}; or {"route": ..., "drop": {"from": ["a@example.com"], "to": [...]}}; or {"route": ..., "folders": ["/a/folder", "~/another"]}; or {"route": "google-mcp", "mailbox": "personal"}, or "workspace", and then also "lists_complete_until": "YYYY-MM-DD"`);
     out[account] = setting;
+  }
+  const readers = Object.keys(out).filter((a) => out[a]!.reader);
+  for (const r of readers) {
+    if (readers.some((a) => sameSignIn(a, out[r]!.reader!.signIn))) throw new RouteConfigError(`${path}: sign_in of the reader ${r} must name an account, not another reader`);
   }
   return out;
 }
@@ -176,7 +208,7 @@ function readRoutes(): { named: Routes | undefined; standard: Routes } {
 }
 
 /** Whether an account differs from one that the file does not name. */
-const isSpecial = (s: Setting) => s.route === "google-mcp" || s.closed.length > 0 || s.folders !== undefined || s.drop !== undefined;
+const isSpecial = (s: Setting) => s.route === "google-mcp" || s.reader !== undefined || s.closed.length > 0 || s.folders !== undefined || s.drop !== undefined;
 
 function settingIn(routes: Routes, account: string): Setting | undefined {
   if (Object.hasOwn(routes, account)) return routes[account];
@@ -189,6 +221,7 @@ function settingIn(routes: Routes, account: string): Setting | undefined {
 function settingFor(account: string): Setting | undefined {
   const { named, standard } = readRoutes();
   const always = settingIn(standard, account);
+  if (always?.reader) return settingOfReader(account, always, always.reader, standard, named);
   const first = named && settingIn(named, account);
   for (const s of [always, first]) {
     if (s?.folders && !startedInside(account, s.folders)) throw new RouteConfigError(`${account} is not used here: this program was started outside the folders that gmail-routes.json limits the account to`);
@@ -198,6 +231,29 @@ function settingFor(account: string): Setting | undefined {
   const drop = first.drop && always.drop ? { from: [...always.drop.from, ...first.drop.from], to: [...always.drop.to, ...first.drop.to] } : (always.drop ?? first.drop);
   return { ...first, drop, closed: [...new Set([...always.closed, ...first.closed])], kind: always.kind, completeUntil: always.completeUntil };
 }
+
+/** The settings of the account that a reader uses, with the reader's own folders. A named file can only close more. */
+function settingOfReader(name: string, own: Setting, reader: NonNullable<Setting["reader"]>, standard: Routes, named: Routes | undefined): Setting {
+  if (Object.keys(named ?? {}).some((a) => sameSignIn(a, name))) throw new RouteConfigError(`${name} is a reader in the standard gmail-routes.json, so the file that ${ROUTES_ENV} names cannot hold an entry for it`);
+  const always = settingIn(standard, reader.signIn);
+  const more = named && settingIn(named, reader.signIn);
+  for (const folders of [own.folders, more?.folders]) {
+    if (folders && !startedInside(name, folders)) throw new RouteConfigError(`${name} is not used here: this program was started outside the folders that gmail-routes.json limits it to`);
+  }
+  const drops = [always?.drop, more?.drop].filter((d) => d !== undefined);
+  return {
+    ...(always ?? { route: "direct", limit: DAY_LIMIT }),
+    closed: [...new Set([...(always?.closed ?? []), ...(more?.closed ?? [])])],
+    drop: drops.length > 0 ? { from: drops.flatMap((d) => d.from), to: drops.flatMap((d) => d.to) } : undefined,
+    folders: own.folders,
+    reader,
+  };
+}
+
+/** The addresses whose conversations a reader sees; undefined for an ordinary account. */
+export const readsOf = (account: string): readonly string[] | undefined => settingFor(account)?.reader?.reads;
+/** The account whose sign-in is used: that of a reader's entry, or the account itself. */
+export const signInOf = (account: string): string => settingFor(account)?.reader?.signIn ?? account;
 
 export const routeOf = (account: string): Route => settingFor(account)?.route ?? "direct";
 

@@ -69,6 +69,7 @@ import {
   SCREEN_HEADERS,
   bodyIsPrivate,
   decodeEncodedWords,
+  forReader,
   headersArePrivate,
   referencedIds,
   screening,
@@ -82,7 +83,7 @@ import {
   type ThreadVerdict,
   visiblyPrivate,
 } from "./private-addresses.ts";
-import { PERMISSION_DAYS, closedLabelsOf, completeByDate, dayLimitOf, dropsOf, mailboxKindOf, type MailboxKind } from "./route.ts";
+import { PERMISSION_DAYS, closedLabelsOf, completeByDate, dayLimitOf, dropsOf, mailboxKindOf, readsOf, signInOf, type MailboxKind } from "./route.ts";
 import { VerdictStore, type ClearEntry } from "./verdict-store.ts";
 
 /** A message that Google's search does not find counts as not in the mailbox only when its answers are at least this old and their conversation is found. Measured live on 2026-12-28: 1.3 seconds. */
@@ -160,6 +161,8 @@ export interface MailboxOptions {
   closed?: ClosedLabels | undefined;
   /** The messages of the account that are left out one by one. */
   drops?: DropRules | undefined;
+  /** Set for a reader: the addresses whose conversations it sees. `list` is then the one that `forReader` gives. */
+  reads?: readonly string[] | undefined;
   /** What the account says it is. Anything but "personal" counts as one where Google can leave out mail unsaid. */
   kind?: MailboxKind | undefined;
   /** What a person wrote about the lists of a Workspace account. It is about lists only: no check rests on it. */
@@ -179,6 +182,8 @@ export class McpMailbox {
   readonly #threads = new Map<string, readonly Message[]>();
   /** The threads whose check ended in `clear`, with exactly the content that was judged. */
   #cleared = new Map<string, readonly Message[]>();
+  /** For a reader: the threads whose check found that they are not its mail. They are never shown, only remembered. */
+  #others = new Map<string, readonly Message[]>();
   /** Drafts that held a file at any time in this run. */
   readonly #withFile = new Set<string>();
   /** The conversations that held a draft. */
@@ -206,10 +211,12 @@ export class McpMailbox {
     this.source = {
       closed: this.#closed,
       drops: options.drops,
+      reads: options.reads,
+      hides: async (threadId) => (await this.#thread(threadId)).some((m) => !m.whole),
       slots: Number.POSITIVE_INFINITY, // the client limits its requests itself
       headers: async (threadId) => new Map((await this.#thread(threadId)).map((m) => [m.id, this.#screened(m)])),
       unseen: (threadId) => this.#unseen(threadId),
-      unchanged: (threadId) => this.#unchanged(threadId),
+      unchanged: (threadId, clear) => this.#unchanged(threadId, clear),
       again: () => this.#again(),
       ...(options.store && screening(options.list)
         ? { recall: (threadId: string, asked: Iterable<string>) => this.#recall(threadId, asked), remember: (threadId: string, v: ThreadVerdict) => this.#remember(threadId, v), decided: () => options.store!.save() }
@@ -422,13 +429,13 @@ export class McpMailbox {
     });
   }
 
-  /** The last step of a full check. Only then is the content cleared. */
-  async #unchanged(threadId: string): Promise<void> {
+  /** The last step of a full check. Only then, and only when it ended in clear, is the content cleared. */
+  async #unchanged(threadId: string, clear: boolean): Promise<void> {
     const judged = this.#threads.get(threadId);
     const links = (judged ?? []).flatMap((m) => referencedIds(m.headers)).flatMap((id) => [...(this.#leadsTo.get(id) ?? [])]);
     const own = new Set([threadId, ...links]);
     await this.#lastLook(threadId, new Map([...(this.#rests.get(threadId) ?? []), ...[...own].map((t) => [t, this.#held.get(t) ?? ""] as const)]), own);
-    if (judged) this.#cleared.set(threadId, judged);
+    if (judged) (clear ? this.#cleared : this.#others).set(threadId, judged);
   }
 
   /**
@@ -478,6 +485,7 @@ export class McpMailbox {
   #again(): ThreadSource {
     const next = new McpMailbox({ ...this.#o, closed: this.#closed });
     next.#cleared = this.#cleared;
+    next.#others = this.#others;
     next.#snippets = this.#snippets;
     next.#second = true;
     return next.source;
@@ -638,7 +646,7 @@ export class McpMailbox {
    * The second check after a change reads it.
    */
   async #passes(threadId: string): Promise<string | undefined> {
-    const entry = this.#threads.has(threadId) || this.#second ? undefined : this.#o.store?.get(threadId);
+    const entry = this.#threads.has(threadId) || this.#second || this.#o.reads ? undefined : this.#o.store?.get(threadId);
     if (entry && typeof entry !== "string") return stateOf(entry);
     return (await this.#mayBeLinked(threadId)) ? this.#held.get(threadId) : undefined;
   }
@@ -660,7 +668,13 @@ export class McpMailbox {
       if (messages.some((m) => rfcIdOf(m) === rfcId)) this.#surelyFound.add(rfcId);
       if (messages.some((m) => !rfcIdOf(m) || rfcIdOf(m) === rfcId)) this.#leadTo(rfcId, [t]);
     }
+    // A reader has to know which conversation the link leads to, because it can make this one its mail.
+    if (this.#o.reads && [...found].some((t) => t !== threadId && this.#mayHold(t, [rfcId]))) return this.#linkedAlone(rfcId, threadId);
     return NO_SUCH_MESSAGE; // none that is private: each passed, and gets its last look
+  }
+  /** Whether a conversation that was read holds a message with one of these Message-IDs, or one whose own is hidden. */
+  #mayHold(threadId: string, rfcIds: string[]): boolean {
+    return (this.#threads.get(threadId) ?? []).some((m) => !rfcIdOf(m) || rfcIds.includes(rfcIdOf(m)));
   }
   #leadTo(rfcId: string, threads: string[]): void {
     this.#leadsTo.set(rfcId, new Set([...(this.#leadsTo.get(rfcId) ?? []), ...threads]));
@@ -675,7 +689,7 @@ export class McpMailbox {
    * every rule that needs no request. The stored verdict stands only for the headers this answer does not show, and for
    * the links. A changed conversation throws ChangedError; nothing means: check in full.
    */
-  async #recall(threadId: string, asked: Iterable<string>): Promise<"clear" | "hidden" | "unseen" | undefined> {
+  async #recall(threadId: string, asked: Iterable<string>): Promise<"clear" | "other" | "hidden" | "unseen" | undefined> {
     const entry = this.#o.store!.get(threadId);
     const listed = this.#fromList.has(threadId);
     if (!entry) return undefined;
@@ -691,6 +705,7 @@ export class McpMailbox {
     const now = objects((await this.#lastLook(threadId, rests, new Set([threadId, ...entry.links.map(([t]) => t)]))).get(threadId)!.messages);
     // The link to a mail that was not found counts only when every answer is old enough for the search, by the clock of now.
     if (readers!.length > 0 && !now.every((m) => oldEnough(text(m.internalDate)))) return undefined;
+    if (entry.other) return "other";
     const messages = await Promise.all(now.map(async (m) => (whole.includes(text(m.id)) ? this.#content(text(m.id), false, { threadId, ...m }) : this.#visible({ threadId, ...m }))));
     if (messages.some((m) => m.threadId !== threadId || !headerOf(m.headers, "From"))) return undefined;
     if (visiblyPrivate(messages.map((m) => ({ headers: this.#screened(m), texts: m.texts.map((t) => t.text) })), this.#o.list!)) return undefined;
@@ -706,26 +721,32 @@ export class McpMailbox {
     const found = await this.#lookUp({ threadId, ids, control });
     if (!found) return false;
     for (const t of found) {
-      const held = rests.get(t) ?? (await this.#passes(t));
+      const before = rests.get(t);
+      const held = before ?? (await this.#passes(t));
       if (!held) return false;
+      // For a reader: a mail that was not there before can make this conversation its mail.
+      if (!before && this.#o.reads && this.#mayHold(t, ids)) return false;
       rests.set(t, held);
     }
     return true;
   }
   #remember(threadId: string, v: ThreadVerdict): void {
     const store = this.#o.store!;
-    const messages = this.#cleared.get(threadId);
+    const other = v.state === "private" && v.rule === "reader";
+    const messages = (other ? this.#others : this.#cleared).get(threadId);
+    // What is not a reader's mail can become it with the next message, so it is kept like a clear one: for these messages only.
     // A draft can be the reason, and a draft goes away; so a conversation that holds one, or leads to one, is checked each time.
     // The owner can take a label off again, so it is looked at each time too.
-    const lasts = v.state === "private" ? v.rule !== "labels" && (v.rule === "links" ? this.#drafted.size === 0 : !this.#drafted.has(threadId)) : v.state === "unchecked" && v.cause instanceof StaysHiddenError && !this.#drafted.has(threadId);
+    const lasts = v.state === "private" ? v.rule !== "labels" && !other && (v.rule === "links" ? this.#drafted.size === 0 : !this.#drafted.has(threadId)) : v.state === "unchecked" && v.cause instanceof StaysHiddenError && !this.#drafted.has(threadId);
     if (lasts) return store.set(threadId, v.state === "private" ? "hidden" : "unseen");
-    if (v.state !== "clear" || !messages || messages.some((m) => m.draftId)) return store.set(threadId, undefined);
+    if ((v.state !== "clear" && !other) || !messages || messages.some((m) => m.draftId)) return store.set(threadId, undefined);
     const own = new Set(messages.map(rfcIdOf));
     const leaving = [...new Set(messages.flatMap((m) => referencedIds(m.headers)))].filter((id) => !own.has(id));
     const links = new Set(leaving.flatMap((id) => [...(this.#leadsTo.get(id) ?? [])]).filter((t) => t !== threadId));
     if ([...links].some((t) => this.#drafted.has(t))) return store.set(threadId, undefined);
     store.set(threadId, {
       ids: messages.map((m) => m.id).sort(),
+      ...(other ? { other: true as const } : {}),
       links: [...links].map((t) => [t, this.#held.get(t) ?? ""]),
       ...(leaving.some((id) => !this.#surelyFound.has(id)) ? { gone: true as const } : {}),
       // The first message that names an id names the fewest others.
@@ -816,6 +837,8 @@ export class McpMailbox {
   #omitted: number | undefined;
   /** Why the lists of this run cannot be called complete, or nothing. */
   incomplete(): string | undefined {
+    // How much Google held back is something about other mail.
+    if (this.#o.reads && this.#unnamed.size + (this.#omitted === undefined ? 0 : 1) > 0) return "Google did not name all mail that matches, so it is not certain that this is complete.";
     const why = [
       ...(this.#o.client.approvalNeeded ? ["Google wants a person's approval before an agent reads a part of this mail, and that part is missing."] : []),
       ...(this.#unnamed.size > 0 ? [`Google found ${this.#unnamed.size} conversation${this.#unnamed.size === 1 ? "" : "s"} without naming a message of ${this.#unnamed.size === 1 ? "it" : "them"}, so nothing of ${this.#unnamed.size === 1 ? "it" : "them"} is shown.`] : []),
@@ -952,9 +975,10 @@ export const mailboxOf = (client: object): McpMailbox | undefined => MAILBOXES.g
 
 /** The mailbox of an account on the `google-mcp` route; `token` is the plugin's own sign-in. */
 export function openMcpMailbox(account: string, token: () => Promise<string>, addresses: PrivateAddresses | null): McpMailbox {
-  const list = withClosedLabels(addresses, closedLabelsOf(account));
+  const reads = readsOf(account);
+  const list = forReader(withClosedLabels(addresses, closedLabelsOf(account)), reads);
   const drops = dropsOf(account);
-  return new McpMailbox({ client: new McpClient({ token, day: new DayCount(account, undefined, undefined, dayLimitOf(account)) }), list, store: list ? new VerdictStore(account, list) : undefined, kind: mailboxKindOf(account), byDate: completeByDate(account), drops: drops && new DropRules(drops) });
+  return new McpMailbox({ reads, client: new McpClient({ token, day: new DayCount(signInOf(account), undefined, undefined, dayLimitOf(account)) }), list, store: list ? new VerdictStore(account, list) : undefined, kind: mailboxKindOf(account), byDate: completeByDate(account), drops: drops && new DropRules(drops) });
 }
 
 /** Whether messageCount says that the messages in an answer are all, and that there is no draft. */

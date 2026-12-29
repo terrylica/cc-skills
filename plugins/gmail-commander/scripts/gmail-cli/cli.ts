@@ -253,6 +253,14 @@ FOLDER LIMIT:
   compared by the real path. Anywhere else it exits 1 and asks Gmail nothing.
   Write each folder in full or with ~/, without ".."; each has to exist.
 
+READER:
+  { "work-reader": { "sign_in": "<GMAIL_OP_UUID>", "reads_visible": ["desk@example.com"],
+      "folders": ["~/a/bot"] } }
+  An entry without a sign-in of its own. It sees only the conversations in which one
+  of its addresses can be read. Each has to stand on a visible-address line of the
+  standard list, which closes the same conversations for everybody else. All other
+  rules of the account count. Of other mail it says nothing, not even a number.
+
 EXIT CODES:
   0 ok · 1 error · 2 usage (exists) · 5 refused: private message, or on the drop list · 6 private-address list unreadable
   7 not shown: the thread, or the account's closed labels, could not be checked, or

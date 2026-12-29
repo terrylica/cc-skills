@@ -156,6 +156,8 @@ import {
   assertMessageNotPrivate,
   gmailHttpError,
   gmailJson,
+  READER_LINE,
+  forReader,
   loadPrivateAddresses,
   privateThreadsOrThrow,
   restThreadSource,
@@ -171,7 +173,7 @@ import { ClosedLabels } from "./gmail-cli/lib/closed-labels.ts";
 import { AddressError, addressesAsked, entriesOf } from "./gmail-cli/lib/addresses.ts";
 import { ArgumentError, atMost, readArguments, type Arguments, type Flag } from "./gmail-cli/lib/arguments.ts";
 import { DropRules, withDropHeaders } from "./gmail-cli/lib/drop-rules.ts";
-import { RouteConfigError, closedLabelsOf, dropsOf, routeOf } from "./gmail-cli/lib/route.ts";
+import { RouteConfigError, closedLabelsOf, dropsOf, readsOf, routeOf, signInOf } from "./gmail-cli/lib/route.ts";
 import { GITHUB_LOGIN, GITHUB_REPO_SLUG, prepareGithubLinks } from "./github-links.ts";
 import { bodyBlockLines, findBulletedGreetings, findListProblems, isQuoteBlock, listItemFlags, QUOTE_LINE_PATTERN } from "./body-lists.ts";
 import { addGoogleAuthuser, GOOGLE_AUTHUSER_EMAIL } from "./google-authuser.ts";
@@ -439,7 +441,9 @@ const labelAnswers = (call: Call) => ({
 /** Sign in to an account and reach it over the route its settings name (gmail-cli/lib/route.ts). */
 export async function connect(account: string, list: PrivateAddresses | null): Promise<Connection> {
   const route = routeOf(account); // before the sign-in, so that a broken setting sends nothing
-  const at = await accessToken(account);
+  const reads = readsOf(account);
+  forReader(list, reads); // the same for a reader that does not fit the list
+  const at = await accessToken(signInOf(account));
   if (route === "google-mcp") {
     const mailbox = openMcpMailbox(account, async () => at, list);
     return { call: (path, method, body) => mailbox.rest(path, method, body), source: mailbox.source, mailbox };
@@ -447,7 +451,7 @@ export async function connect(account: string, list: PrivateAddresses | null): P
   const call: Call = (path, method, body) => api(at, path, method, body);
   const names = closedLabelsOf(account);
   const drops = dropsOf(account);
-  return { call, source: restThreadSource(call, names.length > 0 ? new ClosedLabels(names, labelAnswers(call)) : undefined, drops && new DropRules(drops)) };
+  return { call, source: restThreadSource(call, names.length > 0 ? new ClosedLabels(names, labelAnswers(call)) : undefined, drops && new DropRules(drops), reads) };
 }
 
 // ── body conversion ──
@@ -1602,6 +1606,7 @@ if (import.meta.main) {
     process.exit(PRIVATE_LIST_EXIT);
   }
   const { call, source, mailbox } = await connect(args.account, privateList);
+  privateList = forReader(privateList, source.reads);
   const checks = screeningRun(); // one time budget for every check of this run
   const screenThreads = (refs: MessageRef[]) => privateThreadsOrThrow(source, refs, privateList, checks);
 
@@ -1662,6 +1667,12 @@ if (import.meta.main) {
   } catch (e) {
     console.error((e as Error).message);
     process.exit(1);
+  }
+
+  // A reader replaces only a draft in its own conversations.
+  if (source.reads && args.replace && !mailbox) {
+    const old = (await call(`drafts/${args.replace}?format=minimal`)).message as MessageRef | undefined;
+    await assertMessageNotPrivate(source, old?.id ?? "", privateList, checks);
   }
 
   const message = { raw: b64url(mime), ...(threadId ? { threadId } : {}) };
@@ -1760,9 +1771,10 @@ if (import.meta.main) {
     // Only drafts outside private threads are ever printed or deleted; the rest are counted.
     const found = { superseded: await withoutPrivateThreads(raw.superseded, screenThreads), related: await withoutPrivateThreads(raw.related, screenThreads) };
     const dropped = all.filter((d) => d.dropped && d.id !== stored.id).length;
-    if (dropped > 0) console.error(droppedLine(dropped) + " They are neither listed nor pruned here.");
+    if (dropped > 0 && !source.reads) console.error(droppedLine(dropped) + " They are neither listed nor pruned here.");
     const withheld = all.filter((d) => d.private && !d.dropped && d.id !== stored.id).length + raw.superseded.length - found.superseded.length + raw.related.length - found.related.length;
-    if (withheld > 0) console.error(withheldLine(withheld, "draft", !!source.closed) + " They are neither listed nor pruned here.");
+    if (source.reads) console.error(READER_LINE);
+    else if (withheld > 0) console.error(withheldLine(withheld, "draft", !!source.closed) + " They are neither listed nor pruned here.");
     related = found.related;
     if (args.pruneSuperseded && mailbox) {
       superseded = found.superseded;

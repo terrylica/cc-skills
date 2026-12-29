@@ -277,6 +277,8 @@ An account can name senders and recipients whose single messages are left out, n
 
 An account can be limited to folders in `~/.claude/tools/gmail-routes.json`: `{ "my-work-account": { "route": "direct", "folders": ["~/projects/office"] } }`. Every program then works for it only when it is started inside one of them, links followed on both sides. Anywhere else it exits 1, says so without naming a folder, and asks Gmail nothing. Do not change the folder to get around it: tell the person that the account is not meant for this place. Folders are written in full or with `~/`, without `..`, and each has to exist: while one is missing, the account is not used at all. It is a rule about where a program is started, not a lock.
 
+An entry with `sign_in`, `reads_visible` and `folders` is a reader: a program that reads only the conversations with these addresses, which are closed for everybody else. It is told nothing about other mail, so a list that shows less than expected is no fault; say that it covers only the reader's own mail. Setting and limits: [`docs/reader.md`](../../docs/reader.md).
+
 ## Private addresses: mail only the owner reads
 
 The owner can list addresses whose mail an agent must never see. A conversation that involves a listed address is skipped by every read path in this plugin: the `gmail` CLI (`list`, `search`, `read`, `export`, `drafts`, `--save-images`, `--save-attachments`, `draft --reply-to`), `gmail-draft.ts --reply-to`, the lingering-drafts check in `gmail-draft.ts`, `gmail-drafts-audit.ts`, `attribution-parse.ts --id`, and the Telegram bot (which reads through the CLI).

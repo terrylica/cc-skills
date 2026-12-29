@@ -25,7 +25,7 @@ import {
   validClientPair,
 } from "./credential-source.ts";
 import {
-  getOpUuid,
+  getSignIn,
   getOpVault,
   getTokenPath,
   getTokensDir,
@@ -81,7 +81,7 @@ ensureGoogleApiProxyBypass();
  * Get path for cached app credentials
  */
 function getAppCredentialsPath(uuid?: string): string {
-  const actualUuid = uuid ?? getOpUuid();
+  const actualUuid = uuid ?? getSignIn();
   return join(getTokensDir(), `${actualUuid}.app-credentials.json`);
 }
 
@@ -159,7 +159,7 @@ export async function getCredentialsFrom1Password(): Promise<OAuthCredentials> {
   if (cached) return installedCredentials(cached);
 
   // Fallback: fetch from 1Password and cache
-  const uuid = getOpUuid();
+  const uuid = getSignIn();
   const vault = getOpVault();
 
   let proc: ReturnType<typeof Bun.spawn>;
@@ -291,7 +291,7 @@ export interface AuthClientOptions {
  * with an empty client_id or client_secret never reaches a consent URL.
  */
 export async function getAuthClient(options: AuthClientOptions = {}): Promise<OAuth2Client> {
-  const base = getOpUuid();
+  const base = getSignIn();
   const savedToken = await loadToken();
   const interactive = options.interactive ?? process.stdin.isTTY === true;
   if (!savedToken && !browserConsentAllowed(interactive, process.env)) {

@@ -37,7 +37,7 @@
 import { connect, type Connection } from "./gmail-draft.ts";
 import { ArgumentError, atMost, readArguments, type Arguments } from "./gmail-cli/lib/arguments.ts";
 import { auditScreened, describe, droppedLine, listDraftMeta, type DraftMeta } from "./lingering-drafts.ts";
-import { PRIVATE_LIST_EXIT, loadPrivateAddresses, privateThreadsOrThrow, screeningRun, withheldLine, type PrivateAddresses } from "./gmail-cli/lib/private-addresses.ts";
+import { PRIVATE_LIST_EXIT, READER_LINE, forReader, loadPrivateAddresses, privateThreadsOrThrow, screeningRun, withheldLine, type PrivateAddresses } from "./gmail-cli/lib/private-addresses.ts";
 
 export const USAGE = "usage: gmail-drafts-audit.ts --account <tokenbase> [--keep <id>[,<id>...]]... [--keep-file <file>]... [--prune]";
 
@@ -99,6 +99,7 @@ if (import.meta.main) {
     process.exit(1);
   }
   const { call, source, mailbox } = connection;
+  privateList = forReader(privateList, source.reads);
   if (args.prune && mailbox) {
     console.error("REFUSED --prune: this account uses Google's MCP connection, which cannot delete a draft. Run without --prune; the owner deletes the flagged drafts in Gmail.");
     process.exit(1);
@@ -119,9 +120,12 @@ if (import.meta.main) {
     process.exit(2);
   }
   const { withheld } = found;
-  if (withheld > 0) console.error(withheldLine(withheld, "draft", !!source.closed));
+  // A reader is told nothing about other drafts, so it gets no counts.
+  const { reads } = source;
+  if (reads) console.error(READER_LINE);
+  else if (withheld > 0) console.error(withheldLine(withheld, "draft", !!source.closed));
   const dropped = drafts.filter((d) => d.dropped).length;
-  if (dropped > 0) console.error(droppedLine(dropped));
+  if (dropped > 0 && !reads) console.error(droppedLine(dropped));
   const flagged = [...found.superseded.map((s) => s.draft), ...found.outOfPlay];
   const pruned: string[] = [];
   let lingering = flagged;
@@ -148,14 +152,14 @@ if (import.meta.main) {
   console.log(
     JSON.stringify({
       account: args.account,
-      scanned: drafts.length,
+      ...(reads ? {} : { scanned: drafts.length }),
       kept: [...keep],
       superseded: found.superseded.map((s) => ({ ...brief(s.draft), by: s.by.id })),
       outOfPlay: found.outOfPlay.map(brief),
       missingKept: found.missingKept,
       pruned,
-      withheld,
-      ...(source.drops ? { dropped } : {}),
+      ...(reads ? {} : { withheld }),
+      ...(source.drops && !reads ? { dropped } : {}),
     }),
   );
   process.exit(lingering.length > 0 ? 3 : 0);

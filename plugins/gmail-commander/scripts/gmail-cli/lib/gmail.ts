@@ -21,9 +21,9 @@ import type { gmail_v1 } from "@googleapis/gmail";
 import { ClosedLabels } from "./closed-labels.ts";
 import { DropRules, withDropHeaders } from "./drop-rules.ts";
 import { getAuthClient } from "./auth.ts";
-import { getOpUuid } from "./config.ts";
+import { getOpUuid, useSignIn } from "./config.ts";
 import { RouteCannotError, mailboxOf, openMcpMailbox } from "./google-mcp.ts";
-import { closedLabelsOf, dropsOf, routeOf } from "./route.ts";
+import { closedLabelsOf, dropsOf, readsOf, routeOf, signInOf } from "./route.ts";
 import {
   DropUncheckedError,
   IncompleteAnswerError,
@@ -32,6 +32,9 @@ import {
   SCREEN_HEADERS,
   UncheckedThreadError,
   PrivateMessageError,
+  READER_LINE,
+  ReaderError,
+  forReader,
   assertMessageNotPrivate,
   assertStillOpen,
   byMessage,
@@ -70,6 +73,8 @@ export function closeLabels(client: gmail_v1.Gmail, names: readonly string[]): g
 
 /** The drop rules of an account on the direct route, by its client. */
 const DROPS = new WeakMap<object, DropRules>();
+/** The addresses of a reader on the direct route, by its client. */
+const READS = new WeakMap<object, readonly string[]>();
 
 /**
  * A ThreadSource over the googleapis client, for the private-address screen. The header call asks
@@ -83,6 +88,7 @@ export function clientThreadSource(client: gmail_v1.Gmail): ThreadSource {
   return {
     closed,
     drops: DROPS.get(client),
+    reads: READS.get(client),
     headers: async (id) => byMessage(await thread(id, "metadata", "id,internalDate,payload/headers", { metadataHeaders: SCREEN_HEADERS }), headersOf),
     snippets: async (id) => byMessage(await thread(id, "minimal", "id,snippet"), (m) => m.snippet ?? ""),
     payloads: async (id) => byMessage(await thread(id, "full", "id,payload"), (m) => m.payload),
@@ -127,6 +133,7 @@ export interface ExistsResult {
  * sender, snippet or body, only ids and label ids.
  */
 export async function messageExists(client: gmail_v1.Gmail, rawId: string, allowLabels: string[] = []): Promise<ExistsResult> {
+  if (threadSourceOf(client).reads) throw new ReaderError("A reader cannot ask whether a message exists, because the answer would tell about other mail.");
   const messageId = probeMessageId(rawId);
   if (!messageId) throw new ProbeUsageError("exists: --message-id must look like local@domain (angle brackets optional)");
   if (mailboxOf(client)) throw new RouteCannotError("tell whether a message was delivered", "It never shows Spam, so its answer would mislead. Look in Gmail.");
@@ -165,7 +172,7 @@ export function reportWithheld(count: number, unchecked = 0, noun = "message", h
 export const lastingOf = (s: { files: number; approval: number; parent: number; unseen: number }) => ({ files: s.files + s.unseen, approval: s.approval, parent: s.parent });
 export const passingOf = (unchecked: number, s: { files: number; approval: number; parent: number }) => unchecked - s.files - s.approval - s.parent;
 const report = (options: Pick<ListOptions, "onWithheld">, s: Awaited<ReturnType<typeof screenItems>>, src: ThreadSource) =>
-  options.onWithheld ? options.onWithheld(s.withheld, s.unchecked, s.hidden) : reportWithheld(s.withheld, passingOf(s.unchecked, s), "message", s.hidden - s.unseen, !!src.closed, lastingOf(s));
+  src.reads ? console.error(READER_LINE) : options.onWithheld ? options.onWithheld(s.withheld, s.unchecked, s.hidden) : reportWithheld(s.withheld, passingOf(s.unchecked, s), "message", s.hidden - s.unseen, !!src.closed, lastingOf(s));
 
 /**
  * The parts of a list that were asked for after the check, without the conversations in which one of them may not be
@@ -196,7 +203,8 @@ export function noteGaps(client: object, left: { unchecked: number; unseen: numb
 /** Why the lists of this run cannot be called complete, or nothing. Mail that a rule leaves out is no reason: that is counted and said. */
 export function incompleteOf(client: object): string | undefined {
   const gaps = (GAPS.get(client) ?? 0) + (threadSourceOf(client as gmail_v1.Gmail).drops?.unchecked ?? 0);
-  const why = [...(gaps > 0 ? [`${gaps} item${gaps === 1 ? "" : "s"} could not be checked and ${gaps === 1 ? "is" : "are"} missing here, so this is not complete.`] : []), ...[mailboxOf(client)?.incomplete() ?? []].flat()];
+  const reader = threadSourceOf(client as gmail_v1.Gmail).reads !== undefined;
+  const why = [...(gaps > 0 && reader ? ["Something could not be checked and is missing here, so this is not complete."] : gaps > 0 ? [`${gaps} item${gaps === 1 ? "" : "s"} could not be checked and ${gaps === 1 ? "is" : "are"} missing here, so this is not complete.`] : []), ...[mailboxOf(client)?.incomplete() ?? []].flat()];
   return why.length > 0 ? why.join(" ") : undefined;
 }
 
@@ -207,6 +215,9 @@ const listed = (messages: gmail_v1.Schema$Message[] | undefined) => (messages ??
 export async function createGmailClient(): Promise<gmail_v1.Gmail> {
   const account = getOpUuid();
   const route = routeOf(account);
+  const reads = readsOf(account);
+  forReader(loadPrivateAddresses(), reads); // a reader that does not fit the list stops here, before the sign-in
+  useSignIn(signInOf(account));
   const auth = await getAuthClient();
   if (route === "google-mcp") {
     const token = async () => (await auth.getAccessToken()).token ?? "";
@@ -215,6 +226,7 @@ export async function createGmailClient(): Promise<gmail_v1.Gmail> {
   const client = closeLabels(gmail({ version: "v1", auth }), closedLabelsOf(account));
   const drops = dropsOf(account);
   if (drops) DROPS.set(client, new DropRules(drops));
+  if (reads) READS.set(client, reads);
   return client;
 }
 

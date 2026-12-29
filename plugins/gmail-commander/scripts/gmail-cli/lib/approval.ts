@@ -21,7 +21,7 @@ import { getAuthClient } from "./auth.ts";
 import { getOpUuid } from "./config.ts";
 import { DayCount, McpClient, MinuteLimit, ToolRefusedError, type Choice, type Question, type Tool } from "./google-mcp-client.ts";
 import { ApprovalNeededError } from "./private-addresses.ts";
-import { PERMISSION_DAYS, dayLimitOf, routeOf } from "./route.ts";
+import { PERMISSION_DAYS, dayLimitOf, readsOf, routeOf, signInOf } from "./route.ts";
 
 type Json = Record<string, unknown>;
 
@@ -128,6 +128,8 @@ const idsOf = (list: unknown): string[] => (Array.isArray(list) ? list : []).fla
 
 /** `query`: a search that finds the mail to ask about; the newest mail when it is empty. */
 export async function approve(query: string): Promise<void> {
+  const account = getOpUuid();
+  if (readsOf(account)) throw new Error(`${account} is a reader. The owner answers Google's question for the account itself: GMAIL_OP_UUID=${signInOf(account)}.`);
   const keyboard = new Keyboard();
   /** Every lasting choice that was sent, however the run ends, and whether Google confirmed it. */
   const given: Given[] = [];

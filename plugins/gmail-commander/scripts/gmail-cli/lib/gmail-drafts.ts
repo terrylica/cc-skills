@@ -19,6 +19,7 @@ import { withDropHeaders } from "./drop-rules.ts";
 import { splitInlineQuotes } from "./inline-quotes.ts";
 import {
   assertMessageNotPrivate,
+  READER_LINE,
   assertStillOpen,
   loadPrivateAddresses,
   rulesFor,
@@ -417,9 +418,18 @@ export async function listDrafts(
   const shown = details.filter((d): d is DraftSummary => d !== null);
   const unchecked = screened.unchecked + details.length - shown.length;
   noteGaps(client, { unchecked, unseen: screened.unseen });
-  if (onWithheld) onWithheld(screened.withheld, unchecked);
+  if (src.reads) console.error(READER_LINE);
+  else if (onWithheld) onWithheld(screened.withheld, unchecked);
   else reportWithheld(screened.withheld, passingOf(unchecked, screened), "draft", 0, !!src.closed, lastingOf(screened));
   return shown;
+}
+
+/** A reader deletes only drafts in its own conversations. */
+async function assertOwnDraft(client: gmail_v1.Gmail, draftId: string): Promise<void> {
+  const src = threadSourceOf(client);
+  if (!src.reads || mailboxOf(client)) return; // Google's MCP server deletes none
+  const { message } = (await client.users.drafts.get({ userId: "me", id: draftId, format: "minimal" })).data;
+  await assertMessageNotPrivate(src, message?.id ?? "", loadPrivateAddresses());
 }
 
 /**
@@ -431,6 +441,7 @@ export async function deleteDraft(
   client: gmail_v1.Gmail,
   draftId: string
 ): Promise<void> {
+  await assertOwnDraft(client, draftId);
   await client.users.drafts.delete({
     userId: "me",
     id: draftId,
@@ -448,6 +459,7 @@ export async function updateDraft(
   draftId: string,
   options: DraftOptions
 ): Promise<DraftResult> {
+  await assertOwnDraft(client, draftId);
   const created = await createDraft(client, options);
   if (mailboxOf(client)) return { ...created, notes: [...(created.notes ?? []), oldDraftStays(draftId)] };
   if (!created.draftId || created.draftId === draftId) throw new Error(`Gmail did not name a new draft; the old draft ${draftId} was kept`);

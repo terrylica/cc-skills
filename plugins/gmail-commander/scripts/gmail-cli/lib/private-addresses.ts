@@ -38,6 +38,14 @@
  *   Reply-To), with a file, is shown there. Use a plain line where that must not happen. Versions before this rule
  *   reject the line (exit 6).
  *
+ * A READER (an entry of its own in gmail-routes.json, route.ts)
+ *   For a reader the visible-address lines of its own addresses do not close (`forReader`). Instead a conversation has to
+ *   be ITS MAIL: one of them can be read somewhere in it, by the same search that closes it for the others (headers, reply
+ *   links, snippets, text). Anything else is private by the rule "reader". All other rules come first and count as ever,
+ *   another line for the same address included. A connection that hides headers can hide the address: such a conversation
+ *   is unchecked, never its mail. What a reader is told says nothing about other mail: no counts, and one sentence for
+ *   every refusal.
+ *
  * THE REQUIRED LINES
  *   A machine that must have a list can say so: a second file beside it, with the list's full name
  *   plus `.required` (`gmail-private-addresses.txt.required`), names the lines the list has to hold,
@@ -177,7 +185,7 @@ export class PrivateListError extends Error {
 }
 
 /** The check that decided about a thread, in the order they run; "drop" decides about one message only (drop-rules.ts). */
-export type ThreadRule = "drop" | "labels" | "headers" | "links" | "snippets" | "text" | "reply line";
+export type ThreadRule = "drop" | "labels" | "headers" | "links" | "snippets" | "text" | "reply line" | "reader";
 
 export class PrivateMessageError extends Error {
   readonly exitCode = PRIVATE_EXIT;
@@ -186,7 +194,7 @@ export class PrivateMessageError extends Error {
     /** The kind of rule that decided, for tests and callers; never printed. */
     readonly rule: ThreadRule,
   ) {
-    super(rule === "drop" ? `Refused: message ${messageId} is from or to an address on this account's drop list. The rest of its conversation can be read.` : `Refused: message ${messageId} is in a ${rule === "labels" ? "conversation that only the owner reads" : "thread with a private address; only the owner reads it"}.`);
+    super(rule === "reader" ? `Refused: message ${messageId} is not one that this reader may read. It reads only conversations with its own addresses.` : rule === "drop" ? `Refused: message ${messageId} is from or to an address on this account's drop list. The rest of its conversation can be read.` : `Refused: message ${messageId} is in a ${rule === "labels" ? "conversation that only the owner reads" : "thread with a private address; only the owner reads it"}.`);
     this.name = "PrivateMessageError";
   }
 }
@@ -260,6 +268,8 @@ interface Listed {
   before?: number;
   /** From a `visible-address` line: headers that a connection hides are no reason to leave a thread unchecked. */
   visible?: true;
+  /** From the list that a variable names. */
+  added?: true;
 }
 
 export interface PrivateAddresses {
@@ -269,13 +279,30 @@ export interface PrivateAddresses {
   noAiDomains?: string[];
   /** The names of the account's closed labels; from gmail-routes.json, not from this file. */
   closedLabels?: readonly string[];
+  /** Only for a reader: its addresses. A conversation in which none of them can be read is not shown. */
+  reads?: PrivateAddresses;
+}
+
+/** A reader's setting does not fit the private-address list, so nothing is asked. Names no address. */
+export class ReaderError extends RunStoppedError {}
+/** The list as it counts for a reader of these addresses; for an ordinary account (`reads` undefined) as it is. */
+export function forReader(list: PrivateAddresses | null, reads: readonly string[] | undefined): PrivateAddresses | null {
+  if (!reads || list?.reads) return list;
+  const mine = listOf(reads);
+  const isLine = (e: Listed) => e.visible && !e.added && mine.entries.some((m) => m.norm === e.norm);
+  const lines = (list?.entries ?? []).filter(isLine);
+  const without = mine.entries.findIndex((m) => !lines.some((e) => e.norm === m.norm));
+  if (!list || without >= 0) {
+    throw new ReaderError(`This reader is not used: entry ${Math.max(without, 0) + 1} of reads_visible in gmail-routes.json has no visible-address line in the standard private-address list. The owner must correct one of the two.`);
+  }
+  return { ...list, entries: list.entries.filter((e) => !isLine(e)), reads: mine };
 }
 
 /** The list with the closed labels of an account added; without any, the list as it is. */
 export const withClosedLabels = (list: PrivateAddresses | null | undefined, closedLabels: readonly string[] = []): PrivateAddresses | null =>
   closedLabels.length === 0 ? (list ?? null) : { ...(list ?? { path: "", entries: [] }), closedLabels };
 /** The rules in force for what a source reads: a source with closed labels brings them itself, so no caller can forget them. */
-export const rulesFor = (src: ThreadSource, list: PrivateAddresses | null | undefined) => withClosedLabels(list, src.closed?.names);
+export const rulesFor = (src: ThreadSource, list: PrivateAddresses | null | undefined) => forReader(withClosedLabels(list, src.closed?.names), src.reads);
 
 const GMAIL_DOMAINS = new Set(["gmail.com", "googlemail.com"]);
 export const BARE_ADDRESS = /^[^\s@<>(),;:"[\]]+@[^\s@<>(),;:"[\]]+\.[^\s@<>(),;:"[\]]+$/;
@@ -393,6 +420,7 @@ export function loadPrivateAddresses(path?: string): PrivateAddresses | null {
   const standard = loadList(standardFile("gmail-private-addresses.txt"));
   const named = process.env[PRIVATE_ADDRESSES_ENV];
   const more = named ? loadList(named) : null;
+  for (const e of more?.entries ?? []) e.added = true;
   if (!standard || !more) return standard ?? more;
   return { path: standard.path, entries: [...standard.entries, ...more.entries], noAiDomains: [...new Set([...(standard.noAiDomains ?? []), ...(more.noAiDomains ?? [])])] };
 }
@@ -432,7 +460,7 @@ function loadList(path: string): PrivateAddresses | null {
 
 /** Whether a list is in force and holds at least one address, domain or closed label. */
 export const screening = (list: PrivateAddresses | null | undefined): list is PrivateAddresses =>
-  !!list && (list.entries.length > 0 || (list.noAiDomains?.length ?? 0) > 0 || (list.closedLabels?.length ?? 0) > 0);
+  !!list && (list.reads !== undefined || list.entries.length > 0 || (list.noAiDomains?.length ?? 0) > 0 || (list.closedLabels?.length ?? 0) > 0);
 
 // The NO AI subject rule. Kept identical to the copy in the sibling private tool that applies the same rule.
 const N = "[nΝν]",
@@ -585,7 +613,7 @@ const TAG = /<\/?[a-z!?][^<>]*>/gi;
 
 /** Whether any address written anywhere in the text (headers, snippet, body) is on the list. */
 export function textIsPrivate(text: string | null | undefined, list: PrivateAddresses | null | undefined, received?: number): boolean {
-  if (!text || !screening(list)) return false;
+  if (!text || !list?.entries.length) return false;
   const written = decodeEncodedWords(text);
   // As written (attributes of tags included), as read, and as read without tags (`owner<b>@example.com</b>`).
   const forms = new Set([written.replace(/&(?:lt|gt|quot|#39|amp);/g, " "), readable(written), readable(written.replace(BOUNDARY_TAG, "\n").replace(TAG, ""))]);
@@ -661,12 +689,17 @@ export function headersArePrivate(headers: Header[] | null | undefined, list: Pr
   if (!screening(list)) return false;
   if (!Array.isArray(headers) || headers.length === 0) return true;
   if (headers.some((h) => !h || typeof h.name !== "string" || typeof h.value !== "string")) return true;
-  const received = receivedAt(headers);
-  if (headers.some((h) => (SCREENED.has(h.name!.toLowerCase()) || LINKS.has(h.name!.toLowerCase())) && textIsPrivate(searched(h), list, received))) return true;
-  if (headers.some((h) => ADDRESS_HEADERS.has(h.name!.toLowerCase()) && readerFinds(h.value!, list, received))) return true;
+  if (headersName(headers, list)) return true;
   const domains = list.noAiDomains ?? [];
   if (!domains.length || !involvesNoAiDomain(headers, domains)) return false;
   return headers.some((h) => h.name!.toLowerCase() === "subject" && subjectIsPrivate(decodeEncodedWords(h.value!)));
+}
+
+/** Whether a screened header of one message names a listed address. */
+function headersName(headers: Header[], list: PrivateAddresses): boolean {
+  const received = receivedAt(headers);
+  if (headers.some((h) => (SCREENED.has(h.name!.toLowerCase()) || LINKS.has(h.name!.toLowerCase())) && textIsPrivate(searched(h), list, received))) return true;
+  return headers.some((h) => ADDRESS_HEADERS.has(h.name!.toLowerCase()) && readerFinds(h.value!, list, received));
 }
 
 /** A message of a thread answer, as far as the check asks for it. */
@@ -756,20 +789,24 @@ export interface ThreadSource {
   closed?: ClosedLabels | undefined;
   /** Set when the account has drop rules: single messages that are not shown, judged by `notShown`. */
   drops?: DropRules | undefined;
+  /** Set for a reader: the addresses whose conversations it sees. The rules in force follow from it (`rulesFor`). */
+  reads?: readonly string[] | undefined;
+  /** Only for a connection that hides headers: whether it hides some of this thread, so that an address can stand there. */
+  hides?(threadId: string): Promise<boolean>;
   /** Each message's screened headers, fetched with format=metadata and no snippet. */
   headers(threadId: string): Promise<Map<string, Header[]>>;
   /** Only for a connection that hides headers of some messages: called when those it shows passed; throws when a hidden one could make the thread private. */
   unseen?(threadId: string): Promise<void>;
   /** Only for a connection that cannot give a whole thread at once: the last step before `clear`; throws when the thread changed during the check. */
-  unchanged?(threadId: string): Promise<void>;
+  unchanged?(threadId: string, clear: boolean): Promise<void>;
   /** Only beside `unchanged`: what to ask for the one fresh check after a ChangedError. */
   again?(): ThreadSource;
   /**
    * Only for a connection where every check is dear: whether an earlier full check of the same messages still holds
-   * (`clear`), or the thread is only left out of a list, by a rule (`hidden`) or because it can never be checked
+   * (`clear`, or `other` for a thread that is not a reader's mail), or the thread is only left out of a list, by a rule (`hidden`) or because it can never be checked
    * (`unseen`). Nothing: check in full.
    */
-  recall?(threadId: string, asked: Iterable<string>): Promise<"clear" | "hidden" | "unseen" | undefined>;
+  recall?(threadId: string, asked: Iterable<string>): Promise<"clear" | "other" | "hidden" | "unseen" | undefined>;
   /** Told how each full check ended. */
   remember?(threadId: string, verdict: ThreadVerdict): void;
   /** Told when all threads of a list or a read are decided. */
@@ -971,8 +1008,15 @@ function byThread(refs: Iterable<MessageRef>): Map<string, Set<string>> {
   return out;
 }
 
+/** What a reader's check has seen of its addresses in one thread so far. */
+interface Seen {
+  mine: boolean;
+  /** Headers of the thread, or of one it answers, are hidden: an address can stand there. */
+  hides: boolean;
+}
+
 /** Whether a reply link from this thread leads to a thread that is private by its headers. */
-async function linksVerdict(src: ThreadSource, threadId: string, messages: Map<string, Header[]>, list: PrivateAddresses, send: Send): Promise<ThreadVerdict> {
+async function linksVerdict(src: ThreadSource, threadId: string, messages: Map<string, Header[]>, list: PrivateAddresses, send: Send, seen: Seen): Promise<ThreadVerdict> {
   const linked = [...new Set([...messages.values()].flatMap((h) => referencedIds(h)))];
   if (linked.length === 0) return CLEAR;
   if (linked.length > MAX_REPLY_LINKS) return hiddenBy("links");
@@ -984,6 +1028,10 @@ async function linksVerdict(src: ThreadSource, threadId: string, messages: Map<s
       const h = other === threadId ? withAll(messages, ids) : await headersWith(src, other, ids, send);
       if ([...h.values()].some((m) => headersArePrivate(m, list))) return hiddenBy("links");
       if (src.unseen && other !== threadId) await send(() => src.unseen!(other));
+      if (list.reads && !seen.mine) {
+        seen.mine = [...h.values()].some((m) => headersName(m, list.reads!));
+        seen.hides ||= (await src.hides?.(other)) ?? false;
+      }
     } catch (e) {
       failed.push(e);
     }
@@ -1021,6 +1069,7 @@ async function threadVerdict(src: ThreadSource, threadId: string, asked: Iterabl
       return undefined; // what cannot be confirmed is checked in full
     });
     if (closed) return hiddenBy("labels");
+    if (known === "other") return hiddenBy("reader");
     if (known) return { state: known };
   }
   let v: ThreadVerdict | undefined;
@@ -1039,9 +1088,11 @@ async function threadVerdict(src: ThreadSource, threadId: string, asked: Iterabl
 
 async function wholeCheck(src: ThreadSource, threadId: string, asked: Iterable<string>, list: PrivateAddresses, send: Send): Promise<ThreadVerdict> {
   let v = await threadChecks(src, threadId, asked, list, send);
-  if (v.state === "clear" && src.unchanged) {
+  const clear = v.state === "clear";
+  // Also for what is not a reader's mail: that is kept only for exactly these messages.
+  if ((clear || (v.state === "private" && v.rule === "reader")) && src.unchanged) {
     try {
-      await send(() => src.unchanged!(threadId));
+      await send(() => src.unchanged!(threadId, clear));
     } catch (cause) {
       v = failedBy("headers", cause);
     }
@@ -1067,23 +1118,31 @@ async function threadChecks(src: ThreadSource, threadId: string, asked: Iterable
     const all = [...messages.values()];
     if (all.some((h) => headersArePrivate(h, list))) return hiddenBy(rule);
     if (src.unseen) await send(() => src.unseen!(threadId));
+    // A reader sees only a thread in which one of its addresses stands, wherever the same address would close it for others.
+    const { reads } = list;
+    const seen: Seen = { mine: !reads || all.some((h) => headersName(h, reads)), hides: !!reads && ((await src.hides?.(threadId)) ?? false) };
     // Reply links before snippets, so no snippet of a reply to private mail is fetched.
-    const links = await linksVerdict(src, threadId, messages, list, send);
+    const links = await linksVerdict(src, threadId, messages, list, send, seen);
     if (links.state !== "clear") return links;
     rule = "snippets";
     const snippets = sameMessages(messages, await send(() => src.snippets(threadId)));
     if ([...snippets.values()].some((s) => textIsPrivate(s, list))) return hiddenBy(rule);
+    seen.mine ||= [...snippets.values()].some((s) => textIsPrivate(s, reads));
     // The text of every message, fetched once for both rules that need it, and only when one of them does:
     // an address without a cut-off, or the reply line in a thread that involves a no-ai domain.
     const domains = list.noAiDomains ?? [];
     const replyLine = domains.length > 0 && all.some((h) => involvesNoAiDomain(h, domains));
-    if (!replyLine && list.entries.every((e) => e.before !== undefined)) return CLEAR;
+    if (seen.mine && !replyLine && list.entries.every((e) => e.before !== undefined)) return CLEAR;
     rule = "text";
     const payloads = sameMessages(messages, await send(() => src.payloads(threadId)));
     const texts = await Promise.all([...payloads].map(([id, p]) => messageText(src, id, p, send)));
     // Every header that came with the text too: an address can stand in one that SCREEN_HEADERS does not name.
-    if ([...texts, ...[...payloads.values()].flatMap(headerValues)].some((t) => textIsPrivate(t, list))) return hiddenBy(rule);
-    return replyLine && texts.some(bodyIsPrivate) ? hiddenBy("reply line") : CLEAR;
+    const everything = [...texts, ...[...payloads.values()].flatMap(headerValues)];
+    if (everything.some((t) => textIsPrivate(t, list))) return hiddenBy(rule);
+    if (replyLine && texts.some(bodyIsPrivate)) return hiddenBy("reply line");
+    if (seen.mine || everything.some((t) => textIsPrivate(t, reads))) return CLEAR;
+    if (seen.hides) throw new HiddenHeadersError();
+    return hiddenBy("reader");
   } catch (cause) {
     return failedBy(rule, cause);
   }
@@ -1131,9 +1190,10 @@ export async function notShown(src: ThreadSource, messages: Shown[], list: Priva
   };
   if (src.unchanged) return messages.map(dropped);
   const { closed } = src;
+  const rules = rulesFor(src, list);
   const out = await Promise.all(
     messages.map(async (m) => {
-      if (textIsPrivate(m?.snippet, list)) return new PrivateMessageError(m?.id ?? "", "snippets");
+      if (textIsPrivate(m?.snippet, rules)) return new PrivateMessageError(m?.id ?? "", "snippets");
       if (!closed) return undefined;
       try {
         return (await closed.holds([m ?? {}])) ? new PrivateMessageError(m?.id ?? "", "labels") : undefined;
@@ -1207,6 +1267,7 @@ export async function privateThreadsOrThrow(src: ThreadSource, refs: MessageRef[
   const s = await screenThreads(src, refs, list, send);
   const open = s.unchecked.size + s.hidden.size + refs.filter((r) => !r.id || !r.threadId).length;
   if (open > 0) {
+    if (src.reads) throw new Error("a draft could not be checked. Try again in a minute; if it stays, the owner can look in Gmail.");
     // One cause for all: the one that lasts, since trying again cannot help then.
     const causes = [...s.unchecked.values()].map(causeOf);
     throw new Error(uncheckedLine(open, "draft thread", s.unseen.size > 0 ? "files" : (LASTING.find((c) => causes.includes(c)) ?? "passing")));
@@ -1252,7 +1313,8 @@ export async function assertMessageNotPrivate(src: ThreadSource, messageId: stri
   const v = await threadVerdict(src, threadId, [messageId], list, send);
   src.decided?.();
   if (v.state === "hidden" || v.state === "unseen") throw new UncheckedThreadError(messageId, new IncompleteAnswerError());
-  if (v.state === "private") throw new PrivateMessageError(messageId, v.rule);
+  // One sentence for a reader, whatever the reason: another one would say something about mail that is not its own.
+  if (v.state === "private") throw new PrivateMessageError(messageId, list.reads ? "reader" : v.rule);
   if (v.state === "unchecked") throw new UncheckedThreadError(messageId, v.cause);
   await closedLabelsConfirmed(src, send);
   return threadId;
@@ -1279,6 +1341,9 @@ export function withheldLine(count: number, noun = "message", closed = false): s
   if (closed) return `${count} ${noun}${count === 1 ? "" : "s"} left out: only the owner reads ${count === 1 ? "it" : "them"}.`;
   return `${count} ${noun}${count === 1 ? "" : "s"} left out: in a conversation that involves a private address (only the owner reads them).`;
 }
+
+/** What every list of a reader says, whether something was left out or not, so that it tells nothing about other mail. */
+export const READER_LINE = "Only conversations with the addresses of this reader are shown, out of the newest messages that were asked for. Whether there is other mail is not said.";
 
 /** The one line about what a list left out because an earlier check hid it. Why is not kept, so it is not said. */
 export function hiddenLine(count: number, noun = "message"): string {
@@ -1323,14 +1388,15 @@ export async function openMessages<T extends Labelled>(closed: ClosedLabels | un
   return messages;
 }
 
-/** A ThreadSource over Gmail's REST API; `get` takes a path under /gmail/v1/users/me/. `closed` and `drops`: the settings of the account. */
-export function restThreadSource(get: RestGet, closed?: ClosedLabels, drops?: DropRules): ThreadSource {
+/** A ThreadSource over Gmail's REST API; `get` takes a path under /gmail/v1/users/me/. `closed`, `drops` and `reads`: the settings of the account. */
+export function restThreadSource(get: RestGet, closed?: ClosedLabels, drops?: DropRules, reads?: readonly string[]): ThreadSource {
   const headerParams = SCREEN_HEADERS.map((h) => `metadataHeaders=${encodeURIComponent(h)}`).join("&");
   const thread = async (threadId: string, query: string, fields: string) =>
     openMessages(closed, (await get(`threads/${threadId}?${query}&fields=${encodeURIComponent(`messages(${closed ? "labelIds," : ""}${fields})`)}`)).messages as Array<RawMessage & Labelled> | undefined);
   return {
     closed,
     drops,
+    reads,
     headers: async (threadId) => byMessage(await thread(threadId, `format=metadata&${headerParams}`, "id,internalDate,payload/headers"), headersOf),
     snippets: async (threadId) => byMessage(await thread(threadId, "format=minimal", "id,snippet"), (m) => m.snippet ?? ""),
     payloads: async (threadId) => byMessage(await thread(threadId, "format=full", "id,payload"), (m) => m.payload),

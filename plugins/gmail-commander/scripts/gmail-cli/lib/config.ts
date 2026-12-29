@@ -27,6 +27,11 @@ export function getOpUuid(): string {
   return uuid;
 }
 
+let signIn: string | undefined;
+/** Names the account whose sign-in this run uses, when that is not the one in the variable: a reader has none of its own (route.ts). */
+export const useSignIn = (account: string): void => void (signIn = account);
+export const getSignIn = (): string => signIn ?? getOpUuid();
+
 /**
  * Get 1Password vault from environment (default: Employee)
  */
@@ -40,7 +45,7 @@ export function getOpVault(): string {
  * Tokens stored centrally at ~/.claude/tools/gmail-tokens/<uuid>.json
  */
 export function getTokenPath(uuid?: string): string {
-  const actualUuid = uuid ?? getOpUuid();
+  const actualUuid = uuid ?? getSignIn();
   const tokensDir = join(homedir(), ".claude", "tools", "gmail-tokens");
   return join(tokensDir, `${actualUuid}.json`);
 }
