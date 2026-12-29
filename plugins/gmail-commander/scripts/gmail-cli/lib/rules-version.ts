@@ -3,5 +3,5 @@
  * verdict (verdict-store.ts) counts only for exactly this version. google-mcp-saving.test.ts fails when one of
  * the files changed and this line did not, and prints the new value.
  */
-export const RULES_VERSION = "3f48e1be05ede039";
+export const RULES_VERSION = "94f6162f6ee418db";
 export const RULE_FILES = ["private-addresses.ts", "google-mcp.ts", "mime.ts", "verdict-store.ts"];

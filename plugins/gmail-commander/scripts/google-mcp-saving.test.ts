@@ -2,7 +2,7 @@
 // the same list twice, changes the mailbox in between, and compares the second run with a full check.
 //
 // Run: bun test plugins/gmail-commander/scripts/google-mcp-saving.test.ts
-import { afterAll, beforeEach, describe, expect, test } from "bun:test";
+import { afterAll, beforeEach, describe, expect, setSystemTime, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,8 +10,8 @@ import { join } from "node:path";
 
 import { exportEmails, readEmail, searchEmails } from "./gmail-cli/lib/gmail.ts";
 import { DayCount, McpClient, dayStop } from "./gmail-cli/lib/google-mcp-client.ts";
-import { McpMailbox } from "./gmail-cli/lib/google-mcp.ts";
-import { PRIVATE_ADDRESSES_ENV, PrivateMessageError, loadPrivateAddresses } from "./gmail-cli/lib/private-addresses.ts";
+import { McpMailbox, mailboxOf } from "./gmail-cli/lib/google-mcp.ts";
+import { PRIVATE_ADDRESSES_ENV, PrivateMessageError, loadPrivateAddresses, screenThreads } from "./gmail-cli/lib/private-addresses.ts";
 import { ROUTES_ENV, RouteConfigError, dayLimitOf, routeOf } from "./gmail-cli/lib/route.ts";
 import { RULES_VERSION, RULE_FILES } from "./gmail-cli/lib/rules-version.ts";
 import { KEEP_DAYS, VerdictStore } from "./gmail-cli/lib/verdict-store.ts";
@@ -38,6 +38,8 @@ afterAll(() => {
   for (const [k, v] of [[PRIVATE_ADDRESSES_ENV, env.list], [ROUTES_ENV, env.routes]] as const) v === undefined ? delete process.env[k] : (process.env[k] = v);
 });
 
+/** Told of each request when it starts. */
+let started: (body: string) => void = () => {};
 /** A run of its own: a new mailbox, as each program has it. */
 async function run<T>(what: (client: ReturnType<McpMailbox["client"]>) => Promise<T>, o: { store?: boolean; now?: () => number } = {}) {
   let counted = 0;
@@ -46,7 +48,7 @@ async function run<T>(what: (client: ReturnType<McpMailbox["client"]>) => Promis
     token: async () => "made-up",
     day: { add: (n) => void (counted += n) },
     minute: { spend: async (n: number) => void (units += n) } as never,
-    fetch: ((_u: string, init?: RequestInit) => fetch(`${g.base}/mcp/v1`, init)) as typeof fetch,
+    fetch: ((_u: string, init?: RequestInit) => (started(String(init?.body)), fetch(`${g.base}/mcp/v1`, init))) as typeof fetch,
   });
   const list = loadPrivateAddresses()!;
   const mailbox = new McpMailbox({ client, list, store: o.store === false ? undefined : new VerdictStore("home", list, o.now, folder) });
@@ -222,7 +224,8 @@ describe("what a stored verdict stands for", () => {
 });
 
 describe("the store", () => {
-  const path = join(folder, "home.json");
+  const name = `${createHash("sha256").update("home").digest("hex").slice(0, 32)}.json`;
+  const path = join(folder, name);
   const full = async (o = {}) => (await run(search(), o)).asked.some((r) => r.includes("RAW"));
   beforeEach(async () => {
     g.msgs = [...talks(1, 2), { id: "p", thread: "p", from: QUIET, date: BEFORE_CUT }];
@@ -235,7 +238,7 @@ describe("the store", () => {
     expect(text).not.toMatch(/@|example|Subject|Text|Lunch/);
     expect(statSync(path).mode & 0o777).toBe(0o600);
     expect(statSync(folder).mode & 0o777).toBe(0o700);
-    expect([readFileSync(join(folder, ".gitignore"), "utf-8"), readdirSync(folder).sort()]).toEqual(["*\n", [".gitignore", "home.json"]]);
+    expect([readFileSync(join(folder, ".gitignore"), "utf-8"), readdirSync(folder).sort()]).toEqual(["*\n", [".gitignore", name]]);
   });
   test("unchanged, it saves the full check", async () => expect(await full()).toBe(false));
   test("damaged in any way, it counts as empty", async () => {
@@ -269,6 +272,23 @@ describe("the store", () => {
     expect(await full({ now: soon })).toBe(false);
     expect(await full({ now: () => Date.now() + 31 * DAY })).toBe(true);
   });
+  test("an entry ends by its own date when it is used, also when the clock goes back", () => {
+    let now = Date.now();
+    const store = new VerdictStore("home", loadPrivateAddresses()!, () => now, folder);
+    store.set("new", "hidden");
+    const both = () => ["c0", "new"].map((t) => store.get(t) !== undefined);
+    expect(both()).toEqual([true, true]);
+    now += KEEP_DAYS * DAY;
+    expect(both()).toEqual([false, false]);
+    now -= (KEEP_DAYS + 1) * DAY;
+    expect(both()).toEqual([false, false]);
+  });
+  test("the file name does not show the account", () => {
+    const store = new VerdictStore("somebody@example.net", loadPrivateAddresses()!, undefined, folder);
+    store.set("x", "hidden");
+    store.save();
+    expect(readdirSync(folder).join()).not.toMatch(/somebody|example/);
+  });
   test("two runs at the same time both keep what they found", () => {
     const list = loadPrivateAddresses()!;
     const [a, b] = [new VerdictStore("home", list, undefined, folder), new VerdictStore("home", list, undefined, folder)];
@@ -286,20 +306,194 @@ describe("the store", () => {
   });
 });
 
+describe("a change during the run", () => {
+  /** A private draft, or a private mail that just arrived. */
+  const secrets = { "a draft": privateDraftIn, "a mail": (thread: string) => void g.msgs.push({ id: "p1", thread, from: QUIET, date: BEFORE_CUT }) };
+  const refs = (...ids: string[]) => ids.map((id) => `<${id}@mail.example.net>`).join(" ");
+  for (const [what, add] of Object.entries(secrets)) {
+    test(`${what} during the raw re-read of a reply to an absent parent`, async () => {
+      g.msgs = talks(1, 1, 1);
+      expect(ids((await run(search())).out)).toBe("c0m0");
+      let done = false;
+      g.mcp.change = (_t, a) => void (a.messageFormat === "RAW" && !done && ((done = true), add("c0")));
+      expect(ids((await run(search())).out)).toBe("");
+    });
+    test(`${what} in B while it is read raw: A answers B, and B an absent parent`, async () => {
+      g.msgs = [{ id: "a", thread: "A", refs: refs("b") }, { id: "b", thread: "B", refs: refs("gone") }];
+      let raw = 0;
+      g.mcp.change = (_t, a) => void (a.messageFormat === "RAW" && ++raw === 2 && add("B"));
+      expect(ids((await run(search())).out)).toBe("");
+    });
+  }
+  test("a private mail arrives during the raw re-read, and Google counts it without naming it", async () => {
+    g.msgs = talks(1, 1, 1);
+    await run(search());
+    g.mcp.heldBack = ["p1"];
+    let done = false;
+    g.mcp.change = (_t, a) => void (a.messageFormat === "RAW" && !done && ((done = true), secrets["a mail"]("c0")));
+    expect((await run(search())).out).toEqual([]);
+    expect(left).toEqual({ withheld: 0, unchecked: 1, hidden: 0 });
+  });
+  const inbox = (c: ReturnType<McpMailbox["client"]>) => searchEmails(c, { query: "in:inbox", maxResults: 50, onWithheld: () => {} });
+  const chain = (thread: string, n: number, first: string) => Array.from({ length: n }, (_, i): Msg => ({ id: `${thread}m${i}`, thread, refs: refs(first) }));
+  test("a second change, first below a stored verdict and then in the fresh check, ends as could not be checked", async () => {
+    g.msgs = talks(1, 1, 1);
+    await run(search());
+    let n = 0;
+    g.mcp.change = (_t, a) => void (a.messageFormat === "RAW" && n < 2 && g.msgs.push({ id: `n${n++}`, thread: "c0" }));
+    expect((await run(search())).out).toEqual([]);
+    expect(left).toEqual({ withheld: 0, unchecked: 1, hidden: 0 });
+  });
+  for (const size of [1, 6])
+    for (const [what, grown, shown] of [["ordinary", {}, "Am0"], ["private", { from: QUIET, date: BEFORE_CUT }, ""]] as const)
+      test(`a conversation of ${size} with a stored verdict got one more mail, ${what}, and a new mail answers it`, async () => {
+        g.msgs = chain("P", size, "Pm0");
+        await run(search());
+        g.msgs = [...g.msgs, { id: "Pm9", thread: "P", ...grown }].map((m) => ({ ...m, labels: ["SENT"] }));
+        g.msgs.push(...chain("A", 1, "Pm0"));
+        expect(ids((await run(inbox)).out)).toBe(shown);
+      });
+  test("the late parent of a new mail lies, private, in a long conversation with a stored verdict", async () => {
+    g.msgs = chain("C", 7, "gone-c");
+    await run(search());
+    g.msgs.push({ id: "gone-a", thread: "C", from: QUIET, date: BEFORE_CUT }, ...chain("A", 1, "gone-a"));
+    expect(ids((await run(search())).out)).toBe("");
+  });
+  test("the late parent arrives in another conversation of the list after that one was read", async () => {
+    g.msgs = talks(2, 1, 2);
+    let raw = 0;
+    g.mcp.change = (_t, a) => void (a.messageFormat === "RAW" && ++raw === 2 && g.msgs.push({ id: "gone-c0", thread: "c1", from: QUIET, date: BEFORE_CUT }));
+    expect(ids((await run(search())).out)).toBe("");
+  });
+  for (const again of [false, true])
+    test(`a draft in a linked conversation while that is read, after the joint search${again ? ", below a stored verdict" : ""}`, async () => {
+      g.msgs = [...chain("A", 1, "Pm0"), ...chain("B", 1, "Pm0")];
+      if (again) await run(inbox);
+      g.msgs.push(...chain("P", 2, "Pm0").map((m) => ({ ...m, labels: ["SENT"] })));
+      g.mcp.change = (_t, a) => void (a.messageFormat === "RAW" && a.messageId === "Pm1" && g.drafts.length === 0 && privateDraftIn("P"));
+      expect(ids((await run(inbox)).out)).toBe("");
+    });
+  test("a joint search of two pages is not the last look", async () => {
+    g.msgs = talks(1, 1, 1);
+    let done = false;
+    g.mcp.change = (_t, a, r) => (/ OR /.test(a.query ?? "") && !a.pageToken && !done ? ((done = true), privateDraftIn("c0"), { ...r, nextPageToken: "9" }) : undefined);
+    expect((await run(search())).out).toEqual([]);
+  });
+  test("a stored verdict whose message is read after the thread gets a last look too", async () => {
+    g.msgs = talks(1, 1);
+    await run(search());
+    g.mcp.change = (_t, a) => void (a.messageFormat === "RAW" && g.drafts.length === 0 && privateDraftIn("c0"));
+    const s = (await run((c) => screenThreads(mailboxOf(c)!.source, [{ id: "c0m0", threadId: "c0" }], loadPrivateAddresses()))).out;
+    expect([...s.private.keys()]).toEqual(["c0"]);
+  });
+  test("a list says how a conversation is only once: a read after it looks again", async () => {
+    g.msgs = talks(1, 2);
+    await run(search());
+    expect((await run(async (c) => (await search()(c), readEmail(c, "c0m1")))).out!.body).toBe("Text 0 1");
+    await expect(run(async (c) => (await search()(c), privateDraftIn("c0"), readEmail(c, "c0m1")))).rejects.toBeInstanceOf(PrivateMessageError);
+  });
+  test("a conversation that leads to a draft is checked in full each time", async () => {
+    g.msgs = [...chain("A", 1, "Pm0"), ...chain("P", 1, "Pm0").map((m) => ({ ...m, labels: ["SENT"] }))];
+    g.drafts = [{ id: "r1", msg: { id: "d1", thread: "P", from: "me@example.net", to: "ann@example.net" } }];
+    for (let i = 0; i < 2; i++) {
+      const { out, asked } = await run(inbox);
+      expect([ids(out), asked.filter((r) => r.includes("RAW")).length]).toEqual(["Am0", 3]);
+    }
+  });
+  test("the late parent arrives in a conversation that asks in the same search", async () => {
+    g.msgs = talks(2, 2, 2);
+    await run(search());
+    g.msgs.push({ id: "gone-c0", thread: "c1", from: QUIET, date: BEFORE_CUT });
+    expect(ids((await run(search())).out)).toBe("");
+  });
+  test("a second change ends as could not be checked, and one change is checked anew", async () => {
+    g.msgs = talks(1, 1, 1);
+    let n = 0;
+    const often = (times: number) => (g.mcp.change = (_t, a) => void (a.messageFormat === "RAW" && n < times && g.msgs.push({ id: `n${n++}`, thread: "c0" })));
+    often(1);
+    expect(ids((await run(search())).out)).toBe("c0m0");
+    g.msgs = talks(1, 1, 1);
+    n = 0;
+    often(99);
+    expect((await run(search(), { store: false })).out).toEqual([]);
+    expect([left.withheld, left.unchecked]).toEqual([0, 1]);
+  });
+  test("the clock went back: a reply that is not an hour old by now is not cleared by a stored verdict", async () => {
+    const noon = Math.floor(NOW / DAY) * DAY + DAY / 2;
+    try {
+      setSystemTime(new Date(noon));
+      g.msgs = talks(1, 1, 1).map((m) => ({ ...m, date: noon - 2 * 3_600_000 }));
+      expect((await run(search())).out).toHaveLength(1);
+      setSystemTime(new Date(noon - 1.5 * 3_600_000));
+      expect((await run(search())).out).toEqual([]);
+    } finally {
+      setSystemTime();
+    }
+  });
+
+  // After each request in turn, something private is put into each conversation. What a fresh check would then hide may
+  // be shown only when nothing was asked about that conversation any more: then its last look came before the change.
+  const long = (thread: string, n: number, first: string) => Array.from({ length: n }, (_, i): Msg => ({ id: `${thread}m${i}`, thread, refs: refs(first) }));
+  const boxes: Record<string, () => Msg[]> = {
+    "a reply to an absent parent": () => long("A", 2, "gone"),
+    "a long one": () => long("A", 7, "gone"),
+    "A answers B, B an absent parent": () => [...long("A", 1, "Bm0"), ...long("B", 1, "gone")],
+    "the same, B long": () => [...long("A", 2, "Bm0"), ...long("B", 7, "gone")],
+    "A and B answer absent parents": () => [...long("A", 1, "gone-a"), ...long("B", 1, "gone-b")],
+    "A and B answer a mail that the list does not name": () => [...long("A", 1, "Pm0"), ...long("B", 1, "Pm0"), ...long("P", 2, "gone").map((m) => ({ ...m, labels: ["SENT"] }))],
+    "B answers a mail that is private by a header no list shows": () => [...long("A", 1, "gone-a"), ...long("B", 1, "Pm0"), ...long("P", 1, "").map((m) => ({ ...m, date: BEFORE_CUT, more: { "Delivered-To": QUIET } }))],
+    "no link": () => long("A", 2, "Am0"),
+  };
+  const look: Record<string, (c: ReturnType<McpMailbox["client"]>) => Promise<string[]>> = {
+    list: async (c) => [...new Set((await searchEmails(c, { query: "in:inbox", maxResults: 50, onWithheld: () => {} })).map((m) => m.threadId))],
+    read: async (c) => [(await readEmail(c, "Am0"))!.threadId],
+  };
+  for (const [box, mail] of Object.entries(boxes))
+    for (const [how, shows] of Object.entries(look))
+      for (const again of [false, true])
+        test(`after each request: ${box}, ${how}${again ? ", repeated" : ""}`, async () => {
+          let hidden = 0;
+          for (const add of Object.values(secrets))
+            for (const target of new Set(mail().map((m) => m.thread!)))
+              for (let k = 1, more = true; more; k++) {
+                g.reset();
+                rmSync(folder, { recursive: true, force: true });
+                g.msgs = mail();
+                if (again) await run(shows);
+                let n = 0;
+                const later: string[] = [];
+                g.mcp.change = () => void (++n === k && add(target));
+                started = (body) => void (n >= k && later.push(body));
+                const { out } = await run((c) => shows(c).catch((): string[] => [])).finally(() => (started = () => {}));
+                more = n >= k;
+                g.mcp.change = undefined as never;
+                const fresh = (await run((c) => shows(c).catch((): string[] => []), { store: false })).out;
+                const early = out.filter((t) => !fresh.includes(t));
+                for (const t of early) {
+                  const asked = later.filter((b) => new RegExp(`\\b${t}(?:m\\d+)?\\b`).test(b));
+                  expect({ target, k, t, asked: asked.length }).toEqual({ target, k, t, asked: 0 });
+                }
+                if (more && early.length === 0) hidden++;
+              }
+          // A repeated list of a conversation without such a link is one request: nothing comes after it.
+          if (!(again && how === "list" && box === "no link")) expect(hidden).toBeGreaterThan(0);
+        });
+});
+
 describe("what a run costs, in requests that count toward the day", () => {
   const old = (m: Msg): Msg => (m.id.endsWith("m0") ? { ...m, date: BEFORE_CUT } : m);
   const last = (m: Msg): Msg => (m.id.endsWith("m1") ? { ...m, files: [file] } : m);
   const read = (id: string) => (c: ReturnType<McpMailbox["client"]>) => readEmail(c, id);
   // Upper limits: a change that needs more has to say so here and in docs/google-mcp-route.md.
   const table: Array<[name: string, mail: () => Msg[], what: (c: ReturnType<McpMailbox["client"]>) => Promise<unknown>, first: number, repeated: number]> = [
-    ["5 results, 3 with a missing parent", () => talks(5, 3, 3), search(15), 45, 23],
-    ["10 single mails, 5 with a missing parent", () => talks(10, 1, 5), search(10), 50, 25],
-    ["10 conversations of 3, all with a missing parent", () => talks(10, 3, 10), search(30), 80, 40],
+    ["5 results, 3 with a missing parent", () => talks(5, 3, 3), search(15), 42, 23],
+    ["10 single mails, 5 with a missing parent", () => talks(10, 1, 5), search(10), 45, 25],
+    ["10 conversations of 3, all with a missing parent", () => talks(10, 3, 10), search(30), 70, 40],
     ["10 conversations of 4, no foreign link", () => talks(10, 4), search(40), 70, 10],
-    ["5 conversations of 12, one missing parent", () => talks(5, 12, 1), search(25), 90, 26],
+    ["5 conversations of 12, one missing parent", () => talks(5, 12, 1), search(25), 90, 27],
     ["15 conversations with files, 7 below old mail", () => [...talks(7, 2, 0, "o").map(old).map(last), ...talks(8, 2, 0, "f").map(last)], search(30), 78, 10],
-    ["5 conversations of 2 with files, 2 with a missing parent", () => talks(5, 2, 2).map(last), search(), 55, 22],
-    ["read one message, missing parent", () => talks(5, 3, 3), read("c0m1"), 16, 14],
+    ["5 conversations of 2 with files, 2 with a missing parent", () => talks(5, 2, 2).map(last), search(), 53, 22],
+    ["read one message, missing parent", () => talks(5, 3, 3), read("c0m1"), 15, 14],
     ["read one message, no foreign link", () => talks(5, 3), read("c4m1"), 6, 3],
   ];
   test.each(table)("%s", async (_name, mail, what, first, repeated) => {

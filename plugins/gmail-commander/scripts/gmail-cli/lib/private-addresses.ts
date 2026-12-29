@@ -632,6 +632,8 @@ export interface ThreadSource {
   unseen?(threadId: string): Promise<void>;
   /** Only for a connection that cannot give a whole thread at once: the last step before `clear`; throws when the thread changed during the check. */
   unchanged?(threadId: string): Promise<void>;
+  /** Only beside `unchanged`: what to ask for the one fresh check after a ChangedError. */
+  again?(): ThreadSource;
   /**
    * Only for a connection where every check is dear: whether an earlier full check of the same messages still holds
    * (`clear`), or the thread stays hidden and is only left out of a list (`hidden`). Nothing: check in full.
@@ -687,6 +689,9 @@ export class IncompleteAnswerError extends Error {
     this.name = "IncompleteAnswerError";
   }
 }
+
+/** Something a verdict rests on changed while it was checked. */
+export class ChangedError extends IncompleteAnswerError {}
 
 /** The JSON of a REST answer that is ok. Its errors never quote the answer. */
 export async function gmailJson(res: Response): Promise<Record<string, unknown>> {
@@ -862,17 +867,35 @@ async function messageText(src: ThreadSource, id: string, payload: unknown, send
  * THE decision for one thread; every path in the plugin gets its answer here. The cheap checks come
  * first, a later one is asked only when the earlier ones passed, and the first private result ends it.
  * Every step must be about the same messages, those the caller asks about (`asked`) included: a thread
- * that changes while it is checked is unchecked. The answer names the kind of rule that decided, never
+ * that changes while it is checked is checked anew once where `again` allows it, else unchecked. The answer names the kind of rule that decided, never
  * an address, a subject or a text.
  */
 async function threadVerdict(src: ThreadSource, threadId: string, asked: Iterable<string>, list: PrivateAddresses, send: Send): Promise<ThreadVerdict> {
+  let from = src;
+  let changed = false;
   if (src.recall) {
     const known = await send(() => src.recall!(threadId, asked)).catch((e: unknown) => {
       if (e instanceof RunStoppedError) throw e;
+      changed = e instanceof ChangedError;
       return undefined; // what cannot be confirmed is checked in full
     });
     if (known) return { state: known };
   }
+  let v: ThreadVerdict | undefined;
+  if (!changed) {
+    v = await wholeCheck(src, threadId, asked, list, send);
+    changed = v.state === "unchecked" && v.cause instanceof ChangedError;
+  }
+  // After a change one fresh check, and no other: a second change leaves the thread unchecked.
+  if (!v || (changed && src.again)) {
+    from = src.again?.() ?? src;
+    v = await wholeCheck(from, threadId, asked, list, send);
+  }
+  from.remember?.(threadId, v);
+  return v;
+}
+
+async function wholeCheck(src: ThreadSource, threadId: string, asked: Iterable<string>, list: PrivateAddresses, send: Send): Promise<ThreadVerdict> {
   let v = await threadChecks(src, threadId, asked, list, send);
   if (v.state === "clear" && src.unchanged) {
     try {
@@ -882,7 +905,6 @@ async function threadVerdict(src: ThreadSource, threadId: string, asked: Iterabl
     }
   }
   if (v.state === "unchecked" && v.cause instanceof RunStoppedError) throw v.cause;
-  src.remember?.(threadId, v);
   return v;
 }
 

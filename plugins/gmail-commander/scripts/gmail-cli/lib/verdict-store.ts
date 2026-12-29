@@ -1,6 +1,6 @@
 /**
  * What earlier checks on Google's MCP route found, so that an unchanged conversation is not checked from the start
- * again. One small file for each account, mode 0600, in a folder that git ignores.
+ * again. One small file for each account, named by a hash of the account, mode 0600, in a folder that git ignores.
  *
  * It holds Gmail's opaque ids, the word "hidden" and dates: no address, subject, text or Message-ID. It is only ever
  * a reason to ask less. A file that is missing, damaged, too old or from another list or other rules counts as empty
@@ -50,7 +50,7 @@ export class VerdictStore {
   readonly #path: string;
   readonly #key: string;
   readonly #known: Dated;
-  readonly #news = new Map<string, Entry | undefined>();
+  readonly #news = new Map<string, [day: number, entry: Entry] | undefined>();
 
   constructor(
     account: string,
@@ -58,7 +58,7 @@ export class VerdictStore {
     private readonly now: () => number = Date.now,
     private readonly dir = verdictFolder(),
   ) {
-    this.#path = join(dir, `${encodeURIComponent(account)}.json`);
+    this.#path = join(dir, `${sha(account).slice(0, 32)}.json`);
     this.#key = sha(JSON.stringify([RULES_VERSION, list]));
     this.#known = this.#read();
   }
@@ -70,33 +70,34 @@ export class VerdictStore {
       if (key !== this.#key || typeof threads !== "object" || threads === null || sum !== sha(JSON.stringify(threads))) return {};
       const all = Object.entries(threads as Dated);
       if (all.some(([id, v]) => !ID.test(id) || !Array.isArray(v) || !Number.isInteger(v[0]) || !isEntry(v[1]))) return {};
-      const today = this.#today();
-      return Object.fromEntries(all.filter(([, [day]]) => day <= today && today - day < KEEP_DAYS));
+      return Object.fromEntries(all.filter(([, v]) => this.#counts(v)));
     } catch {
       return {};
     }
   }
   #today = () => Math.floor(this.now() / DAY_MS);
 
+  /** By the clock of now: not 30 days old, and not from a day still to come. */
+  #counts = ([day]: Dated[string]) => day <= this.#today() && this.#today() - day < KEEP_DAYS;
+
   get(threadId: string): Entry | undefined {
-    if (this.#news.has(threadId)) return this.#news.get(threadId);
-    return Object.hasOwn(this.#known, threadId) ? this.#known[threadId]![1] : undefined;
+    const v = this.#news.has(threadId) ? this.#news.get(threadId) : Object.hasOwn(this.#known, threadId) ? this.#known[threadId] : undefined;
+    return v && this.#counts(v) ? v[1] : undefined;
   }
   /** Remember what a full check found, or forget the conversation. The date is that of the full check. */
   set(threadId: string, entry: Entry | undefined): void {
-    this.#news.set(threadId, ID.test(threadId) && isEntry(entry) ? entry : undefined);
+    this.#news.set(threadId, ID.test(threadId) && isEntry(entry) ? [this.#today(), entry] : undefined);
   }
 
   /** Write what this run found. A run that ends at the same moment can win; its loss only costs requests. */
   save(): void {
     if (this.#news.size === 0) return;
-    const today = this.#today();
     const threads = this.#read();
     for (const [id, e] of this.#news) {
       delete threads[id];
-      if (e) threads[id] = [today, e];
+      if (e) threads[id] = e;
     }
-    this.#news.forEach((e, id) => (e ? (this.#known[id] = [today, e]) : delete this.#known[id]));
+    this.#news.forEach((e, id) => (e ? (this.#known[id] = e) : delete this.#known[id]));
     this.#news.clear();
     const kept = Object.fromEntries(Object.entries(threads).toSorted((a, b) => a[1][0] - b[1][0]).slice(-KEEP_ENTRIES));
     try {
