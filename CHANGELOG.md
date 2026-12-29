@@ -1,3 +1,23 @@
+# [36.7.0](https://github.com/terrylica/cc-skills/compare/v36.6.0...v36.7.0) (2026-12-29)
+
+
+### Features
+
+* **gmail-commander:** ask Google's Gmail connection far less ([#85](https://github.com/terrylica/cc-skills/issues/85)) ([9ca7fb1](https://github.com/terrylica/cc-skills/commit/9ca7fb1e6274fe571a5f4484e56a466c04dd7194))
+
+On real mail the new Google route used about 115 counted requests for one small search, so a busy mailbox would have reached Google's 5,000 a day after about 40 searches. The checks stay the same, but the tool now asks for much less: it bundles its questions, and it remembers which conversations it has already checked. Accounts on the direct route do not change.
+
+- One search asks for all missing older messages of a run, joined with OR; measured at Google, every position of a 20-term search is found.
+- The list of drafts is read only when the number of messages shows that a draft can be there.
+- A local store remembers verdicts for at most 30 days, as opaque ids with "clear" or "hidden", never text, addresses or subjects. It is bound to the private list and to the rules, so a change of either empties it.
+- A remembered "clear" stands only for hidden headers and links. Everything shown is judged again, from the same answer that is shown.
+- After the last step, every conversation involved is looked at once more, and only a direct read of the conversation counts as evidence, never a search result.
+- Counted requests on a stand-in for Google: a search with five results 145 before, 45 the first time, 28 repeated; ten conversations without older links 130, 70, 20.
+- New setting requests_a_day for each account in gmail-routes.json. Install this version on a machine before writing it there, because 36.6.0 refuses the new form.
+- An upper limit for each case is part of the tests, so a later change cannot raise the cost unnoticed.
+
+Co-authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+
 # [36.6.0](https://github.com/terrylica/cc-skills/compare/v36.5.1...v36.6.0) (2026-12-29)
 
 
