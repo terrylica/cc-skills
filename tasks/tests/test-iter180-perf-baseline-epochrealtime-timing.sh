@@ -4,6 +4,8 @@ set -euo pipefail
 
 ITER180_REPO_ROOT="${AUDIT_REPO_ROOT_OVERRIDE:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}"
 cd "$ITER180_REPO_ROOT"
+# shellcheck source=/dev/null
+source "$ITER180_REPO_ROOT/scripts/lib/perf-timing-skip.sh"
 
 ITER180_ITER174_HARNESS_ABSOLUTE_PATH="$ITER180_REPO_ROOT/tasks/tests/test-iter174-commits-toolkit-perf-baseline.sh"
 ITER180_ITER156_DISPATCHER_ABSOLUTE_PATH="$ITER180_REPO_ROOT/tasks/commits/_default"
@@ -179,8 +181,8 @@ ITER180_HARNESS_HUMAN_MODE_OUTPUT_CAPTURE=$(bash "$ITER180_ITER174_HARNESS_ABSOL
 ITER180_TOTAL_ASSERTIONS_EVALUATED=$((ITER180_TOTAL_ASSERTIONS_EVALUATED + 1))
 if [[ "$ITER180_HARNESS_HUMAN_MODE_OUTPUT_CAPTURE" == *"ITER-174 EMPIRICAL WALL-CLOCK PERF-BASELINE REGRESSION HARNESS"* ]] && \
    [[ "$ITER180_HARNESS_HUMAN_MODE_OUTPUT_CAPTURE" == *"GROUP A (5 assertions)"* ]] && \
-   [[ "$ITER180_HARNESS_HUMAN_MODE_OUTPUT_CAPTURE" == *"headroom unused"* ]]; then
-    echo "  ✓ D1: human-mode emits banner header + GROUP A line + headroom-unused signature (iter-180 refactor regression-safe)"
+   [[ "$(perf_timing_count_timed_verdict_lines <<<"$ITER180_HARNESS_HUMAN_MODE_OUTPUT_CAPTURE")" == 4 ]]; then
+    echo "  ✓ D1: human-mode emits banner header + GROUP A line + a verdict line in a known form for each timed scenario (iter-180 refactor regression-safe)"
 else
     echo "  ✗ D1: human-mode missing expected output signatures — iter-180 refactor broke pre-existing behavior"
     ITER180_TOTAL_ASSERTIONS_FAILED=$((ITER180_TOTAL_ASSERTIONS_FAILED + 1))

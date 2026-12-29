@@ -457,7 +457,9 @@ ITER186_NEXT_SCENARIO_FORK_GATE_ALSO_REQUIRES_ZERO_PERL_FORKS=""
 #                   they still fail correctly, they just stop explaining why.
 #   `  ✓ A<n>: …`   test-iter180 D2 counts these with `^\s*✓ A[1-6]:` and
 #                   requires exactly 6.
-#   `…headroom unused`  test-iter180 D1 greps for this literal.
+#   the text after `A<n>:`  test-iter179 D1 and test-iter180 D1 want one of the three
+#                   forms (inside the cap, over it, not gated) for each of A1-A4:
+#                   perf_timing_count_timed_verdict_lines in scripts/lib/perf-timing-skip.sh.
 #   `REGRESS`       consumers grep the --json envelope for this verdict string.
 #
 # Adding NEW text to a line is safe; changing the marker, the `A<n>:` id, or the

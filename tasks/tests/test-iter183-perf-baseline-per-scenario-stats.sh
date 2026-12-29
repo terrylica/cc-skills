@@ -145,11 +145,11 @@ echo "GROUP C (1 assertion): human-mode output unchanged — still median-only o
 ITER183_HUMAN_MODE_OUTPUT_CAPTURE=$(bash "$ITER183_ITER174_HARNESS_ABSOLUTE_PATH" 2>&1 || true)
 
 ITER183_TOTAL_ASSERTIONS_EVALUATED=$((ITER183_TOTAL_ASSERTIONS_EVALUATED + 1))
-if [[ "$ITER183_HUMAN_MODE_OUTPUT_CAPTURE" == *"7/7 assertions PASSED"* ]] && \
+if [[ "$ITER183_HUMAN_MODE_OUTPUT_CAPTURE" == *"/7 assertions "* ]] && \
    [[ "$ITER183_HUMAN_MODE_OUTPUT_CAPTURE" != *"iter183_mean_ms"* ]] && \
    [[ "$ITER183_HUMAN_MODE_OUTPUT_CAPTURE" != *"iter183_stddev_ms"* ]] && \
    [[ "$ITER183_HUMAN_MODE_OUTPUT_CAPTURE" != *"iter183_trial_wall_clock"* ]]; then
-    echo "  ✓ C1: human-mode still 7/7 PASS + no iter-183 stats leaked into text output (still median-only headline per operator UX)"
+    echo "  ✓ C1: human-mode still ends with its summary of 7 assertions + no iter-183 stats leaked into text output (still median-only headline per operator UX)"
 else
     echo "  ✗ C1: human-mode regressed OR iter-183 stats leaked into text output"
     echo "      (tail: $(echo "$ITER183_HUMAN_MODE_OUTPUT_CAPTURE" | tail -3))"

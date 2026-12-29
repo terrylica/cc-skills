@@ -38,6 +38,15 @@
 #            tasks/tests/test-iter174-*.sh (per-scenario cap verdict; the
 #            harness that iter-180 / iter-181 invoke end-to-end).
 
+# Count the verdict lines of the iter-174 harness's four timed scenarios (A1-A4)
+# that have one of its three forms: inside the cap, over it, or over it while the
+# timing is not gated. A test of the output's FORM uses this, so that it passes
+# on a busy machine as on a quiet one: speed decides which form is printed, never
+# whether one is. Reads the harness's human-mode output from stdin.
+perf_timing_count_timed_verdict_lines() {
+  grep -cE '^  (✓ A[1-4]: .*: median=[0-9]+ms ≤ cap=[0-9]+ms \([0-9]+% headroom unused\)|✗ A[1-4]: .*: median=[0-9]+ms > cap=[0-9]+ms \(REGRESSION: [0-9]+% over cap\)|✓ A[1-4]: .*: skipped \(perf timing disabled via CC_SKILLS_SKIP_PERF_TIMING; .*\))$' || true
+}
+
 # Return 0 (true) when perf-timing assertions should be downgraded to
 # informational; 1 (false) otherwise. Unset / 0 / false / no ⇒ enforce.
 perf_timing_skip_active() {
