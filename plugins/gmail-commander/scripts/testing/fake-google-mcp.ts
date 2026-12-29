@@ -80,7 +80,17 @@ export async function answerMcp(g: FakeGmail, defaults: { subject: string; date:
     if (op === "rfc822msgid") return headersOf(m)["Message-ID"] === `<${value}>`;
     return op === "in" || op === "is" ? (m.labels ?? ["INBOX"]).includes(value.toUpperCase()) : true;
   };
+  /** `from:a`, `to:a`, `cc:a`, `bcc:a` or a phrase in quotes, in one message. Gmail compares without regard to capitals. */
+  const holds = (m: Msg, term: string): boolean => {
+    const h = headersOf(m);
+    const [, op, value = ""] = /^(from|to|cc|bcc):(.+)$/.exec(term) ?? [];
+    if (op) return addressesOf(h[{ from: "From", to: "To", cc: "Cc", bcc: "Bcc" }[op]!]).includes(value.toLowerCase());
+    return `${Object.values(h).join(" ")} ${text(m) ?? ""} ${m.html ?? ""}`.toLowerCase().includes(term.replaceAll('"', "").toLowerCase());
+  };
   const find = (q: string, mail: Msg[]) => {
+    // Two groups in brackets, both of which one message has to match.
+    const [, one, two] = /^\((from:[^()]+)\) \((from:[^()]+)\)$/.exec(q) ?? [];
+    if (one && two) return mail.filter((m) => [one, two].every((group) => group.split(" OR ").some((t) => holds(m, t))));
     if (/^rfc822msgid:\S+( OR rfc822msgid:\S+)+$/.test(q)) return mail.filter((m) => q.split(" OR ").some((t) => matches(m, t)));
     if (q.includes("rfc822msgid:") && /[{}]/.test(q)) return []; // seen live on 2026-12-28
     const any = [...q.matchAll(/\{([^}]*)\}/g)].map((x) => x[1]!.match(/[a-z0-9]+:"[^"]*"|"[^"]*"|\S+/g) ?? []);

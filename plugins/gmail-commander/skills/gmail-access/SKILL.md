@@ -277,9 +277,15 @@ An account can name senders and recipients whose single messages are left out, n
 
 An account can be limited to folders in `~/.claude/tools/gmail-routes.json`: `{ "my-work-account": { "route": "direct", "folders": ["~/projects/office"] } }`. Every program then works for it only when it is started inside one of them, links followed on both sides. Anywhere else it exits 1, says so without naming a folder, and asks Gmail nothing. Do not change the folder to get around it: tell the person that the account is not meant for this place. Folders are written in full or with `~/`, without `..`, and each has to exist: while one is missing, the account is not used at all. It is a rule about where a program is started, not a lock.
 
+An entry with `sign_in`, `reads_visible` and `folders` is a reader: a program that reads only the conversations with these addresses, which are closed for everybody else. It is told nothing about other mail, so a list that shows less than expected is no fault; say that it covers only the reader's own mail. Setting and limits: [`docs/reader.md`](../../docs/reader.md).
+
+An entry with `sign_in_from` and `address` takes the sign-in from the owner's `vault` command and has no sign-in file. When a run says "Not signed in", pass the sentence on to the owner and stop: do not repeat the command, do not look for another sign-in, and never run `gmail auth` for the owner. Exit 75 means that the vault was asked too often; every further try makes it worse. Do not loop over single commands for such an account, because each one asks the vault. Setting and limits: [`docs/vault-sign-in.md`](../../docs/vault-sign-in.md).
+
 ## Private addresses: mail only the owner reads
 
 The owner can list addresses whose mail an agent must never see. A conversation that involves a listed address is skipped by every read path in this plugin: the `gmail` CLI (`list`, `search`, `read`, `export`, `drafts`, `--save-images`, `--save-attachments`, `draft --reply-to`), `gmail-draft.ts --reply-to`, the lingering-drafts check in `gmail-draft.ts`, `gmail-drafts-audit.ts`, `attribution-parse.ts --id`, and the Telegram bot (which reads through the CLI).
+
+`$GMAIL_CLI check-list <file>` checks a file that is to become this list, before it is put in place: its form, and the lines that the `.required` file beside the standard list names. It needs no account and asks nothing, works when the list in place is missing or broken, and names lines by their number, never an address. Exit 0 means good.
 
 **This is a rule in the tool, not a lock.** The OAuth token can still read every message. Only this plugin's own tools refuse, so never reach the mail another way (a raw API call, another client, the web UI through a browser) to get round it. When a tool refuses or leaves something out, tell the operator the count and stop; do not try to learn what it was.
 
@@ -321,7 +327,7 @@ owner@example.com before 2026-12-28T00:00:00Z
 
 Use it when an address stops being owner-only from a known moment, but what arrived before must stay private. A message then counts as private for that address only when Gmail received it (its `internalDate`) before the time. A message whose `internalDate` cannot be read counts as earlier (fail closed). A cut-off address is judged by headers only, so the snippet and text checks ignore it, and a list with only cut-off addresses causes no text to be fetched. A bad time refuses every read with **exit 6**. Older versions of this plugin refuse the line form with exit 6 too, so update the plugin on a machine before adding such a line there.
 
-**Visible addresses.** A line `visible-address owner@example.com` closes a conversation, whole and without a cut-off, wherever the address can be read: in the headers below, the subject, the snippet or the text. It matches plus-addressed and dotted forms like the other lines.
+**Visible addresses.** A line `visible-address owner@example.com` closes a conversation, whole and without a cut-off, wherever the address can be read: in the headers below, the subject, the snippet or the text. It matches plus-addressed and dotted forms like the other lines. On Google's connection, mail with a file from somebody who also stands in such a conversation stays closed as well. A line that begins with `NOT CHECKED:` says that the owner has not named the account's own addresses for this: pass it on.
 
 ```text
 # Closed wherever the address can be seen.

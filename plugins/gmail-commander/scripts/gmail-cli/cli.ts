@@ -28,11 +28,15 @@ import {
   mailboxOf,
   incompleteOf,
   threadSourceOf,
+  authorizeVault,
+  getOpUuid,
 } from "./lib/index.ts";
+import { vaultOf } from "./lib/route.ts";
+import { SignInError } from "./lib/sign-in-error.ts";
 import { ArgumentError, atMost, readArguments, type Flag } from "./lib/arguments.ts";
 import { approve } from "./lib/approval.ts";
 import type { SavedImage, SavedAttachment } from "./lib/types.ts";
-import { ApprovalNeededError, ClosedLabelsError, IncompleteAnswerError, PrivateListError, UNCHECKED_EXIT, PrivateMessageError, UncheckedThreadError, httpReason, loadPrivateAddresses, probeMessageId } from "./lib/private-addresses.ts";
+import { ApprovalNeededError, ClosedLabelsError, IncompleteAnswerError, PrivateListError, UNCHECKED_EXIT, PrivateMessageError, UncheckedThreadError, checkCandidate, httpReason, loadPrivateAddresses, probeMessageId } from "./lib/private-addresses.ts";
 
 /**
  * Resolve the email body from --body OR --body-file (mutually exclusive).
@@ -145,6 +149,10 @@ COMMANDS:
   drafts            List drafts with draft IDs
   draft-delete <id> Delete a draft by draft ID
   draft-update <id> Replace a draft (make the new one, then delete the old)
+  check-list <file> Check a file that is to become the private-address list: its form,
+                    and the lines that the .required file beside the standard list
+                    names. Needs no account and asks nothing. It names lines by their
+                    number, never an address. Exit 0 when it is good, else 1
   exists --message-id <id> [--label <name>]...
                     Delivery probe for tests: how many messages carry this
                     Message-ID header, and which of INBOX, SPAM, TRASH, SENT and
@@ -217,6 +225,10 @@ TWO ROUTES:
   visible-address line, and everything in the thread came after the latest
   cut-off. Files are named, never opened. A draft with a file is not shown then
   and hides its conversation.
+  Mail with a file whose sender also stands in a conversation that a visible-address
+  line closes stays closed, because Google hides what it answers. For that the owner
+  names the account's addresses: "own_addresses": ["me@example.com"]. Without them
+  the check is not done, and a line on stderr says so.
   Google allows 5,000 requests a day, or what gmail-routes.json names for the
   account; the CLI stops before that and says so.
 
@@ -252,6 +264,22 @@ FOLDER LIMIT:
   The account works only when the program is started inside one of these folders,
   compared by the real path. Anywhere else it exits 1 and asks Gmail nothing.
   Write each folder in full or with ~/, without ".."; each has to exist.
+
+READER:
+  { "work-reader": { "sign_in": "<GMAIL_OP_UUID>", "reads_visible": ["desk@example.com"],
+      "folders": ["~/a/bot"] } }
+  An entry without a sign-in of its own. It sees only the conversations in which one
+  of its addresses can be read. Each has to stand on a visible-address line of the
+  standard list, which closes the same conversations for everybody else. All other
+  rules of the account count. Of other mail it says nothing, not even a number.
+
+SIGN-IN FROM THE VAULT:
+  "sign_in_from": "<scope>" with "address": "me@example.com" in gmail-routes.json: the
+  sign-in comes from that scope of the owner's vault command in every run, and never
+  lies on the disk. The vault is asked once a run. If it cannot be used, or belongs
+  to another address, the run stops; nothing else is tried. The owner runs "gmail
+  auth" in a terminal to store it. Exit 75: the vault was asked too often; do not try
+  again.
 
 EXIT CODES:
   0 ok · 1 error · 2 usage (exists) · 5 refused: private message, or on the drop list · 6 private-address list unreadable
@@ -346,6 +374,7 @@ const COMMANDS: Record<string, { words: number; flags: string[] }> = {
   drafts: { words: 0, flags: ["number"] },
   "draft-delete": { words: 1, flags: [] },
   "draft-update": { words: 1, flags: DRAFT },
+  "check-list": { words: 1, flags: [] },
   exists: { words: 0, flags: ["message-id", "label"] },
 };
 
@@ -380,7 +409,24 @@ async function main() {
   }
   const { command, args, values, maxResults, asJson } = line;
 
+  if (command === "check-list") {
+    // Before the list in place, the routes and the sign-in are looked at: it has to work when one of them is broken.
+    if (!args[0]) {
+      console.error("Error: check-list needs the file to check");
+      process.exit(1);
+    }
+    const { good, says } = checkCandidate(args[0]);
+    if (asJson) printJson({ good, says });
+    else for (const line of says) (good ? console.log : console.error)(line);
+    process.exit(good ? 0 : 1);
+  }
+
   try {
+    if (command === "auth" && vaultOf(getOpUuid())) {
+      const address = await authorizeVault(getOpUuid());
+      console.log(`Authorized: GMAIL_OP_UUID=${getOpUuid()} is ${address}. The sign-in is in the vault, and nothing of it is on the disk.`);
+      return;
+    }
     if (command === "approve") return await approve(args.join(" "));
     // Private addresses: a list file that exists but cannot be read or parsed refuses every command
     // that could show mail, before the token is touched. Each read path also screens on its own.
@@ -621,7 +667,7 @@ async function main() {
       }
     }
   } catch (error) {
-    if (error instanceof PrivateMessageError || error instanceof UncheckedThreadError || error instanceof ClosedLabelsError || error instanceof ApprovalNeededError || error instanceof PrivateListError || error instanceof ProbeUsageError) {
+    if (error instanceof PrivateMessageError || error instanceof UncheckedThreadError || error instanceof ClosedLabelsError || error instanceof ApprovalNeededError || error instanceof PrivateListError || error instanceof ProbeUsageError || error instanceof SignInError) {
       console.error(error.message);
       process.exit(error.exitCode);
     }

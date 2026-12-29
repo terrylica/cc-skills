@@ -155,9 +155,10 @@ export async function withoutPrivateThreads(drafts: DraftMeta[], screen: Screen)
 
 /**
  * `auditDrafts` with every draft that decides something screened: the kept ones before the comparison,
- * because a private one must not lead to another draft, and the findings after it.
+ * because a private one must not lead to another draft, and the findings after it. For a `reader` a kept draft that is not
+ * its own counts as missing, like one that does not exist: anything else would tell that it is there.
  */
-export async function auditScreened(everyDraft: DraftMeta[], keep: Set<string>, screen: Screen): Promise<Audit & { withheld: number }> {
+export async function auditScreened(everyDraft: DraftMeta[], keep: Set<string>, screen: Screen, reader = false): Promise<Audit & { withheld: number }> {
   const kept = everyDraft.filter((d) => keep.has(d.id) && !d.private);
   const open = new Set(await withoutPrivateThreads(kept, screen));
   const drafts = everyDraft.map((d) => (keep.has(d.id) && !open.has(d) ? { ...d, private: true } : d));
@@ -167,7 +168,8 @@ export async function auditScreened(everyDraft: DraftMeta[], keep: Set<string>, 
   const superseded = audit.superseded.filter((x) => shown.has(x.draft.id) && shown.has(x.by.id));
   const outOfPlay = audit.outOfPlay.filter((d) => shown.has(d.id));
   const withheld = drafts.filter((d) => d.private && !d.dropped).length + audit.superseded.length - superseded.length + audit.outOfPlay.length - outOfPlay.length;
-  return { ...audit, superseded, outOfPlay, withheld };
+  const own = new Set([...open].map((d) => d.id));
+  return { ...audit, ...(reader ? { missingKept: [...keep].filter((id) => !own.has(id)) } : {}), superseded, outOfPlay, withheld };
 }
 
 /** Hard ceiling on drafts read per run, so a huge Drafts folder cannot turn one draft into minutes. */

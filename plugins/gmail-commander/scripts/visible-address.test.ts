@@ -9,7 +9,7 @@ import { join } from "node:path";
 
 import { McpClient } from "./gmail-cli/lib/google-mcp-client.ts";
 import { McpMailbox } from "./gmail-cli/lib/google-mcp.ts";
-import { PrivateListError, REQUIRED_SUFFIX, gmailHttpError, gmailJson, headersArePrivate, loadPrivateAddresses, parsePrivateAddresses, restThreadSource, screenThreads, textIsPrivate } from "./gmail-cli/lib/private-addresses.ts";
+import { PrivateListError, REQUIRED_SUFFIX, forReader, gmailHttpError, gmailJson, headersArePrivate, loadPrivateAddresses, parsePrivateAddresses, restThreadSource, screenThreads, textIsPrivate } from "./gmail-cli/lib/private-addresses.ts";
 import { VerdictStore } from "./gmail-cli/lib/verdict-store.ts";
 import { startFakeGmail, type Msg } from "./testing/fake-gmail.ts";
 import { withoutStandardSettings } from "./testing/no-settings.ts";
@@ -42,10 +42,12 @@ const get = async (path: string) => {
   return gmailJson(res);
 };
 /** What the check says about conversation A, with the verdicts of earlier runs. */
-const verdict = async (route: Route, ...lines: string[]) => {
-  const list = parsePrivateAddresses(lines.join("\n"));
+const verdict = (route: Route, ...lines: string[]) => verdictFor(undefined, route, ...lines);
+/** `reads`: the verdict for a reader of these addresses. */
+const verdictFor = async (reads: string[] | undefined, route: Route, ...lines: string[]) => {
+  const list = forReader(parsePrivateAddresses(lines.join("\n")), reads);
   const client = new McpClient({ token: async () => "made-up", day: { add: () => {} }, minute: { spend: async () => {} } as never, fetch: ((_u: string, init?: RequestInit) => fetch(`${g.base}/mcp/v1`, init)) as typeof fetch });
-  const source = route === "direct" ? restThreadSource(get) : new McpMailbox({ kind: "personal", client, list, store: new VerdictStore("home", list, undefined, verdicts) }).source;
+  const source = route === "direct" ? restThreadSource(get, undefined, undefined, reads) : new McpMailbox({ kind: "personal", reads, client, list: list!, store: new VerdictStore(reads ? "reader" : "home", list!, undefined, verdicts) }).source;
   const s = await screenThreads(source, [{ threadId: "A" }], list);
   return s.private.has("A") ? "closed" : s.unchecked.has("A") ? "unchecked" : "open";
 };
@@ -88,6 +90,38 @@ describe.each([...ROUTES])("an address on a visible-address line closes the whol
     g.msgs = [a];
     g.drafts = [{ id: "r1", msg: { id: "d", thread: "A", to: SEEN } }];
     expect(await verdict(route, VISIBLE)).toBe("closed");
+  });
+});
+
+describe.each([...ROUTES])("a reader of the address sees exactly the conversations that it closes for the others, %s", (route) => {
+  const OPEN: Record<string, Partial<Msg>> = { "no address": {}, "addresses that only look like it": { to: "help.desk@example.com, codesk@example.com" }, "a message id like it": { more: { "Resent-Message-ID": `<${SEEN}>` } } };
+  test.each(Object.entries({ ...VISIBLY, ...HIDDEN, ...OPEN }))("%s", async (name, over) => {
+    for (const lines of [[VISIBLE], [VISIBLE, CUT]]) {
+      g.msgs = mailWith(over);
+      const others = await verdict(route, ...lines);
+      expect([name, others]).toEqual([name, name in OPEN ? "open" : "closed"]);
+      // The second time with what the first check stored.
+      for (let i = 0; i < 2; i++) expect([name, i, await verdictFor([SEEN], route, ...lines)]).toEqual([name, i, others === "open" ? "closed" : "open"]);
+    }
+  });
+  test("a conversation that answers its mail, and a draft to the address", async () => {
+    g.msgs = [{ ...a, refs: "<p@mail.example.net>" }, { id: "p", thread: "P", to: SEEN }];
+    for (let i = 0; i < 2; i++) expect(await verdictFor([SEEN], route, VISIBLE)).toBe("open");
+    g.msgs = [a];
+    g.drafts = [{ id: "r1", msg: { id: "d", thread: "A", to: SEEN } }];
+    expect(await verdictFor([SEEN], route, VISIBLE)).toBe("open");
+  });
+  test("every other rule comes first: another address, a cut-off, NO AI, the reply line", async () => {
+    const mine = { to: `${SEEN}, it@corp.example` };
+    for (const [lines, over] of [
+      [[VISIBLE, "visible-address x@example.net"], { cc: "x@example.net" }],
+      [[VISIBLE, `${BOSS} before ${new Date(AT + 9 * HOUR).toISOString()}`], { cc: BOSS }],
+      [[VISIBLE, "no-ai-domain corp.example"], { subject: "NO AI please" }],
+      [[VISIBLE, "no-ai-domain corp.example"], { body: "Please keep NO AI in the subject line" }],
+    ] as Array<[string[], Partial<Msg>]>) {
+      g.msgs = mailWith({ ...mine, ...over });
+      expect([over, await verdictFor([SEEN], route, ...lines)]).toEqual([over, "closed"]);
+    }
   });
 });
 

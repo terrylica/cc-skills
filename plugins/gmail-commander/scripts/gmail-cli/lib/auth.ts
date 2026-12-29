@@ -4,8 +4,11 @@
  * Retrieves the OAuth client from GMAIL_OAUTH_CLIENT_ID/SECRET or GMAIL_OAUTH_CLIENT_FILE when set, else from the
  * 1Password item named by GMAIL_OP_UUID (see credential-source.ts).
  * Tokens stored at ~/.claude/tools/gmail-tokens/<uuid>.json
+ *
+ * An account with `sign_in_from` in gmail-routes.json has none of these files: vault-sign-in.ts and `authorizeVault`.
  */
 
+import { chmodSync } from "node:fs";
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { auth } from "../vendor/googleapis-gmail.js";
@@ -25,6 +28,7 @@ import {
   validClientPair,
 } from "./credential-source.ts";
 import {
+  getSignIn,
   getOpUuid,
   getOpVault,
   getTokenPath,
@@ -34,6 +38,10 @@ import {
   EPHEMERAL_PORT_START,
   EPHEMERAL_PORT_RANGE,
 } from "./config.ts";
+import { readsOf, vaultOf } from "./route.ts";
+import { SignInError } from "./sign-in-error.ts";
+import { assertSafeStart, NETWORK, startProgram } from "./start-program.ts";
+import { addressIn, askGoogle, assertVaultOnly, readVault, sameAddress, scopeExists, signInAs, vaultSignIn, writeVault } from "./vault-sign-in.ts";
 
 // Use OAuth2 client from @googleapis/gmail for type compatibility
 type OAuth2Client = InstanceType<typeof auth.OAuth2>;
@@ -81,7 +89,7 @@ ensureGoogleApiProxyBypass();
  * Get path for cached app credentials
  */
 function getAppCredentialsPath(uuid?: string): string {
-  const actualUuid = uuid ?? getOpUuid();
+  const actualUuid = uuid ?? getSignIn();
   return join(getTokensDir(), `${actualUuid}.app-credentials.json`);
 }
 
@@ -116,7 +124,7 @@ async function saveAppCredentials(client: OAuthClient): Promise<void> {
   await mkdir(tokensDir, { recursive: true, mode: 0o700 });
   const path = getAppCredentialsPath();
   await Bun.write(path, JSON.stringify(pair));
-  Bun.spawn(["chmod", "600", path]);
+  chmodSync(path, 0o600);
 }
 
 function installedCredentials(client: OAuthClient): OAuthCredentials {
@@ -159,25 +167,23 @@ export async function getCredentialsFrom1Password(): Promise<OAuthCredentials> {
   if (cached) return installedCredentials(cached);
 
   // Fallback: fetch from 1Password and cache
-  const uuid = getOpUuid();
+  const uuid = getSignIn();
   const vault = getOpVault();
 
-  let proc: ReturnType<typeof Bun.spawn>;
+  const askOp = () => startProgram(["op", "item", "get", uuid, "--vault", vault, "--format", "json"], { needs: ["OP_*", ...NETWORK], stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+  let proc: ReturnType<typeof askOp>;
   try {
-    proc = Bun.spawn(["op", "item", "get", uuid, "--vault", vault, "--format", "json"], {
-      stdout: "pipe",
-      stderr: "pipe",
-    });
+    proc = askOp();
   } catch {
-    // Bun.spawn throws when `op` is not on PATH.
+    // It throws when `op` is not on PATH.
     throw new Error(`the 1Password CLI (op) is not installed. ${noOnePasswordHint()}`);
   }
 
-  const output = await new Response(proc.stdout as ReadableStream).text();
+  const output = await new Response(proc.stdout).text();
   const exitCode = await proc.exited;
 
   if (exitCode !== 0) {
-    const stderr = await new Response(proc.stderr as ReadableStream).text();
+    const stderr = await new Response(proc.stderr).text();
     throw new Error(`1Password error: ${stderr.trim()}\n  ${noOnePasswordHint()}`);
   }
 
@@ -233,13 +239,13 @@ export async function saveToken(token: SavedToken): Promise<void> {
   await mkdir(tokensDir, { recursive: true, mode: 0o700 });
 
   await Bun.write(tokenPath, JSON.stringify(token, null, 2));
-  Bun.spawn(["chmod", "600", tokenPath]);
+  chmodSync(tokenPath, 0o600);
 }
 
 /**
- * Start local server to receive OAuth callback
+ * Start local server to receive OAuth callback. With a state, only the answer to that very question counts.
  */
-async function waitForAuthCode(port: number): Promise<string> {
+async function waitForAuthCode(port: number, state?: string): Promise<string> {
   return new Promise((resolve, reject) => {
     const server = Bun.serve({
       port,
@@ -248,7 +254,10 @@ async function waitForAuthCode(port: number): Promise<string> {
         const code = url.searchParams.get("code");
         const error = url.searchParams.get("error");
 
+        if (state !== undefined && url.searchParams.get("state") !== state) return new Response("Waiting for authorization...", { status: 400 });
+
         if (error) {
+          clearTimeout(timer);
           server.stop();
           reject(new Error(`OAuth error: ${error}`));
           return new Response(
@@ -258,6 +267,7 @@ async function waitForAuthCode(port: number): Promise<string> {
         }
 
         if (code) {
+          clearTimeout(timer);
           server.stop();
           resolve(code);
           return new Response(
@@ -270,16 +280,87 @@ async function waitForAuthCode(port: number): Promise<string> {
       },
     });
 
-    setTimeout(() => {
+    const timer = setTimeout(() => {
       server.stop();
       reject(new Error("Authorization timeout"));
     }, AUTH_TIMEOUT_MS);
   });
 }
 
+/** What finds the browser and the screen on Linux; macOS needs none of it. */
+const OPENER_NEEDS = ["DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "BROWSER", "DESKTOP_SESSION", "KDE_FULL_SESSION", "KDE_SESSION_VERSION", "XDG_*"];
+/** Shows Google's consent page and waits for its answer. */
+async function consentAt(authUrl: string, port: number, state?: string): Promise<string> {
+  const opener = browserOpenCommand(authUrl, process.platform, process.env, (c) => Bun.which(c));
+  let opened = false;
+  if (opener) {
+    try {
+      startProgram(opener, { needs: OPENER_NEEDS, stdin: "ignore", stdout: "ignore", stderr: "ignore" });
+      opened = true;
+    } catch {
+      // No opener after all; the URL below is the way in.
+    }
+  }
+  console.error(opened ? "Opening browser for authorization..." : "Authorize in a browser:");
+  console.error(`If browser doesn't open, visit: ${authUrl}\n`);
+  // Off macOS, xdg-open can start and still show nothing (no browser registered, a forwarded X display), so the way
+  // to finish from another computer is always printed there.
+  if (!opened || process.platform !== "darwin") console.error(`${remoteConsentHint(port)}\n`);
+  return waitForAuthCode(port, state);
+}
+const somePort = () => EPHEMERAL_PORT_START + Math.floor(Math.random() * EPHEMERAL_PORT_RANGE);
+
+/** Beside the Gmail rights: they name the address of the account in Google's answer, and give nothing else of the mailbox. */
+const ADDRESS_SCOPES = ["openid", "email"] as const;
+
+/**
+ * `gmail auth` for an account whose sign-in is in the vault. It proves the stored one, and when that is missing or refused
+ * it asks Google for the owner's consent, hands the three values to the vault through a pipe, and proves what is stored
+ * then. It needs a person at a terminal, whatever the variables say, and neither prints nor saves a value. Returns the
+ * address. Everything that can stop it without a consent does so before Google's page is opened.
+ */
+export async function authorizeVault(account: string): Promise<string> {
+  const setting = vaultOf(account);
+  if (!setting) throw new SignInError(`${account} does not take its sign-in from the vault`);
+  if (readsOf(account)) throw new SignInError(`${account} is a reader and has no sign-in of its own: run \`gmail auth\` for its account.`);
+  assertVaultOnly(account);
+  if (process.stdin.isTTY !== true) throw new SignInError(`Not signed in: \`gmail auth\` for ${account} needs a person at a terminal. The owner has to run it there.`);
+  const { scope, address } = setting;
+  if (!(await scopeExists(scope))) throw new SignInError(`Not signed in: the vault has no scope ${scope}. Make it first: vault new-scope ${scope}`);
+
+  let client = await explicitClient();
+  if (!client) {
+    const stored = await readVault(account, setting);
+    try {
+      return (await signInAs(setting, stored)).address;
+    } catch (e) {
+      if (!(e instanceof SignInError && e.needsConsent)) throw e;
+    }
+    client = validClientPair({ client_id: stored.id, client_secret: stored.secret });
+    if (!client) throw new SignInError(`Not signed in: the scope ${scope} holds no OAuth client. Run this once with ${ENV_CLIENT_FILE}=<client JSON from Google Cloud Console>.`);
+  }
+
+  const port = somePort();
+  const redirect = `http://localhost:${port}`;
+  const state = crypto.randomUUID();
+  console.error(`Sign in as ${address}. Beside the rights for Gmail, Google asks for two more, "openid" and "email": they only tell this program which address the sign-in belongs to, so that one of another mailbox opens nothing.`);
+  const ask = new URLSearchParams({ client_id: client.client_id, redirect_uri: redirect, response_type: "code", scope: [...SCOPES, ...ADDRESS_SCOPES].join(" "), access_type: "offline", prompt: "consent", login_hint: address, state });
+  const code = await consentAt(`https://accounts.google.com/o/oauth2/v2/auth?${ask}`, port, state);
+
+  const tokens = await askGoogle({ client_id: client.client_id, client_secret: client.client_secret, code, redirect_uri: redirect, grant_type: "authorization_code" });
+  const got = addressIn(tokens, client.client_id);
+  if (!got) throw new SignInError("Google's answer does not say in a valid way which address it belongs to, so nothing was stored and the account stays closed.");
+  if (!sameAddress(got, address)) throw new SignInError(`This is the sign-in of ${got}, but gmail-routes.json names ${address} for ${account}. Nothing was stored, and the account stays closed.`);
+  if (typeof tokens.refresh_token !== "string" || !tokens.refresh_token) throw new SignInError("Google's answer holds no lasting sign-in, so nothing was stored. Run `gmail auth` again.");
+  await writeVault(account, setting, { id: client.client_id, secret: client.client_secret, refresh: tokens.refresh_token });
+  return (await signInAs(setting, await readVault(account, setting))).address;
+}
+
 export interface AuthClientOptions {
   /** Whether a person is at a terminal; defaults to process.stdin.isTTY. */
   interactive?: boolean;
+  /** The account as it was asked for; defaults to GMAIL_OP_UUID. */
+  account?: string;
 }
 
 /**
@@ -289,9 +370,18 @@ export interface AuthClientOptions {
  * or one that sets GMAIL_ALLOW_BROWSER_CONSENT=1. Anything else (an agent loop, a bot's subprocess) gets an error
  * naming the account and how the operator completes consent, before any 1Password read or browser launch. A client
  * with an empty client_id or client_secret never reaches a consent URL.
+ *
+ * An account whose sign-in is in the vault takes it from there or throws: it never reads a file, and never asks for consent.
  */
 export async function getAuthClient(options: AuthClientOptions = {}): Promise<OAuth2Client> {
-  const base = getOpUuid();
+  assertSafeStart();
+  const fromVault = await vaultSignIn(options.account ?? getOpUuid());
+  if (fromVault) {
+    const client = new auth.OAuth2(fromVault.id, fromVault.secret);
+    client.setCredentials({ access_token: fromVault.access, refresh_token: fromVault.refresh, expiry_date: fromVault.until });
+    return client;
+  }
+  const base = getSignIn();
   const savedToken = await loadToken();
   const interactive = options.interactive ?? process.stdin.isTTY === true;
   if (!savedToken && !browserConsentAllowed(interactive, process.env)) {
@@ -301,7 +391,7 @@ export async function getAuthClient(options: AuthClientOptions = {}): Promise<OA
   const credentials = await getCredentialsFrom1Password();
   const { client_id, client_secret } = credentials.installed;
 
-  const port = EPHEMERAL_PORT_START + Math.floor(Math.random() * EPHEMERAL_PORT_RANGE);
+  const port = somePort();
   const redirectUri = `http://localhost:${port}`;
 
   const oauth2Client = new auth.OAuth2(client_id, client_secret, redirectUri);
@@ -325,23 +415,7 @@ export async function getAuthClient(options: AuthClientOptions = {}): Promise<OA
     scope: [...SCOPES],
   });
 
-  const opener = browserOpenCommand(authUrl, process.platform, process.env, (c) => Bun.which(c));
-  let opened = false;
-  if (opener) {
-    try {
-      Bun.spawn(opener, { stdout: "ignore", stderr: "ignore" });
-      opened = true;
-    } catch {
-      // No opener after all; the URL below is the way in.
-    }
-  }
-  console.error(opened ? "Opening browser for authorization..." : "Authorize in a browser:");
-  console.error(`If browser doesn't open, visit: ${authUrl}\n`);
-  // Off macOS, xdg-open can start and still show nothing (no browser registered, a forwarded X display), so the way
-  // to finish from another computer is always printed there.
-  if (!opened || process.platform !== "darwin") console.error(`${remoteConsentHint(port)}\n`);
-
-  const code = await waitForAuthCode(port);
+  const code = await consentAt(authUrl, port);
 
   const { tokens } = await oauth2Client.getToken(code);
   oauth2Client.setCredentials(tokens);
