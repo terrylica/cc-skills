@@ -171,7 +171,9 @@ test("what counts as the address", () => {
     [{ From: `"${NEWS} via List" <list@example.net>` }, "shown"],
     [{ From: "me@example.net", Subject: TEAM }, "shown"],
     // Marks around an address are none of it.
-    [{ From: "'news@example.com' <'news@example.com'>" }, "dropped"],
+    [{ From: "'news@example.com' <news@example.com>" }, "dropped"],
+    // In angle brackets an address is taken as it stands, and this is none.
+    [{ From: "'news@example.com' <'news@example.com'>" }, "unchecked"],
     [{ From: "'news@example.com'" }, "dropped"],
     [{}, "unchecked"],
     // Named limit: an address that stands only in a delivery header.

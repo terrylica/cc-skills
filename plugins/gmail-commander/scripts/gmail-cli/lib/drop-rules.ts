@@ -7,8 +7,8 @@
  * Bcc for `to`: Google's MCP server names those of every message, also where it hides all other headers. So mail that
  * reached the mailbox only through a delivery header, such as Delivered-To, is not recognised, on either route.
  */
-import { headerOf, recipientsOf } from "./mime.ts";
-import { isListed, listOf, type Header, type PrivateAddresses } from "./private-addresses.ts";
+import { mailboxes } from "./addresses.ts";
+import { isListed, listOf, textIsPrivate, type Header, type PrivateAddresses } from "./private-addresses.ts";
 
 export interface DropSetting {
   from: readonly string[];
@@ -38,8 +38,12 @@ export class DropRules {
   judge(message: { payload?: { headers?: unknown } | null | undefined } | null | undefined): "shown" | "dropped" | "unchecked" {
     const headers = message?.payload?.headers as Header[] | undefined;
     if (!Array.isArray(headers) || headers.length === 0) return "unchecked";
-    const names = (name: string, list: PrivateAddresses) => headers.some((h) => h.name?.toLowerCase() === name.toLowerCase() && recipientsOf(h.value ?? "").some((a) => isListed(a, list)));
-    return names("From", this.#from) || RECIPIENTS.some((name) => names(name, this.#to)) ? "dropped" : "shown";
+    const judged = [["From", this.#from] as const, ...RECIPIENTS.map((name) => [name, this.#to] as const)].flatMap(([name, list]) =>
+      headers.filter((h) => h.name?.toLowerCase() === name.toLowerCase()).map((h) => ({ list, ...mailboxes(h.value ?? "") })),
+    );
+    if (judged.some(({ addresses, list }) => addresses.some((a) => isListed(a, list)))) return "dropped";
+    // An entry that is not clearly one address, and names one of the list: nobody knows whether it is meant.
+    return judged.some(({ unread, list }) => unread.some((entry) => textIsPrivate(entry, list))) ? "unchecked" : "shown";
   }
 
   /** What was left out so far, with the line that says so; undefined when nothing was. */
@@ -49,7 +53,7 @@ export class DropRules {
     const count = (n: number) => `${n} ${noun}${n === 1 ? "" : "s"} left out`;
     const why = [
       ...(dropped > 0 ? [`${count(dropped)}: from or to an address on this account's drop list.`] : []),
-      ...(unchecked > 0 ? [`${count(unchecked)}: could not be checked for this account's drop list, because Gmail did not give the headers.`] : []),
+      ...(unchecked > 0 ? [`${count(unchecked)}: could not be checked for this account's drop list, because its headers are missing or cannot be read.`] : []),
     ].join(" ");
     return { dropped, unchecked, why };
   }

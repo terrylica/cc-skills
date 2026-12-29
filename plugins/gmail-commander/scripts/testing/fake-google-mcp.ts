@@ -15,7 +15,7 @@ import { labelIdsOf, type FakeGmail, type Msg } from "./fake-gmail.ts";
 type Json = Record<string, any>;
 class Refused extends Error {}
 
-const addressesOf = (v = "") => (v.match(/[^\s<>,;"]+@[^\s<>,;"]+/g) ?? []).map((a) => a.toLowerCase());
+const addressesOf = (v = "") => (v.match(/"(?:[^"\\]|\\.)*"@[^\s<>,;"]+|[^\s<>,;"]+@[^\s<>,;"]+/g) ?? []).map((a) => a.toLowerCase());
 const threadOf = (m: Msg) => m.thread ?? "t";
 
 export async function answerMcp(g: FakeGmail, defaults: { subject: string; date: number }, req: Request): Promise<Response> {

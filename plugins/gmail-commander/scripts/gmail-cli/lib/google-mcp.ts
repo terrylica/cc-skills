@@ -52,9 +52,10 @@
  */
 import type { gmail_v1 } from "@googleapis/gmail";
 import { DayCount, McpClient, ToolRefusedError, type Tool } from "./google-mcp-client.ts";
+import { addressesAsked, mailboxes, standsIn } from "./addresses.ts";
 import { ClosedLabels } from "./closed-labels.ts";
 import { DropRules } from "./drop-rules.ts";
-import { headerOf, plainAddresses, readMime, recipientsOf, type MimeFile, type MimeMessage } from "./mime.ts";
+import { headerOf, readMime, type MimeFile, type MimeMessage } from "./mime.ts";
 import {
   ChangedError,
   ClosedLabelError,
@@ -331,7 +332,7 @@ export class McpMailbox {
     const [id, threadId] = [text(draft ? m.messageId : m.id), text(m.threadId)];
     if (!id || !threadId) throw new IncompleteAnswerError();
     const names = new Map(objects(m.addressDisplayNames).map((n) => [text(n.emailAddress), text(n.displayName)]));
-    const written = (addresses: string[]) => addresses.map((a) => (names.get(a) ? `"${names.get(a)!.replace(/["\\]/g, "")}" <${a}>` : a)).join(", ");
+    const written = (addresses: string[]) => addresses.map((a) => (names.get(a) ? `"${names.get(a)!.replace(/["\\]/g, "")}" <${a}>` : mailboxes(a).addresses[0] === a ? a : `<${a}>`)).join(", ");
     const headers = Object.entries({
       From: written(m.sender ? [text(m.sender)] : []),
       To: written(strings(m.toRecipients)),
@@ -865,10 +866,11 @@ export class McpMailbox {
 
     const body = mime.texts.find((t) => t.type === "text/plain")?.text;
     const htmlBody = mime.texts.find((t) => t.type === "text/html")?.text;
+    const [to, cc] = ["To", "Cc"].map((name) => addressesAsked(name, headerOf(mime.headers, name)));
     const made = await this.#o.client.call("create_draft", {
       ...(answered ? { replyToMessageId: answered.id } : {}),
-      to: recipientsOf(headerOf(mime.headers, "To")),
-      ...(headerOf(mime.headers, "Cc") ? { cc: recipientsOf(headerOf(mime.headers, "Cc")) } : {}),
+      to,
+      ...(cc!.length > 0 ? { cc } : {}),
       subject: header("Subject"),
       ...(body ? { body } : {}),
       ...(htmlBody ? { htmlBody } : {}),
@@ -979,15 +981,21 @@ function heldBy(threadId: string, t: Json, drafts: Json[]): string {
  * back, so nothing that stands in it, no address, subject or id, is ever repeated here.
  */
 function draftNotes(stored: Message | undefined, madeIn: string, sent: MimeMessage, answered: Message | undefined): string[] {
-  const addressesIn = (headers: Header[], ...names: string[]) => names.flatMap((n) => plainAddresses(headerOf(headers, n)));
-  const recipients = (headers: Header[]) => ["To", "Cc", "Bcc"].flatMap((n) => recipientsOf(headerOf(headers, n)).map((a) => `${n} ${a}`)).sort().join();
+  const addressesIn = (headers: Header[], ...names: string[]) => names.flatMap((n) => mailboxes(headerOf(headers, n)).addresses.map((a) => a.toLowerCase()));
+  // Capitals aside, each address has to be stored letter for letter as it stands in what was asked for, and no other.
+  const recipientsAsAsked = (now: Header[]) =>
+    ["To", "Cc", "Bcc"].every((n) => {
+      const [is, was] = [mailboxes(headerOf(now, n)), headerOf(sent.headers, n)];
+      const sorted = (addresses: string[]) => addresses.map((a) => a.toLowerCase()).sort().join("\n");
+      return is.certain && is.addresses.every((a) => standsIn(a, was)) && sorted(is.addresses) === sorted(mailboxes(was).addresses);
+    });
   const subject = (headers: Header[]) => flat(decodeEncodedWords(headerOf(headers, "Subject")));
   // The whole text, word for word: Gmail folds long lines, so a line end counts as a space.
   const words = (m: { texts: Message["texts"] }) => m.texts.filter((t) => t.type === "text/plain").map((t) => t.text).join("\n").replace(/\s+/g, " ").trim();
   const [now, wished] = [stored ? words(stored) : "", words(sent)];
   // Google puts the answered message below the text of a reply, so more may stand there, and only there.
   const quoted = answered !== undefined && wished !== "" && now.startsWith(`${wished} `);
-  const asAsked = stored !== undefined && (now === wished || quoted) && stored.threadId === madeIn && recipients(stored.headers) === recipients(sent.headers) && subject(stored.headers) === subject(sent.headers);
+  const asAsked = stored !== undefined && (now === wished || quoted) && stored.threadId === madeIn && recipientsAsAsked(stored.headers) && subject(stored.headers) === subject(sent.headers);
   const notes = [asAsked ? `The stored draft has the recipients, the subject and the text as asked.${quoted ? " What stands below the text, normally the answered message, was not checked." : ""}` : "The stored draft is not as asked, could not be read back, or was changed since. The owner must look at it in Gmail before it is sent."];
   const choose = "Google's connection cannot choose it: the owner must choose the sender in Gmail before sending.";
   const [from] = addressesIn(stored?.headers ?? [], "From").slice(-1);

@@ -246,7 +246,7 @@ export class UncheckedThreadError extends Error {
 export class DropUncheckedError extends UncheckedThreadError {
   constructor(messageId: string) {
     super(messageId, undefined);
-    this.message = `Not shown: message ${messageId} could not be checked for this account's drop list, because Gmail did not give its headers. Try again in a minute.`;
+    this.message = `Not shown: message ${messageId} could not be checked for this account's drop list, because its headers are missing or cannot be read. The owner can look at it in Gmail.`;
   }
 }
 
@@ -286,10 +286,18 @@ const DOMAIN = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a
 const LOCAL_BEFORE = /[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+$/;
 const DOMAIN_AFTER = /^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/;
 
+/** A quoted local part, `"boss"` in `"boss"@example.com`: without its quotes when it needs none. */
+const QUOTED_BEFORE = /"(?:[^"\\]|\\.)*"$/;
+const unquoted = (local: string | undefined): string | undefined => {
+  const inside = local?.slice(1, -1).replace(/\\(.)/g, "$1");
+  return inside && /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+$/.test(inside) ? inside : local;
+};
+
 /** Every address written in a text. Looks around each at sign, so a long line without one costs nothing. */
 function addressesIn(text: string): string[] {
   return [...text.matchAll(/@/g)].flatMap(({ index }) => {
-    const local = LOCAL_BEFORE.exec(text.slice(Math.max(0, index - 320), index))?.[0];
+    const before = text.slice(Math.max(0, index - 320), index);
+    const local = LOCAL_BEFORE.exec(before)?.[0] ?? unquoted(QUOTED_BEFORE.exec(before)?.[0]);
     const domain = DOMAIN_AFTER.exec(text.slice(index + 1, index + 256))?.[0];
     return local && domain ? [`${local}@${domain}`] : [];
   });
@@ -299,7 +307,7 @@ function normalize(address: string): string {
   const a = address.trim().toLowerCase().replace(/[.-]+$/, "");
   const at = a.lastIndexOf("@");
   if (at < 1) return a;
-  let local = a.slice(0, at);
+  let local = a.startsWith('"') ? unquoted(a.slice(0, at))! : a.slice(0, at);
   let domain = a.slice(at + 1);
   if (GMAIL_DOMAINS.has(domain)) {
     local = local.replace(/\./g, "");

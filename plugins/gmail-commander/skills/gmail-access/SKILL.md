@@ -265,7 +265,11 @@ $GMAIL_CLI draft-update <draft_id> --to "user@example.com" --from "me@example.co
   --subject "Same subject" --body-file ./revised-body.txt
 ```
 
-### Drop list
+### Recipients of a draft
+
+Write each recipient as `name@example.com` or `Name <name@example.com>`, with commas between them. An address goes out exactly as it is written, signs such as an apostrophe at its start included. When one cannot be read with certainty, both draft commands refuse with "cannot be read with certainty" and make nothing: ask for the right address, never guess it.
+
+## Drop list
 
 An account can name senders and recipients whose single messages are left out, not their conversation: `"drop": { "from": ["news@example.com"], "to": ["team@example.org"] }` in `~/.claude/tools/gmail-routes.json`. A list then says how many it left out, and with `--json` it is `{"left_out": {"dropped": N, "unchecked": N, "why": "..."}, "results": [...]}` instead of a plain array. **Never report such a list as "nothing new"**: say that N messages were left out. A read of such a message ends with exit 5. Details and limits: [drop-list.md](../../docs/drop-list.md).
 

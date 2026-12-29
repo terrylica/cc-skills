@@ -14,6 +14,7 @@
 
 import type { gmail_v1 } from "@googleapis/gmail";
 import { basename } from "node:path";
+import { addressesAsked, entriesOf } from "./addresses.ts";
 import { withDropHeaders } from "./drop-rules.ts";
 import { splitInlineQuotes } from "./inline-quotes.ts";
 import {
@@ -120,7 +121,8 @@ export function encodeMimeHeader(value: string): string {
  * Only the display-name portion is RFC 2047-encoded; the `<addr@host>` is left
  * untouched. A bare `addr@host` (no display name) passes straight through.
  */
-export function encodeAddressHeader(value: string): string {
+export const encodeAddressHeader = (value: string): string => entriesOf(value).map(encodeMailbox).join(", ");
+function encodeMailbox(value: string): string {
   const m = value.match(/^\s*(.*?)\s*(<[^>]+>)\s*$/);
   if (!m?.[2]) return encodeMimeHeader(value);
   const display = m[1];
@@ -469,6 +471,8 @@ export async function createDraft(
   client: gmail_v1.Gmail,
   options: DraftOptions
 ): Promise<DraftResult> {
+  // Before anything is asked or made: a recipient that is not certain ends it here.
+  for (const [flag, asked] of [["--to", options.to], ["--from", options.from]] as const) if (asked) addressesAsked(flag, asked, encodeAddressHeader(asked));
   let threadId: string | undefined;
   let inReplyTo: string | undefined;
   let references: string | undefined;

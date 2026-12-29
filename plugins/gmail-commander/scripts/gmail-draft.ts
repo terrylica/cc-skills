@@ -165,6 +165,7 @@ import {
 import { getTokenPath } from "./gmail-cli/lib/config.ts";
 import { RouteCannotError, oldDraftStays, openMcpMailbox, type McpMailbox } from "./gmail-cli/lib/google-mcp.ts";
 import { ClosedLabels } from "./gmail-cli/lib/closed-labels.ts";
+import { AddressError, addressesAsked, entriesOf } from "./gmail-cli/lib/addresses.ts";
 import { DropRules, withDropHeaders } from "./gmail-cli/lib/drop-rules.ts";
 import { RouteConfigError, closedLabelsOf, dropsOf, routeOf } from "./gmail-cli/lib/route.ts";
 import { GITHUB_LOGIN, GITHUB_REPO_SLUG, prepareGithubLinks } from "./github-links.ts";
@@ -1120,21 +1121,7 @@ export function encodeHeaderValueAsRfc2047EncodedWordIfNonAscii(headerValue: str
 const RFC5322_SPECIALS = /[()<>[\]:;@\\,."]/;
 
 /** Split an address list on the commas that separate mailboxes, not those inside quotes or `<…>`. */
-export function splitAddressList(value: string): string[] {
-  const out: string[] = [];
-  let current = "", inQuote = false, inAngle = false;
-  for (let i = 0; i < value.length; i++) {
-    const c = value[i];
-    if (inQuote && c === "\\" && i + 1 < value.length) { current += c + value[++i]; continue; }
-    if (c === '"' && !inAngle) inQuote = !inQuote;
-    else if (c === "<" && !inQuote) inAngle = true;
-    else if (c === ">" && !inQuote) inAngle = false;
-    else if (c === "," && !inQuote && !inAngle) { out.push(current.trim()); current = ""; continue; }
-    current += c;
-  }
-  out.push(current.trim());
-  return out.filter(Boolean);
-}
+export const splitAddressList = entriesOf;
 
 /**
  * Write every mailbox of an address header so its display name is valid RFC 5322: a name holding a
@@ -1534,7 +1521,7 @@ const brief = (d: { id: string; subject: string }) => ({ id: d.id, subject: d.su
 if (import.meta.main) {
   // A fault of the route (its setting, the day's limit, something Google cannot do) is one sentence, not a trace.
   process.on("uncaughtException", (e) => {
-    const plain = e instanceof RunStoppedError || e instanceof RouteCannotError || e instanceof RouteConfigError;
+    const plain = e instanceof RunStoppedError || e instanceof RouteCannotError || e instanceof RouteConfigError || e instanceof AddressError;
     const refused = e instanceof PrivateMessageError || e instanceof UncheckedThreadError || e instanceof ClosedLabelsError || e instanceof ApprovalNeededError; // --replace of a draft that may not be read
     console.error(plain || refused ? e.message : e);
     process.exit(refused ? e.exitCode : 1);
@@ -1548,6 +1535,8 @@ if (import.meta.main) {
   let googleAuthuser: { email: string; links: number } | null = null;
   try {
     args = parseArgs();
+    // Before anything is asked or made: a recipient that is not certain ends it here.
+    for (const [flag, asked] of [["--to", args.to], ["--cc", args.cc], ["--from", args.from]] as const) if (asked) addressesAsked(flag, asked, formatAddressHeader(asked));
     let rawBody = await Bun.file(args.body).text();
     // Google account step: Google web-app links open in the --google-authuser account (not with --html, which is verbatim).
     if (args.googleAuthuser !== undefined) {
@@ -1620,6 +1609,7 @@ if (import.meta.main) {
   if (!subject) throw new Error("no --subject and no --reply-to to derive it from");
 
   const to = args.to ?? inheritedTo;
+  if (inheritedTo && !args.to) addressesAsked("the message that is answered (pass --to)", inheritedTo, formatAddressHeader(inheritedTo));
   if (!to && !args.cc) {
     throw new Error("draft would have no recipient: pass --to (or --cc), or --reply-to a message whose sender can be inherited");
   }
