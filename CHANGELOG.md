@@ -1,3 +1,37 @@
+# [36.10.0](https://github.com/terrylica/cc-skills/compare/v36.9.0...v36.10.0) (2026-12-29)
+
+
+### Features
+
+* **gmail-commander:** a reader for one bot, a sign-in from the vault, a check for list candidates ([#90](https://github.com/terrylica/cc-skills/issues/90), [#91](https://github.com/terrylica/cc-skills/issues/91)) ([6b725c6](https://github.com/terrylica/cc-skills/commit/6b725c6432105405eea5b9ca9ad3c2971cd5488a))
+
+Two needs of company mailboxes come together here. One bot alone may read the mail to a few public addresses that is closed to all others, and the sign-in of a company mailbox must not lie in a file on the disk.
+
+- A reader: an entry of its own in the standard gmail-routes.json names the visible-address lines that do not count for it ("reads_visible"), the entry whose sign-in it uses, and the folders it works in. It sees only conversations with those addresses, learns nothing about other mail, and every other rule counts for it.
+- "gmail check-list &lt;file>" checks a candidate for the private-address list alone, without mail, sign-in or network, and never prints an address.
+- On google-mcp, mail with a file under a new subject stays closed when its sender stands in a conversation that a visible-address line closes. "own_addresses" names the owner's own addresses, which do not count as such a sender.
+- "sign_in_from" takes a sign-in from a scope of the vault: asked once a run, three fixed names, kept in memory only, never a fallback to a file or to 1Password. "address" names the mailbox, and Google's answer is compared with it in every run.
+- "gmail auth" for such an account runs with a person at a terminal, hands the new values straight to the vault and proves them. When storing fails, it says that this is not certain, and it does not ask again.
+- For every account: a program stops before it reads the sign-in while a variable is set that prints requests, writes the memory to a file or switches off the check of Google's certificate; other programs are started without the sign-in's variables.
+- Limits: another program of the same user can ask the vault for the same scope; a bot started from the reader's folder gets the reader's mail; plus forms of an address need a line of their own; a reader checks mail with files in full in every run.
+- Install this version on every machine before writing the new settings: older versions refuse the whole file.
+
+Co-authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+
+* **tlg:** text from standard input, a send bound to its preview, one attachment through memory ([#93](https://github.com/terrylica/cc-skills/issues/93)) ([799f463](https://github.com/terrylica/cc-skills/commit/799f4638f5e8e271645c775ee64427ba16fb8e1c))
+
+A program that relays a few fixed requests from another computer to the owner's Telegram account must show the owner exactly what goes out before each send. For that, tg-cli needs a text that never stands in the process list, a send that is bound to its preview, and an attachment that never lies on the disk.
+
+- --stdin on send and send-file reads the text or caption from standard input, at most 64 KB, strict UTF-8, nothing trimmed.
+- --check sends nothing and prints the chat, the answered message, the final text with its links, the file's name and kind, and a sha256. --expect &lt;sha256> sends only if the same inputs give that value again.
+- A checked text is plain text: nothing is parsed, every link is listed or the text is refused, and invisible characters are refused.
+- send-file reads the file once, so the checked bytes are the uploaded bytes; files up to 50 MB arrive whole in the tests.
+- download &lt;chat> &lt;id> --stdout passes one attachment through memory, with the sender, the kind and the size checked first and a hard limit.
+- Exit 3 means that nothing was sent; exit 1 leaves that open.
+- Not tested against the real Telegram.
+
+Co-authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+
 # [36.9.0](https://github.com/terrylica/cc-skills/compare/v36.8.0...v36.9.0) (2026-12-29)
 
 
