@@ -328,15 +328,15 @@ describe("messages with attachments: Google's search answers for the hidden head
 });
 
 describe("speed and limits", () => {
-  test("a ten-message thread needs no reply-link search, and a second look asks only whether it changed", async () => {
+  test("a ten-message thread needs one search for all its reply links, and a second look asks only whether it changed", async () => {
     g.msgs = Array.from({ length: 10 }, (_, i) => ({ id: `m${i}`, refs: Array.from({ length: i }, (_x, j) => `<m${j}@mail.example.net>`).join(" ") }));
     const mailbox = open();
     expect(await verdict(BOSS, "t", mailbox)).toBe("clear");
-    expect([asked("search_threads"), asked("get_message"), asked("list_drafts"), units]).toEqual([0, 10, 2, 32]);
+    expect([asked("search_threads"), asked("get_message"), asked("list_drafts"), units]).toEqual([1, 10, 2, 42]);
     await mailbox.getMessage("m3");
-    expect(units).toBe(32);
+    expect(units).toBe(42);
     expect(await verdict(BOSS, "t", mailbox)).toBe("clear");
-    expect(units).toBe(43);
+    expect(units).toBe(53);
   });
 
   test("the day's count is shared by all programs, starts anew each Pacific day and stops before Google does", () => {

@@ -71,7 +71,7 @@ export const SEARCH_FINDS = {
 };
 export type SearchFinds = typeof SEARCH_FINDS;
 
-/** A message that Google's search does not find counts as not in the mailbox only when its answer is known to the search and at least this old. The live check measures the real delay. */
+/** A message that Google's search does not find counts as not in the mailbox only when its answers are at least this old and their conversation is found. Measured live on 2026-12-28: 1.3 seconds. */
 export const SEARCH_SAFE_DELAY_MS = 3_600_000;
 
 /** What is searched for an address or a domain: the phrase, on which a clear result rests, and every operator that could add a hit. */
@@ -188,11 +188,11 @@ export class McpMailbox {
   }
 
   /** Every thread a search finds, with the messages Google names. Complete, or it throws. */
-  async #search(q: string, view = "THREAD_VIEW_IDS_ONLY"): Promise<Array<{ id: string; messages: Json[] }>> {
+  async #search(q: string, view = "THREAD_VIEW_IDS_ONLY", narrowed = true): Promise<Array<{ id: string; messages: Json[] }>> {
     const out: Array<{ id: string; messages: Json[] }> = [];
     let pageToken = "";
     for (let page = 0; page < MAX_PAGES; page++) {
-      const r = await this.#ask("search_threads", { query: this.#query(q), pageSize: 50, includeTrash: true, view, ...(pageToken ? { pageToken } : {}) });
+      const r = await this.#ask("search_threads", { query: narrowed ? this.#query(q) : q, pageSize: 50, includeTrash: true, view, ...(pageToken ? { pageToken } : {}) });
       for (const t of objects(r.threads)) {
         if (!text(t.id)) throw new IncompleteAnswerError();
         out.push({ id: text(t.id), messages: objects(t.messages) });
@@ -352,12 +352,28 @@ export class McpMailbox {
     }
   }
 
-  /** A reply link: a message of this run is known without asking, and a search serves every thread. */
+  /**
+   * Messages in other conversations with the Message-ID of one that this thread answers and that is at hand: a
+   * second copy can have been delivered to a private address. One search asks for all links of the thread.
+   */
+  async #copiesElsewhere(threadId: string): Promise<Array<{ id: string; threadId: string }>> {
+    const links = [...new Set((this.#threads.get(threadId) ?? []).flatMap((m) => referencedIds(m.headers)))].filter((id) => this.#byRfcId.has(id));
+    const groups = Array.from({ length: Math.ceil(links.length / 20) }, (_, i) => links.slice(i * 20, i * 20 + 20));
+    const hits = await Promise.all(groups.map((g) => this.#search(`{${g.map((id) => `rfc822msgid:${id}`).join(" ")}}`, "THREAD_VIEW_METADATA_ONLY")));
+    return hits.flat().filter((t) => t.id !== threadId).flatMap((t) => {
+      if (t.messages.length === 0) throw new IncompleteAnswerError();
+      return t.messages.map((m) => ({ id: text(m.id), threadId: t.id }));
+    });
+  }
+
+  /** A reply link. One search about a Message-ID serves every thread, and a message of this run needs none of its own. */
   async #linked(rfcId: string, pageToken?: string, threadId = ""): Promise<unknown> {
+    if (/[{}()"]/.test(rfcId)) throw new IncompleteAnswerError(); // signs that mean something in a search: what it finds is no answer
     const known = this.#byRfcId.get(rfcId);
     if (known) {
-      this.#leadsTo.set(rfcId, new Set([known.threadId]));
-      return { messages: [{ id: known.id, threadId: known.threadId }] };
+      const messages = [{ id: known.id, threadId: known.threadId }, ...(await this.#copiesElsewhere(threadId))];
+      this.#leadsTo.set(rfcId, new Set(messages.map((m) => m.threadId)));
+      return { messages };
     }
     const r = await this.#ask("search_threads", { query: `rfc822msgid:${rfcId}`, pageSize: 50, includeTrash: true, view: "THREAD_VIEW_METADATA_ONLY", ...(pageToken ? { pageToken } : {}) });
     const messages = objects(r.threads).flatMap((t) => {
@@ -374,18 +390,20 @@ export class McpMailbox {
   }
 
   /**
-   * Whether every message of this thread that answers `rfcId` is old enough and found by the same kind of
-   * search, so that the message it answers would be found too. Another thread's answer proves nothing here.
+   * Whether the search would know the message `rfcId` by now, if the mailbox held it. A search names messages of
+   * the whole conversation, so a hit does not say which of them is indexed (live check, 2026-12-28). The age
+   * says it: EVERY message of this thread that answers `rfcId` has to be older than the safe delay by itself,
+   * and the search has to find the thread by it. Nothing vouches for another message, least of all for a draft.
    */
   async #searchKnowsAnswers(rfcId: string, threadId: string): Promise<boolean> {
-    const answers = (this.#threads.get(threadId) ?? []).filter((m) => !m.draftId && referencedIds(m.headers).includes(rfcId));
-    const known = answers.map(async (m) => {
+    const answers = (this.#threads.get(threadId) ?? []).filter((m) => referencedIds(m.headers).includes(rfcId));
+    const age = (m: Message) => (m.internalDate ? Date.now() - Number(m.internalDate) : Number.NaN);
+    if (answers.length === 0 || !answers.every((m) => !m.draftId && age(m) >= (this.#o.safeDelayMs ?? SEARCH_SAFE_DELAY_MS))) return false;
+    const found = answers.map(async (m) => {
       const own = headerOf(m.headers, "Message-ID").replace(/^<|>$/g, "");
-      if (!own || !m.internalDate || !(Date.now() - Number(m.internalDate) >= (this.#o.safeDelayMs ?? SEARCH_SAFE_DELAY_MS))) return false;
-      const r = await this.#ask("search_threads", { query: `rfc822msgid:${own}`, pageSize: 50, includeTrash: true, view: "THREAD_VIEW_METADATA_ONLY" });
-      return objects(r.threads).some((t) => t.id === threadId);
+      return own !== "" && (await this.#search(`rfc822msgid:${own}`, "THREAD_VIEW_IDS_ONLY", false)).some((t) => t.id === threadId);
     });
-    return answers.length > 0 && (await Promise.all(known)).every(Boolean);
+    return (await Promise.all(found)).every(Boolean);
   }
 
   // ── what a refused raw message hides ────────────────────────────────────────────────────────────

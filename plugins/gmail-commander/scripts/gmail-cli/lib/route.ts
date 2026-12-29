@@ -14,8 +14,8 @@
  */
 import { readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
-import { getTokensDir } from "./config.ts";
+import { join } from "node:path";
+import { getTokenPath } from "./config.ts";
 
 export const ROUTES = ["direct", "google-mcp"] as const;
 export type Route = (typeof ROUTES)[number];
@@ -26,9 +26,9 @@ export class RouteConfigError extends Error {}
 /** The names in the routes file: each is also the name of a sign-in file, so a path or odd sign is a mistake. */
 const PLAIN_NAME = /^[A-Za-z0-9_][A-Za-z0-9_.@+-]*$/;
 
-/** Whether two account names lead to one sign-in file: ./home and home, on a Mac also HOME and home, or a link. */
+/** Whether two account names lead to one sign-in file: ./home or /home and home, on a Mac also HOME and home, or a link. */
 function sameSignIn(a: string, b: string): boolean {
-  const [x, y] = [a, b].map((name) => resolve(getTokensDir(), `${name}.json`)) as [string, string];
+  const [x, y] = [getTokenPath(a), getTokenPath(b)];
   if (x.toLowerCase() === y.toLowerCase()) return true;
   try {
     return realpathSync(x) === realpathSync(y);

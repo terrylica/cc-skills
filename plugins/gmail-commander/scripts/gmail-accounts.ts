@@ -24,6 +24,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { getTokenPath } from "./gmail-cli/lib/config.ts";
 import { routeOf, type Route } from "./gmail-cli/lib/route.ts";
 
 const TOKENS_DIR = join(homedir(), ".claude", "tools", "gmail-tokens");
@@ -101,7 +102,7 @@ async function report(account: string): Promise<AccountReport> {
   try {
     route = routeOf(account);
     tok = JSON.parse(
-      readFileSync(join(TOKENS_DIR, `${account}.json`), "utf8"),
+      readFileSync(getTokenPath(account), "utf8"),
     ) as SavedToken;
   } catch (e) {
     return { account, status: "unreadable", error: (e as Error).message };

@@ -158,6 +158,7 @@ import {
   type PrivateAddresses,
   type ThreadSource,
 } from "./gmail-cli/lib/private-addresses.ts";
+import { getTokenPath } from "./gmail-cli/lib/config.ts";
 import { RouteCannotError, oldDraftStays, openMcpMailbox, type McpMailbox } from "./gmail-cli/lib/google-mcp.ts";
 import { RouteConfigError, routeOf } from "./gmail-cli/lib/route.ts";
 import { GITHUB_LOGIN, GITHUB_REPO_SLUG, prepareGithubLinks } from "./github-links.ts";
@@ -347,7 +348,7 @@ export async function loadDraftParts(
 const TOKENS_DIR = `${process.env.HOME}/.claude/tools/gmail-tokens`;
 
 export async function accessToken(account: string): Promise<string> {
-  const tok = await Bun.file(`${TOKENS_DIR}/${account}.json`).json();
+  const tok = await Bun.file(getTokenPath(account)).json();
   const app = await Bun.file(`${TOKENS_DIR}/${account}.app-credentials.json`).json().catch(() => ({}));
   const clientId = tok.client_id ?? app.client_id;
   const clientSecret = tok.client_secret ?? app.client_secret;

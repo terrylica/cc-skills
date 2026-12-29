@@ -94,6 +94,66 @@ test("3: an old answer does not vouch for another answer to the same message", a
   expect(await verdicts(BOSS, ["t1"])).toEqual(["unchecked"]);
 });
 
+const copy = (id: string, more: Partial<Msg> = {}): Msg => ({ id, thread: "t1", date: Date.now() - 7_200_000, refs: "<p@mail.example.net>", more: { "Message-ID": "<same@mail.example.net>" }, ...more });
+/** As seen live on 2026-12-28: a search names messages of the whole conversation, up to five, and not only its hits. */
+const namesConversations = () => {
+  g.mcp.change = (tool, a, r) =>
+    tool === "search_threads" && a.view !== "THREAD_VIEW_IDS_ONLY" && r.threads
+      ? { ...r, threads: r.threads.map((t: { id: string }) => ({ id: t.id, messages: g.msgs.filter((m) => m.thread === t.id).slice(0, 5).map((m) => ({ id: m.id })) })) }
+      : undefined;
+};
+test("3: an ordinary conversation, all older than an hour, whose first message is not in the mailbox, is shown", async () => {
+  namesConversations();
+  const ids = Array.from({ length: 8 }, (_, i) => `m${i}`);
+  const refs = (i: number) => ["gone", ...ids.slice(0, i)].map((id) => `<${id}@mail.example.net>`).join(" ");
+  g.msgs = ids.map((id, i) => ({ id, thread: "t1", date: Date.now() - (20 - i) * 3_700_000, refs: refs(i) }));
+  expect(await verdicts(BOSS, ["t1"])).toEqual(["clear"]);
+  // One new answer: hidden, but only until it is an hour old.
+  g.msgs[7]!.date = Date.now() - 3_500_000;
+  expect(await verdicts(BOSS, ["t1"])).toEqual(["unchecked"]);
+  g.msgs[7]!.date = Date.now() - 3_700_000;
+  expect(await verdicts(BOSS, ["t1"])).toEqual(["clear"]);
+  g.msgs[7]!.date = null; // received at an unknown time
+  expect(await verdicts(BOSS, ["t1"])).toEqual(["unchecked"]);
+  // Found, and private: then it counts, whatever the age.
+  g.msgs[7]!.date = Date.now() - 3_700_000;
+  g.msgs.push({ id: "gone", thread: "o", from: BOSS });
+  expect(await verdicts(BOSS, ["t1"])).toEqual(["private"]);
+});
+
+test("3: of two copies with one Message-ID, each has to be an hour old, and the search has to find the conversation", async () => {
+  namesConversations();
+  g.msgs = [copy("a"), copy("b", { date: Date.now() - 60_000 })];
+  expect(await verdicts(BOSS, ["t1"])).toEqual(["unchecked"]);
+  g.msgs = [copy("a"), copy("b")];
+  expect(await verdicts(BOSS, ["t1"])).toEqual(["clear"]);
+  g.mcp.indexed = () => false;
+  expect(await verdicts(BOSS, ["t1"])).toEqual(["unchecked"]);
+});
+
+test("3: an old answer does not vouch for a draft that answers the same missing message", async () => {
+  g.msgs = [copy("a")];
+  expect(await verdicts(BOSS, ["t1"], ALL)).toEqual(["clear"]);
+  g.drafts = [{ id: "r1", msg: copy("d", { more: {} }) }]; // an old draft, too
+  expect(await verdicts(BOSS, ["t1"], ALL)).toEqual(["unchecked"]);
+  g.mcp.change = (tool, a) => (tool === "search_threads" && a.query === "rfc822msgid:d@mail.example.net" ? { threads: [{ id: "t1", messages: [{ id: "d" }] }] } : undefined);
+  expect(await verdicts(BOSS, ["t1"], ALL)).toEqual(["unchecked"]); // not even when a search names the draft
+  delete g.mcp.change;
+  g.msgs.push({ id: "p", thread: "o" }); // once the message it answers is found, the draft hides nothing
+  expect(await verdicts(BOSS, ["t1"], ALL)).toEqual(["clear"]);
+});
+
+test("3: another copy of the answered message is looked for, although one copy is at hand", async () => {
+  const mail = (id: string): Msg[] => [{ id: "p1", thread: "t1", more: { "Message-ID": id } }, { id: "a", thread: "t1", refs: id }, { id: "p2", thread: "o", more: { "Message-ID": id } }];
+  g.msgs = mail("<same@mail.example.net>");
+  expect(await verdicts(BOSS, ["t1"])).toEqual(["clear"]);
+  g.msgs[2]!.cc = BOSS;
+  expect(await verdicts(BOSS, ["t1"])).toEqual(["private"]);
+  // Braces group words in a search, so a search for such an id proves nothing.
+  g.msgs = mail("<{same}@mail.example.net>");
+  expect(await verdicts(BOSS, ["t1"])).toEqual(["unchecked"]);
+});
+
 const OWNERS_KIND = `${BOSS} before 2026-12-01T00:00:00Z\nno-ai-domain corp.example`;
 const before = { id: "p", thread: "o", from: BOSS, date: Date.parse("2026-11-20T12:00:00Z") };
 const pdf = (over: Partial<Msg>): Msg => ({ id: "f", files: [file], more: { "Delivered-To": "me@example.net", References: "<p@mail.example.net>" }, ...over });
@@ -122,7 +182,7 @@ test("5: only an account on Google's route needs a plain name; any other is as b
     const folder = getTokensDir();
     const names = ["my office", "büro", "./office", "OFFICE", "other", "home2"];
     expect(names.map((n) => [n, routeOf(n)])).toEqual(names.map((n) => [n, "direct"]));
-    for (const n of ["./home", "x/../home", "HOME", `../${relative(join(folder, ".."), folder)}/Home`]) expect(() => routeOf(n)).toThrow();
+    for (const n of ["./home", "x/../home", "HOME", `../${relative(join(folder, ".."), folder)}/Home`, "/home", "//home", "/./HOME"]) expect(() => routeOf(n)).toThrow();
     for (const bad of ['{"my home":"google-mcp"}', '{"./home":"direct"}', '{"home":"google-mcp","Home":"direct"}', '{"home":"direct","HOME":"direct"}']) {
       set(bad);
       expect(() => routeOf("other")).toThrow();

@@ -10,7 +10,7 @@ From 1 February 2027 Google's [Workspace AI Tools Addendum](https://workspace.go
 { "my-personal-account": "google-mcp" }
 ```
 
-An account the file does not name keeps the direct route. A file that cannot be read or holds another value stops every program (exit 1). The programs never infer a route. The file names an account by letters, digits and `_ . @ + -` only, and never twice with other capitals. Another way to write an account that uses `google-mcp`, such as `./home` or `HOME`, is refused, because it would reach the same sign-in without its route. An account the file does not name works as if there were no file, whatever its name. `GMAIL_ROUTES_FILE` names another file; a deployment that calls the CLI needs one too. `attribution-parse.ts --token-cmd` does not know whose token it has, so it asks for `--account` as soon as any account uses `google-mcp`.
+An account the file does not name keeps the direct route. A file that cannot be read or holds another value stops every program (exit 1). The programs never infer a route. The file names an account by letters, digits and `_ . @ + -` only, and never twice with other capitals. Another way to write an account that uses `google-mcp`, such as `./home`, `/home` or `HOME`, is refused, because it would reach the same sign-in without its route. An account the file does not name works as if there were no file, whatever its name. `GMAIL_ROUTES_FILE` names another file; a deployment that calls the CLI needs one too. `attribution-parse.ts --token-cmd` does not know whose token it has, so it asks for `--account` as soon as any account uses `google-mcp`.
 
 An account on `google-mcp` needs a sign-in from an OAuth client marked "Use this client for an AI-powered agent"; Google answers any other with HTTP 401. The [personal setup page](https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=desktop&isAgent=true) creates one. The scopes stay `gmail.readonly` and `gmail.compose`.
 
@@ -29,7 +29,7 @@ The private-address rules are not copied. `ThreadSource` has two optional steps 
 
 - `get_message` RAW gives the whole message, so its headers and text go through the shared rules. What is shown is the copy that was checked.
 - **Complete, and the same at the end.** Drafts are listed before the thread is read, and the thread and the drafts are asked for once more at the end. The ids must be the same both times and `messageCount` must be exactly their number. So a message Google holds back shows, and so does one that arrives, or a draft that comes or goes, during the check. Any `omittedContent` anywhere in an answer leaves the thread unchecked.
-- A reply link to a message of the same run needs no search. One that Google does not find counts as not in the mailbox only when every message of the judged thread that answers it is found by the same kind of search and is at least `SEARCH_SAFE_DELAY_MS` old (one hour). An answer in another thread proves nothing. Otherwise the thread is unchecked.
+- For the reply links to messages of the same run, one search per conversation looks for other copies of those messages, because a copy can have gone to a private address. A link with braces, parentheses or quotes in it cannot be searched for reliably, so it leaves the thread unchecked. One that Google does not find counts as not in the mailbox only when every message of the judged thread that answers it is at least `SEARCH_SAFE_DELAY_MS` old (one hour) by its `internalDate`, and the search finds the thread by it. A search names messages of the whole conversation, so a hit alone does not say which one is indexed; the age does, because the measured delay was 1.3 seconds. An answer in another thread or a draft proves nothing. A conversation whose messages are all older than an hour is shown. Otherwise the thread is unchecked.
 
 ### Messages with attachments: hidden until proved
 
@@ -54,6 +54,7 @@ File content is never fetched, so an address that stands only inside a file is f
 | attachments unproved | agents cannot show or answer a conversation with an attachment, inline image or invitation: exit 7, or a count in a list |
 | drafts with files | `gmail drafts` leaves them out, and a conversation that holds one is not shown until the draft is sent or deleted |
 | search delay | an answer younger than an hour whose older message is not in the mailbox is left out until the hour is over |
+| drafts of an answer | when the draft names an older message that is not in the mailbox, its conversation is left out until the draft is sent or deleted |
 | nothing may change during the check | a conversation in which mail or a draft arrives at that moment is left out; the next try shows it |
 | domain instead of a tagged form, once proved | mail with attachments from or to anyone at a listed address's domain is left out |
 
@@ -73,7 +74,7 @@ Google offers no way to change a draft only if nobody else has just changed it, 
 
 ## Limits
 
-Google allows 5,000 requests a day per Cloud project and counts a search or a draft listing as 10. Every program adds to one count per account in `~/.claude/tools/gmail-mcp-usage/` before it asks, and stops at 4,900 with a sentence of its own. Looking at a thread again at the end costs one request, and the drafts ten, shared by the threads that end at the same time: a ten-message thread counts 32. Two accounts that share a Cloud project share Google's limit but not this count. Within a run, requests wait for Google's per-minute limit.
+Google allows 5,000 requests a day per Cloud project and counts a search or a draft listing as 10. Every program adds to one count per account in `~/.claude/tools/gmail-mcp-usage/` before it asks, and stops at 4,900 with a sentence of its own. Looking at a thread again at the end costs one request, and the drafts ten, shared by the threads that end at the same time: a ten-message thread counts 42. When an older message is not in the mailbox, each message that answers it costs a search of 10 more. Two accounts that share a Cloud project share Google's limit but not this count. Within a run, requests wait for Google's per-minute limit.
 
 ## The live check
 
@@ -85,6 +86,24 @@ bun test-mailbox-sign-in.ts --client <downloaded.json> --mailbox <address> -- bu
 ```
 
 It stores one message with an attachment for each header place and each written form, and prints a table of what the phrase search finds. It also measures how long new mail stays unknown to the search and compares that with `SEARCH_SAFE_DELAY_MS`, and it says whether a search names only the messages it found, and whether `internalDate` is there. It ends with exit 0 only when everything is proved, with exit 1 and a list when something is not. The line `SEARCH_FINDS as proved` is what may be copied into `google-mcp.ts`, in a pull request of its own with the output as evidence. It moves only the exact messages it stored to Trash. It makes, lists and reads no draft, because Google does not name the message behind a new one. So two things rest on the live run of 28 December and are not measured again: that a stored reply draft's link could not be confirmed, and that drafts are in `messageCount`. If the second were wrong, conversations with a draft would stay hidden.
+
+### Result of 28 December 2026
+
+Run at `38e0ddd6` with 57 stored messages and 207 counted requests; exit 1, because not everything is proved. Everything was cleaned up, and all five verdicts of the route were as expected.
+
+| Header | Phrase search: as written, `owner+tag@`, by domain | Phrase search: dots at gmail.com |
+| --- | --- | --- |
+| From, To, Cc, Bcc | found | found |
+| Reply-To, X-Original-Sender, List-Id | found | not found |
+| Delivered-To | not found; the operators find it as written and as `owner+tag@` | not found, not by the operators either |
+| Sender, Return-Path, X-Original-To, X-Gm-Original-To, X-Forwarded-To, X-Forwarded-For, X-Original-From, Resent-From, Resent-To, Resent-Cc, Resent-Sender | not found | not found |
+
+- Search delay: 0.8 seconds by subject, 0.5 seconds more until a phrase found the addresses.
+- A search for one of a conversation's two messages names not only that one (`namesHitsOnly` is false).
+- A search for a Message-ID that stands in References finds nothing, as a phrase or with `header:`. So no search tells what a message answers.
+- `internalDate` is there. RAW of a message with an attachment is refused without a reason.
+
+`SEARCH_FINDS` stays empty: eleven header places are not found in any form, and Delivered-To not by a phrase.
 
 ## What to remove once the personal accounts are switched
 
