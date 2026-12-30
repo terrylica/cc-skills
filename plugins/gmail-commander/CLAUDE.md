@@ -110,7 +110,7 @@ The matching rules, the retry rule, complete answers, the tests and the reasons:
 
 ## Accounts, routes and limits: `gmail-routes.json`
 
-From 2027-02-01 Google's terms require agents on personal accounts to use Google's Gmail MCP server. `~/.claude/tools/gmail-routes.json` says for each account which route it takes, `direct` or `google-mcp`. An account that it does not name stays direct, and a file that cannot be understood stops every program. Never infer a route.
+From 2027-02-01 Google's terms require AI agents to use Google's Gmail MCP server, on personal and company accounts. The one exemption, and the owner's decision which accounts stay direct: [`docs/google-mcp-route.md`](./docs/google-mcp-route.md). `~/.claude/tools/gmail-routes.json` says for each account which route it takes, `direct` or `google-mcp`. An account that it does not name stays direct, and a file that cannot be understood stops every program. Never infer a route.
 
 | The account can have | What it does | Document |
 | --- | --- | --- |
@@ -124,7 +124,7 @@ From 2027-02-01 Google's terms require agents on personal accounts to use Google
 **For every agent that uses the tools:**
 
 - Never run `gmail approve` or `gmail auth` for the owner, and never answer Google's approval question.
-- No variable switches a setting off: `GMAIL_ROUTES_FILE` and `GMAIL_PRIVATE_ADDRESSES_FILE` only add a file.
+- No variable switches a protection off (labels, private addresses, drop list, folders): what the standard files close stays closed. The file that `GMAIL_ROUTES_FILE` names can choose an account's route and daily limit, and can close more.
 - Requests on `google-mcp` are dear (5,000 a day by default, a search counts 10).
 - On `google-mcp` drafts are only ever made, never changed or deleted.
 
