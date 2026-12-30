@@ -63,7 +63,6 @@
 //  substance. The spoke's threshold table mirrors these values — update both.
 // ────────────────────────────────────────────────────────────────────────
 
-import { plainShellCommands } from "./lib/plain-shell-commands.ts";
 import { extractFlagValue, extractFlagValues } from "./lib/shell-arg-extractor.ts";
 import { basename, walkShellInvocations } from "./lib/shell-command-invocation-walker.ts";
 import { lexShellCommands } from "./lib/shell-command-quote-aware-static-lexer.ts";
@@ -239,7 +238,7 @@ export function isEscapeReason(value: string | undefined): boolean {
 const SEMVER_ANYWHERE = /\bv?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?\b/;
 
 function classifyGhRelease(command: string): ReleaseCommandClassification {
-  const segment = firstLine(command.slice(Math.max(0, command.search(/\bgh\s+release\s+(?:create|edit)\b/))));
+  const segment = firstLine(command);
   // Notes may legitimately come from the tag message → measured on the tag path.
   if (extractFlagValue(command, ["--notes-from-tag"]).present) {
     return { isRelease: false };
@@ -263,8 +262,8 @@ function classifyGhRelease(command: string): ReleaseCommandClassification {
   return { isRelease: true, kind: "gh-release-notes", segment, notesAbsent: true };
 }
 
-function classifyGitTag(afterTag: string): ReleaseCommandClassification {
-  const segment = firstLine(`git tag${afterTag}`);
+function classifyGitTag(command: string, afterTag: string): ReleaseCommandClassification {
+  const segment = firstLine(command);
   const annotated =
     /(?:^|\s)(?:-a|-s|--annotate|--sign)(?=\s|$)/.test(afterTag) ||
     /(?:^|\s)(?:-m|--message|-F|--file)(?:=|\s)/.test(afterTag);
@@ -306,42 +305,10 @@ export function classifyReleaseCommand(command: string): ReleaseCommandClassific
   }
   const tagMatch = command.match(/\bgit\s+tag\b([\s\S]*)$/);
   if (!mentionOnly && tagMatch) {
-    return classifyGitTag(tagMatch[1]);
+    return classifyGitTag(command, tagMatch[1]);
   }
   // Names a release, runs none that can be seen, and could not be read to the end: say so.
   return reason ? semanticRelease : { isRelease: false };
-}
-
-/** Programs that run no text they are given. Whatever is not here makes a call judged whole, as before. */
-const PLAIN_PROGRAMS: ReadonlySet<string> = new Set(
-  "gh git orca cd echo printf cat tee head tail grep egrep fgrep rg sed cut tr wc sort uniq ls pwd date sleep mkdir cp mv rm touch test true false set unset export local".split(" "),
-);
-/** A call that starts with one of these was always let through whole, and still is unless it is plain. */
-const STARTS_AS_TEXT = /^\s*(?:#|(?:echo|printf)\s|(?:[ef]?grep|rg|ag|ack)\b)/i;
-
-/**
- * Every release and version tag to judge in a call. In a plain call each one is judged by its own words, so a message
- * or a note that names one is not a release, and a good first one does not cover a thin second one. Any other call is
- * judged whole by `classifyReleaseCommand`.
- */
-export function classifyReleaseCommands(command: string): ReleaseCommandClassification[] {
-  const plain = plainShellCommands(command, PLAIN_PROGRAMS);
-  const found: ReleaseCommandClassification[] = [];
-  // Orca runs text too, in a terminal; only its messages are text.
-  if (!plain || plain.some((c) => c.program === "orca" && c.args[0]?.value !== "orchestration")) {
-    if (!STARTS_AS_TEXT.test(command)) found.push(classifyReleaseCommand(command));
-    return found.filter((c) => c.isRelease);
-  }
-  for (const { program, args } of plain) {
-    // `git -C dir -c key=value tag …`: the subcommand is the first word that is neither an option nor its value.
-    const sub = program === "git" ? args.findIndex((w, i) => !w.value.startsWith("-") && !/^-[Cc]$/.test(args[i - 1]?.value ?? "")) : 0;
-    const [first, second] = args.slice(sub).map((w) => w.value);
-    const words = args.slice(sub + 1).map((w) => w.raw).join(" ");
-    if (/^(?:--help|-h)$/.test((program === "gh" ? args[2]?.value : second) ?? "")) continue;
-    if (program === "gh" && first === "release" && /^(?:create|edit)$/.test(second ?? "")) found.push(classifyGhRelease(`gh release ${words}`));
-    if (program === "git" && first === "tag") found.push(classifyGitTag(` ${words}`));
-  }
-  return found.filter((c) => c.isRelease);
 }
 
 // ────────────────────────────────────────────────────────────────────────

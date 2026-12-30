@@ -9,8 +9,8 @@ It refuses a command or a file that can start programs without end and freeze th
 | Form | What | Incident |
 | --- | --- | --- |
 | `self_copy` | A shell function that starts itself twice, the second time in the background | None on record. It stays because one such line is enough to fill the process table |
-| `endless_background` | An endless shell loop with a single `&` and no pause. The pause is `wait`, or a sleep of a second or more, as a command of its own inside the loop. In Python an endless loop that starts a program on the same line. In JavaScript `exec` in a loop, a program started by an endless loop without `await`, by a timer under a second, or by a function that calls itself | None on record. It was the one right refusal of the measured week (a test program) |
-| `credential_helper` | Two signs in one text: git's credential helper or askpass program, and `gh auth token` or `gh auth git-credential` within 500 characters, or anywhere in a file named `git-credential-*`. GitHub's own setting, `!gh auth git-credential` as the whole value, passes | 2026-01-12: a helper script fell back to gh, gh called git, git asked the helper again, until the Mac froze |
+| `endless_background` | An endless shell loop with a single `&` and no pause. The pause is `wait`, or a sleep of a plain number that makes a second or more, as a command of its own inside the loop; a variable is no pause. In Python an endless loop that starts a program on the same line. In JavaScript `exec` in a loop, a program started by an endless loop without `await`, by a timer under a second, or by a function that calls itself | None on record. It was the one right refusal of the measured week (a test program) |
+| `credential_helper` | Two signs in one text: git's credential helper or askpass program, and `gh auth token` or `gh auth git-credential`. A file named `git-credential-*` is the first sign by its name. GitHub's own setting, `!gh auth git-credential` as the whole value, passes | 2026-01-12: a helper script fell back to gh, gh called git, git asked the helper again, until the Mac froze |
 | `shell_start` | Two signs in one text: `.zshenv`, also as its chezmoi source, and a full `mise activate` or `proto activate`. Only `--shims` in the activation itself makes it safe | 2026-01-12: every new shell started programs, which started shells |
 
 Hooks that call the network (the other cause of 2026-01-12) are a design question, not a form a pattern can see: [HOOKS.md](../../../docs/HOOKS.md#network-calling-hooks-critical-warning). A `timeout` without `--foreground` has [its own guard](./plain-timeout-guard.md). Memory storms are bounded where they arise: [subprocess-resource-guard](./subprocess-resource-guard.md).
@@ -22,10 +22,12 @@ It searches the whole text of a call or a file for signs. It never works out wha
 So it also refuses text that only names a form, such as a commit message. Three things are left out:
 
 - a file that ends in `.md` or `.txt`, written with the Write or Edit tool;
-- a call that consists only of search and print programs (`grep`, `rg`, `head`, …);
+- a call that consists only of search and print programs (`grep`, `rg`, `head`, …) and writes no file;
 - for the two signs, a line that is a comment.
 
-A loop or function is read for 3,000 characters.
+A line that ends in a backslash is joined with the next one first. Loops and functions are read to their end, all of one text together up to 2 million characters. Past that, any later `&` is refused as a doubt.
+
+Because the two signs may stand anywhere, a long program that names git's credential helper in one place and `gh auth token` in another is refused too. In the measured week that would have been 2 calls.
 
 ## What went on 2026-12-30
 

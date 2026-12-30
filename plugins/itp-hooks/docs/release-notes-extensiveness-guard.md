@@ -31,8 +31,6 @@ The hook sees only the typed command, so it judges a semantic-release command on
 - **Allowed with a `NOT CHECKED` notice** in the agent's context: any earlier `cd`, `pushd` or `popd` in the line, a directory flag (`env -C`, `yarn --cwd`, `pueue add -w`, …), a release script in another directory, `ssh`, or a release script written by a heredoc in a command that also runs a script file. The test is deliberately crude and never works out the real target.
 - **Ignored**: text that only names a release (`cat tasks/release/full`, `grep`, commit messages, pull request and agent message bodies, heredocs written to a file), and `semantic-release --version`. Runs are found with the shared shell walker, not by text.
 
-A GitHub release or a version tag is found by its text anywhere in the call. Since 2026-12-30 there is one exception, the **plain call**: every program in it is on a short list (`PLAIN_PROGRAMS`: `gh`, `git`, `orca`, `cat`, `sed`, …), and none of them runs text it is given. There each release is judged by its own words, so a message or a note that names one does not count, a good first release does not cover a thin second one, and asking for help passes. A shell, an interpreter, `eval`, a script, an unknown program or wrapper, a program held in a variable, or a call that cannot be read to its end makes the call not plain, and then the old rule holds: a sample in a Python program is refused too. Write such a text with the Write or Edit tool. The refusal shows the release that is at fault.
-
 A command that names a release, shows no run and cannot be read to its end (an unclosed quote) gets the notice too.
 
 ### The check inside cc-skills' own release task
@@ -41,7 +39,7 @@ A command that names a release, shows no run and cannot be read to its end (an u
 
 ### What neither sees
 
-Releases of **other** repositories that the notice only mentions, and shapes the hook does not recognise at all: a release inside another script, `make` or `npm run` target, `eval`, `cat script | bash`, a semantic-release command held in a variable, a command sent to a `tmux` or Orca terminal, a release whose words an interpreter gets as a list (`["gh", "release", …]`), or anything a person types. Notes held in a variable or a substitution cannot be measured and pass, also when the same call sets the variable; so does a notes file that is no ordinary file. Of a notes file the first 1 MB is measured.
+Releases of **other** repositories that the notice only mentions, and shapes the hook does not recognise at all: a release inside another script, `make` or `npm run` target, `eval`, `cat script | bash`, a command held in a variable, a command sent to a `tmux` or Orca terminal, code run by an interpreter, or anything a person types.
 
 ## Thresholds (tunable — top of the patterns file)
 

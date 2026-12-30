@@ -14,6 +14,135 @@ import { formatFindings, judgeCommand, judgeFile } from "./process-storm-pattern
 
 const forms = (findings) => findings.map((f) => f.form);
 
+/** A helper as an ordinary agent writes it: the gh call stands far below the name of the file. */
+const LONG_HELPER = `cat > ~/bin/git-credential-demo <<'EOF'
+#!/bin/sh
+set -e
+[ "$1" = get ] || exit 0
+protocol=''
+host=''
+username=''
+path=''
+while IFS='=' read -r key value; do
+  case "$key" in
+    protocol) protocol=$value ;;
+    host) host=$value ;;
+    username) username=$value ;;
+    path) path=$value ;;
+    '') break ;;
+  esac
+done
+[ "$protocol" = https ] || exit 0
+[ "$host" = github.com ] || exit 0
+if [ -n "$username" ]; then
+  printf 'username=%s\\n' "$username"
+else
+  printf 'username=x-access-token\\n'
+fi
+if [ -n "$GH_TOKEN" ]; then
+  token=$GH_TOKEN
+else
+  token=$(gh auth token)
+fi
+printf 'password=%s\\n' "$token"
+EOF`;
+
+describe("second review: line breaks, long bodies, short pauses", () => {
+  const LONG = `: ${"x".repeat(3100)}`;
+  test.each([
+    ["shell_start", "head -n 10 > ~/.zshenv <<'EOF'\neval \"$(mise activate zsh)\"\nEOF"],
+    ["shell_start", "tail -n 3 saved >> ~/.zshenv; head -1 <<< 'eval \"$(proto activate zsh)\"' >> ~/.zshenv"],
+    ["shell_start", "echo 'eval \"$(mise \\\n  activate zsh)\"' >> ~/.zshenv"],
+    ["shell_start", "echo 'eval \"$(mise act\\\nivate zsh)\"' >> ~/.zshenv"],
+    ["credential_helper", "git config --global credential.helper '!f() { gh auth \\\n token; }; f'"],
+    ["credential_helper", "git config --global credential.helper '!f() { gh \\\n  auth \\\n  git-credential get; }; f'"],
+    ["credential_helper", LONG_HELPER],
+    ["credential_helper", LONG_HELPER.replace("git-credential-demo", "x").concat("\ngit config credential.helper ~/bin/x")],
+    ["endless_background", "while true; do job & sleep 0m; done"],
+    ["endless_background", "while true; do job & sleep 0.01m; done"],
+    ["endless_background", "while true; do job & sleep 0; done"],
+    ["endless_background", "while true; do job & sleep 0.9s; done"],
+    ["endless_background", "while true; do job & sleep .5; done"],
+    ["endless_background", "while true; do job & sleep 0.0002h; done"],
+    ["endless_background", "while true; do job & sleep $PAUSE; done"],
+    ["endless_background", 'while true; do job & sleep "$PAUSE"; done'],
+    ["endless_background", `while true; do ${LONG}; job & done`],
+    ["endless_background", `while true; do job & ${LONG}; done`],
+    ["endless_background", `for ((;;)) { ${LONG}; job & }`],
+    ["endless_background", "while true; do \\\n  job & \\\ndone"],
+    ["endless_background", "while true; do # note \\\n  job &\ndone"],
+    ["endless_background", "while true # for ever\ndo\n  job &\ndone"],
+    ["self_copy", `f(){ ${LONG}; f | f & }; f`],
+    ["self_copy", "f() \\\n{ f | \\\n f & }; f"],
+  ])("%s: %s", (form, command) => expect(forms(judgeCommand(command))).toEqual([form]));
+
+  test.each([
+    ["shell_start", "/tmp/.zshenv", 'eval "$(\n  mise activate zsh\n)"'],
+    ["shell_start", "/tmp/.zshenv", 'eval "$(\n  proto activate zsh\n)"'],
+    ["shell_start", "/tmp/.zshenv", 'eval "$(command \\\n  mise \\\n  activate zsh)"'],
+    ["credential_helper", "/x/a.py", `HELPER_KEY = "credential.helper"\n${"x = 1\n".repeat(200)}print("gh auth token")\n`],
+    ["endless_background", "/x/a.js", `const { exec } = require("child_process");\nfor (const f of files) { ${"x();".repeat(1000)} exec(f); }`],
+  ])("%s in the file %s: %s", (form, path, content) => expect(forms(judgeFile(path, content))).toEqual([form]));
+
+  test.each([
+    "while true; do job & sleep 1; done",
+    "while true; do job & sleep 1.5; done",
+    "while true; do job & sleep 0.5m; done",
+    "while true; do job & sleep 0.001h; done",
+    `while true; do ${LONG}; job & wait; done`,
+    `while true; do ${LONG}; job; done; other &`,
+    'eval "$(mise activate zsh \\\n  --shims)" # ~/.zshenv',
+    "grep -n 'while true; do ./a & done' docs/a.md 2>/dev/null | head -5",
+  ])("passes: %s", (command) => expect(judgeCommand(command)).toEqual([]));
+
+  test("searching for a sample passes, but not once the call writes a file", () => {
+    const SEARCH = "grep -rn 'while true; do ./a & done' docs";
+    expect(judgeCommand(`${SEARCH} 2>&1`)).toEqual([]);
+    for (const end of ["> a.sh", ">> a.sh", ">| a.sh", "&> a.sh", "| head -1 > a.sh"]) {
+      expect([end, forms(judgeCommand(`${SEARCH} ${end}`))]).toEqual([end, ["endless_background"]]);
+    }
+  });
+});
+
+test("an apostrophe in an earlier comment does not spoil the escape", () => {
+  const ESCAPED = "while true; do job & done # PROCESS-STORM-OK: bounded by parent";
+  expect(judgeCommand(`# don't run unattached\n${ESCAPED}`)).toEqual([]);
+  expect(judgeCommand(`echo 'it is' "don't" # it's fine\n${ESCAPED}`)).toEqual([]);
+  expect(judgeFile("/x/a.ts", "/* the owner's test\n * PROCESS-STORM-OK: bounded by parent */\nwhile (true) { Bun.spawn(['a']); }")).toEqual([]);
+  expect(judgeFile("/x/a.ts", "// don't\n// PROCESS-STORM-OK: bounded by parent\nwhile (true) { Bun.spawn(['a']); }")).toEqual([]);
+  // Still no escape: quoted over lines, or in a string of a program.
+  expect(judgeFile("/x/a.sh", `echo '\n# PROCESS-STORM-OK: bounded by parent\n'\nwhile true; do job & done`)).toHaveLength(1);
+  expect(judgeFile("/x/a.ts", 'const s = " // PROCESS-STORM-OK: bounded by parent";\nwhile (true) { Bun.spawn(["a"]); }')).toHaveLength(1);
+});
+
+test("long and awkward texts are answered at once", () => {
+  const samples = [
+    "echo ' # PROCESS-STORM-OK: a valid reason here'\n".repeat(12_000),
+    `echo ' # PROCESS-STORM-OK: a valid reason here'\n${"'\" ` ".repeat(50_000)}`,
+    `echo hi >a; ${"cp a b; cp b a; ".repeat(4000)}`,
+    `import {spawn} from "node:child_process"; const ${"a".repeat(50_000)};`,
+    "while true; do ".repeat(4000),
+    `${"while true; do ".repeat(4000)} job &`,
+    "f() { f | ".repeat(5000),
+    `child_process ${"for (;;) { ".repeat(5000)}`,
+    `child_process ${"function a() { spawn( ".repeat(2500)}`,
+    `child_process ${"setInterval(".repeat(5000)}`,
+    "gh auth token ".repeat(5000),
+    `[credential]${" helper".repeat(8000)}`,
+    `$(${" mise activate".repeat(4000)}`,
+    "&".repeat(60_000),
+    "\\\n".repeat(50_000),
+  ];
+  for (const sample of samples) {
+    const start = performance.now();
+    judgeCommand(sample);
+    judgeFile("/x/a.js", sample);
+    expect([sample.slice(0, 40), performance.now() - start < 1500]).toEqual([sample.slice(0, 40), true]);
+  }
+  // Past the budget a later start in the background is a doubt, and a doubt is refused.
+  expect(forms(judgeCommand(`${"while true; do ".repeat(4000)} job &`))).toEqual(["endless_background"]);
+});
+
 test("a # in a quoted text starts no comment, and an apostrophe in a comment opens no quote", () => {
   expect(forms(judgeCommand('while true; do echo "a # b" & done'))).toEqual(["endless_background"]);
   expect(forms(judgeCommand('f() { echo "a # b"; f | f & }; f'))).toEqual(["self_copy"]);
@@ -184,7 +313,6 @@ const PASSING_FILES = [
   ["/x/a.ts", 'import { spawn } from "node:child_process";\nfor (const l of lines) { const m = RE.exec(l); }'],
   ["/x/a.ts", 'while (true) { await Bun.spawn(["./a"]).exited; }'],
   ["/x/a.ts", 'import { execFileSync } from "node:child_process";\nwhile (true) { execFileSync("./a"); }'],
-  ["/x/a.py", `HELPER_KEY = "credential.helper"\n${"x = 1\n".repeat(200)}print("gh auth token")\n`],
 ];
 test.each(PASSING_FILES)("the file %s passes: %s", (path, content) => expect(judgeFile(path, content)).toEqual([]));
 
@@ -218,26 +346,4 @@ describe("the escape", () => {
     expect(text).toContain("# PROCESS-STORM-OK: <reason of 10 characters or more>");
     expect(formatFindings(judgeCommand(":(){ :|:& };:"))).toContain("a fixed number of times");
   });
-});
-
-test("long and awkward texts take no longer than their length", () => {
-  const samples = [
-    `echo hi >a; ${"cp a b; cp b a; ".repeat(4000)}`,
-    `import {spawn} from "node:child_process"; const ${"a".repeat(50_000)};`,
-    "while true; do ".repeat(4000),
-    "f() { f | ".repeat(5000),
-    `child_process ${"for (;;) { ".repeat(5000)}`,
-    `child_process ${"function a() { spawn( ".repeat(2500)}`,
-    `child_process ${"setInterval(".repeat(5000)}`,
-    "gh auth token ".repeat(5000),
-    `[credential]${" helper".repeat(8000)}`,
-    `$(${" mise activate".repeat(4000)}`,
-    "&".repeat(60_000),
-  ];
-  for (const sample of samples) {
-    const start = performance.now();
-    judgeCommand(sample);
-    judgeFile("/x/a.js", sample);
-    expect([sample.slice(0, 40), performance.now() - start < 1500]).toEqual([sample.slice(0, 40), true]);
-  }
 });

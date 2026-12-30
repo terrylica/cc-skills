@@ -26,7 +26,7 @@ function makeRepo(body: string, tag: string | null = "v1.0.0"): string {
     cpSync(join(ROOT, path), join(dir, path), { recursive: true });
   }
   const hooks = "plugins/itp-hooks/hooks";
-  for (const file of ["release-notes-extensiveness-patterns.ts", "lib/plain-shell-commands.ts", "lib/shell-arg-extractor.ts", "lib/shell-command-invocation-walker.ts", "lib/shell-command-quote-aware-static-lexer.ts"]) {
+  for (const file of ["release-notes-extensiveness-patterns.ts", "lib/shell-arg-extractor.ts", "lib/shell-command-invocation-walker.ts", "lib/shell-command-quote-aware-static-lexer.ts"]) {
     cpSync(join(ROOT, hooks, file), join(dir, hooks, file));
   }
   const stub = (path: string, name: string) => {

@@ -6,17 +6,11 @@
  * text of a call or a file for signs and never works out what the text does: no variable, copy, link or pipe is
  * followed. So it also refuses text that only names a form. What went and why: ../docs/process-storm-guard.md.
  *
- * Every repetition in a pattern has a bound, so the time grows with the length of the text and not faster.
+ * Repetitions in a pattern are bounded, and bodies are read within a budget, so a long text cannot hold up the hook.
  */
 
 import { hasFileWideEscapeHatchMarkerInContent } from "./lib/escape-hatch-marker-detection-iter107.ts";
-import { plainShellCommands } from "./lib/plain-shell-commands.ts";
-
-const MARKER = {
-  markerNameTokenIncludingSuffix: "PROCESS-STORM-OK",
-  caseSensitivityMode: "CASE_INSENSITIVE",
-  requireMinimumReasonCharacterCountAfterColonOrZeroForOptional: 10,
-};
+import { lexShellCommands } from "./lib/shell-command-quote-aware-static-lexer.ts";
 
 /** Why each form is refused, and what to do instead. Shown in the message. */
 export const FORMS = {
@@ -26,59 +20,80 @@ export const FORMS = {
   shell_start: "full activation in .zshenv starts programs for every new shell, also for the ones it starts itself (2026-01-12); keep it in .zshrc, only shims belong in .zshenv",
 };
 
-/** How far a loop or function body is read. */
-const REACH = 3000;
-
 /** A single `&` that sends a command to the background: not `&&`, `|&`, `>&2`, `&>` or C's `&name`. */
 const BACKGROUND = /(?<![&|<>\\])&(?=[\s;)"'`}]|$)/;
 
+/** A line that ends in a backslash goes on in the next one; a comment does not. */
+const joinLines = (text) => text.replace(/((?:^|\s)#[^\n]*)|\\\n/g, "$1");
 /** Quoted texts are stepped over: a `#` in them starts no comment. */
 const withoutComments = (text) => text.replace(/('[^']*'|"(?:\\.|[^"\\])*")|(^|\s)#[^\n]*/g, "$1$2");
 const withoutQuotes = (text) => text.replace(/'[^']*'|"(?:\\.|[^"\\])*"/g, "''");
 
-// ── self_copy ────────────────────────────────────────────────────────────────
+/** All bodies of one text together are read up to this many characters. Past it a later `&` is a doubt, so it is refused. */
+const BUDGET = 2_000_000;
 
-const FUNCTION = /(?:^|[\s;&|{('"`])(?:function\s{1,9}([\w:.-]{1,80})\s{0,9}(?:\(\s{0,9}\))?|([\w:.-]{1,80})\s{0,9}\(\s{0,9}\))\s{0,9}\{/g;
-
-/** A function that starts itself twice, the second time in the background. Its name as an argument or a path is no start. */
-function selfCopy(text) {
-  for (const m of text.matchAll(FUNCTION)) {
+/** The first body behind a match of `heads` that has the form. `end` finds where a body stops, `hasForm` looks at it. */
+function firstBody(text, heads, end, hasForm) {
+  let left = BUDGET;
+  for (const m of text.matchAll(heads)) {
     const from = m.index + m[0].length;
-    const name = (m[1] ?? m[2]).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const [body] = withoutComments(text.slice(from, from + REACH).replace(/\$\{[^{}]{0,200}\}/g, "$x")).split("}", 1);
-    const start = `(?:^|[;&|(\\n]|\\b(?:do|then|else|command|exec|env|nohup|time)\\s)\\s{0,99}(?:\\w{1,80}=\\S{0,200}\\s{1,9})?["']?${name}(?![\\w:/.-])`;
-    const fromSecond = body.split(new RegExp(start)).slice(2);
-    if (fromSecond.some((rest) => BACKGROUND.test(rest.split(/[;\n]/, 1)[0]))) return `${m[0]}${body}`;
+    if (left <= 0) return BACKGROUND.test(text.slice(from)) ? `${m[0]} …` : undefined;
+    const body = text.slice(from, end(text, from, m));
+    left -= body.length + 1;
+    if (hasForm(body, m)) return m[0] + body.slice(0, 200);
   }
   return undefined;
 }
+const nextBrace = (text, from) => {
+  const at = text.indexOf("}", from);
+  return at < 0 ? text.length : at;
+};
+
+// ── self_copy ────────────────────────────────────────────────────────────────
+
+const FUNCTION = /(?:^|[\s;&|{('"`])(?:function\s{1,99}([\w:.-]{1,80})\s{0,99}(?:\(\s{0,9}\))?|([\w:.-]{1,80})\s{0,9}\(\s{0,9}\))\s{0,99}\{/g;
+
+/** A function that starts itself twice, the second time in the background. Its name as an argument or a path is no start. */
+const selfCopy = (text) =>
+  firstBody(text.replace(/\$\{[^{}]{0,200}\}/g, "$x"), FUNCTION, nextBrace, (body, m) => {
+    const name = (m[1] ?? m[2]).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const start = `(?:^|[;&|(\\n]|\\b(?:do|then|else|command|exec|env|nohup|time)\\s)\\s{0,99}(?:\\w{1,80}=\\S{0,200}\\s{1,9})?["']?${name}(?![\\w:/.-])`;
+    const fromSecond = withoutComments(body).split(new RegExp(start)).slice(2);
+    return fromSecond.some((rest) => BACKGROUND.test(rest.split(/[;\n]/, 1)[0]));
+  });
 
 // ── endless_background ───────────────────────────────────────────────────────
 
-const ENDLESS_SHELL = /\b(?:(?:while\s{1,9}(?:true|:|\[\s{0,9}1\s{0,9}\]|\(\(\s{0,9}1\s{0,9}\)\))|until\s{1,9}(?:false|!\s{1,9}(?:true|:)|\(\(\s{0,9}0\s{0,9}\)\)|\[\s{1,9}1\s{1,9}(?:=|==|-eq)\s{1,9}0\s{1,9}\]))\s{0,9}[;\n]\s{0,99}do\b|for\s{0,9}\(\(\s{0,9};\s{0,9};\s{0,9}\)\)\s{0,9};?\s{0,99}(?:do\b|\{))/gi;
+const ENDLESS_SHELL = /\b(?:(?:while\s{1,99}(?:true|:|\[\s{0,9}1\s{0,9}\]|\(\(\s{0,9}1\s{0,9}\)\))|until\s{1,99}(?:false|!\s{1,9}(?:true|:)|\(\(\s{0,9}0\s{0,9}\)\)|\[\s{1,9}1\s{1,9}(?:=|==|-eq)\s{1,9}0\s{1,9}\]))[ \t]{0,99}(?:#[^\n]{0,500})?[;\n]\s{0,99}do\b|for\s{0,9}\(\(\s{0,9};\s{0,9};\s{0,9}\)\)\s{0,9};?\s{0,99}(?:do\b|\{))/gi;
 
-/** `wait`, or a sleep of a second or more, as a command of its own that is not in the background. */
-const PAUSE = /(?:^|[;\n]|(?<!&)&)[ \t]{0,99}(?:wait(?:[ \t][^;&|\n]*)?|sleep[ \t]{1,9}(?:[1-9]\d*(?:\.\d+)?s?|\d*\.?\d+[mhd]))[ \t]{0,99}(?=;|&&|\|\||\n|\}|$)/;
+const COMMAND_START = "(?:^|[;\\n]|(?<!&)&)[ \\t]{0,99}";
+const COMMAND_END = "[ \\t]{0,99}(?=;|&&|\\|\\||\\n|\\}|$)";
+const WAIT = new RegExp(`${COMMAND_START}wait(?:[ \\t][^;&|\\n]*)?${COMMAND_END}`);
+const SLEEP = new RegExp(`${COMMAND_START}sleep[ \\t]{1,9}(\\d{1,9}(?:\\.\\d{1,9})?|\\.\\d{1,9})([smhd]?)${COMMAND_END}`, "g");
+const SECONDS = { "": 1, s: 1, m: 60, h: 3600, d: 86_400 };
 
-/** The loop body that starts at `from`, up to the `done` or the brace that closes it. */
-function loopBody(text, from, opensWithBrace) {
-  const rest = text.slice(from, from + REACH);
-  if (opensWithBrace) return rest.split("}", 1)[0];
+/** `wait`, or a sleep of a plain number that makes a second or more, as a command of its own, not in the background. */
+function pauses(body) {
+  const code = withoutQuotes(body);
+  return WAIT.test(code) || Array.from(code.matchAll(SLEEP)).some((m) => Number(m[1]) * SECONDS[m[2]] >= 1);
+}
+
+/** A loop ends at the `done` that closes it, or at the brace of `for ((;;)) { … }`. */
+function loopEnd(text, from, m) {
+  if (m[0].endsWith("{")) return nextBrace(text, from);
   let depth = 1;
-  for (const m of rest.matchAll(/([;&|\n]|\b(?:do|then|else))\s{0,99}(do|done)\b/g)) {
-    depth += m[2] === "do" ? 1 : -1;
-    if (depth === 0) return rest.slice(0, m.index + m[1].length);
+  for (const word of text.slice(from).matchAll(/([;&|\n]|\b(?:do|then|else))\s{0,99}(do|done)\b/g)) {
+    depth += word[2] === "do" ? 1 : -1;
+    if (depth === 0) return from + word.index + word[1].length;
   }
-  return rest;
+  return text.length;
 }
 
-function endlessShellLoop(text) {
-  for (const m of text.matchAll(ENDLESS_SHELL)) {
-    const body = withoutComments(loopBody(text, m.index + m[0].length, m[0].endsWith("{")));
-    if (BACKGROUND.test(body) && !PAUSE.test(withoutQuotes(body))) return `${m[0]}${body}`;
-  }
-  return undefined;
-}
+const endlessShellLoop = (text) =>
+  firstBody(text, ENDLESS_SHELL, loopEnd, (body) => {
+    const code = withoutComments(body);
+    return BACKGROUND.test(code) && !pauses(code);
+  });
 
 /** Python, as before: an endless loop that starts a program on the same line. */
 const ENDLESS_PYTHON = /while\s{1,9}True\s{0,9}:[^#\n]{0,500}(?:subprocess\.(?:Popen|run|call)|os\.(?:system|popen))/i;
@@ -93,16 +108,16 @@ function javaScriptLoop(text) {
   const imported = /\b(\w{1,80})\s{0,9}=\s{0,9}require\(\s{0,9}["'](?:node:)?child_process|\bimport\s{1,9}(?:\*\s{0,9}as\s{1,9})?(\w{1,80})\s{1,9}from\s{1,9}["'](?:node:)?child_process/g;
   const names = Array.from(text.matchAll(imported), (m) => m[1] ?? m[2]);
   const owner = `(?:\\b(?:${["Bun", "child_process", ...names].join("|")})(?:["']\\s{0,9}\\))?\\.|(?<![\\w.$]))`;
-  const call = (kinds) => `${owner}(?:${kinds})\\s{0,9}\\(`;
-  const any = call("exec(?:File)?|spawn|fork");
-  const inside = `[^}]{0,${REACH}}?`;
-  const forms = [
-    `\\b(?:while|for)\\s{0,9}\\([^)]{0,500}\\)[^{]{0,200}\\{${inside}${call("exec(?:File)?")}`,
-    `\\b(?:while\\s{0,9}\\(\\s{0,9}(?:true|1|!0)\\s{0,9}\\)|for\\s{0,9}\\(\\s{0,9};\\s{0,9};\\s{0,9}\\))(?:(?!\\bawait\\b)[^}]){0,${REACH}}?${any}`,
-    `\\bsetInterval\\s{0,9}\\([^\\n]{0,500}?${any}[^\\n]{0,500}?,\\s{0,9}\\d{1,3}\\s{0,9}\\)`,
-    `\\bfunction\\s{1,9}(\\w{1,80})[^{]{0,200}\\{${inside}${any}${inside}\\b\\1\\s{0,9}\\(\\s{0,9}\\)`,
-  ];
-  return text.match(new RegExp(forms.join("|")))?.[0];
+  const execCall = new RegExp(`${owner}exec(?:File)?\\s{0,9}\\(`);
+  const anyCall = new RegExp(`${owner}(?:exec(?:File)?|spawn|fork)\\s{0,9}\\(`);
+  const timer = new RegExp(`\\bsetInterval\\s{0,9}\\([^\\n]{0,500}?${anyCall.source}[^\\n]{0,500}?,\\s{0,9}\\d{1,3}\\s{0,9}\\)`);
+  const heads = /\b(?:(?:while|for)\s{0,99}\(([^)]{0,500})\)|function\s{1,99}(\w{1,80}))[^{;]{0,200}\{/g;
+  const found = firstBody(text, heads, nextBrace, (body, [, condition, name]) => {
+    if (name) return new RegExp(`\\b${name}\\s{0,9}\\(\\s{0,9}\\)`).test(body.split(anyCall).slice(1).join(" "));
+    const endless = /^\s*(?:true|1|!0|;\s*;)\s*$/.test(condition);
+    return execCall.test(body) || (endless && !/\bawait\b/.test(body) && anyCall.test(body));
+  });
+  return found ?? text.match(timer)?.[0];
 }
 
 // ── the two recorded freezes: two signs in one text, wherever they stand ─────
@@ -110,41 +125,63 @@ function javaScriptLoop(text) {
 /** `.zshenv` under any folder or dotfile name, not `.zshenv.example`. */
 const ZSHENV = /zshenv(?![\w-]|\.(?!tmpl\b)\w)/;
 /** Activation that is run, or written with `>`. The group holds its own options. */
-const ACTIVATION = /(?:[$<]\(|`)[^)`\n]{0,200}\b(?:mise|proto)["']?\s{1,9}activate\b([^)`\n;|&#]{0,200})|\b(?:mise|proto)["']?\s{1,9}activate\b([^\n;|&#>]{0,200})>/g;
+const ACTIVATION = /(?:[$<]\(|`)[^)`]{0,200}\b(?:mise|proto)["']?\s{1,99}activate\b([^)`\n;|&#]{0,200})|\b(?:mise|proto)["']?\s{1,99}activate(?=\s)([^\n;|&#>]{0,200})>/g;
 const activatesFully = (text) => Array.from(text.matchAll(ACTIVATION)).some((m) => !/\s--shims\b/.test(m[1] ?? m[2]));
 
-const HELPER_FILE = /git-credential-[\w.-]*$/;
 const HELPER = /git-credential-\w|\bcredential\.(?:[^\s"']{1,200}\.)?helper\b|\[credential\b[^\]\n]{0,200}\][^[]{0,500}\bhelper\s{0,9}=|\bGIT_ASKPASS\b/i;
-const ASKS_GH = /(?:\b|\\n)gh["']?\s{1,9}auth\s{1,9}(?:token|git-credential)\b/gi;
-/** How near the two signs of the helper stand; in a long text they are otherwise about different things. */
-const NEAR = 500;
+const ASKS_GH = /(?:\b|\\n)gh["']?\s{1,99}auth\s{1,99}(?:token|git-credential)\b/i;
 /** GitHub's own helper, exactly: `gh auth git-credential` as the whole value. It does not ask back. */
 const SAFE_HELPER = /\bhelper["']?[=\s,]{1,9}["']?!\s{0,9}(?:[\w./~-]{1,200}\/)?gh\s{1,9}auth\s{1,9}git-credential(?=["'\n;&|)]|$)/gi;
 
-/** gh asked for a token inside a helper: the file is one, or the helper is named near by. */
-function helperAsksGh(signs, path) {
-  const text = signs.replace(SAFE_HELPER, "");
-  for (const m of text.matchAll(ASKS_GH)) {
-    const near = text.slice(Math.max(0, m.index - NEAR), m.index + m[0].length + NEAR);
-    if (HELPER_FILE.test(path) || HELPER.test(near)) return m[0];
-  }
-  return undefined;
-}
-
 // ── the text ─────────────────────────────────────────────────────────────────
 
-/** The marker counts only as a comment with its reason on the same line, not inside a quoted text. A copied `<reason>` is none. */
-function hasMarker(text, isCommand) {
-  let start = 0;
-  for (const line of text.split("\n")) {
-    const comment = line.match(/(?:^|\s)(?:#|\/\/|\/?\*|<!--)\s{0,9}PROCESS-STORM-OK:(?!\s*<)/i);
-    if (comment && hasFileWideEscapeHatchMarkerInContent(line, MARKER)) {
-      const before = text.slice(isCommand ? 0 : start, start + comment.index).replace(/\\./g, "");
-      if (!['"', "'", "`"].some((quote) => before.split(quote).length % 2 === 0)) return true;
+const MARKER = {
+  markerNameTokenIncludingSuffix: "PROCESS-STORM-OK",
+  caseSensitivityMode: "CASE_INSENSITIVE",
+  requireMinimumReasonCharacterCountAfterColonOrZeroForOptional: 10,
+};
+const REASON = "PROCESS-STORM-OK:[ \\t]*(?!<)\\S[^\\n]{9}"; // a copied `<reason>` is none
+const LINE_MARKER = new RegExp(`^(?:#+|//+|<!--)[ \\t]*${REASON}`, "i");
+const BLOCK_MARKER = new RegExp(`(?:^/\\*+|\\n)[ \\t]*\\**[ \\t]*${REASON}`, "i");
+
+/**
+ * Whether the text holds the escape as a real comment with its reason on the same line. One pass that steps over quoted
+ * texts and over comments, so an apostrophe in a comment opens no quote. In a shell a quoted text can go over lines.
+ */
+function hasMarker(text, isShell) {
+  if (!hasFileWideEscapeHatchMarkerInContent(text, MARKER)) return false; // the usual case, answered at once
+  const lineEnd = (from) => (text.indexOf("\n", from) + 1 || text.length + 1) - 1;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    const startsWord = i === 0 || /\s/.test(text[i - 1]);
+    if (c === "\\") i++;
+    else if (c === "'" || c === '"' || c === "`") {
+      const limit = isShell || c === "`" ? text.length : lineEnd(i);
+      let close = i + 1;
+      while (close < limit && text[close] !== c) close += text[close] === "\\" && !(isShell && c === "'") ? 2 : 1;
+      if (close < limit) i = close;
+      else if (isShell) return false; // an open quote: the rest is quoted text
+    } else if (startsWord && (c === "#" || (!isShell && (text.startsWith("//", i) || text.startsWith("<!--", i))))) {
+      const end = lineEnd(i);
+      if (LINE_MARKER.test(text.slice(i, end))) return true;
+      i = end;
+    } else if (!isShell && startsWord && text.startsWith("/*", i)) {
+      const close = text.indexOf("*/", i + 2);
+      const end = close < 0 ? text.length : close;
+      if (BLOCK_MARKER.test(text.slice(i, end))) return true;
+      i = end;
     }
-    start += line.length + 1;
   }
   return false;
+}
+
+const SEARCHES = new Set(["grep", "egrep", "fgrep", "rg", "head", "tail", "sort", "uniq", "wc", "cut", "cd", "ls"]);
+
+/** A call that only searches and prints: a sample in its pattern is no storm. A heredoc or output into a file ends that. */
+function onlySearches(command) {
+  if (command.length > 20_000 || /<<|>(?!\s?\/dev\/null\b|&[12]\b)/.test(command)) return false;
+  const { commands, incomplete } = lexShellCommands(command);
+  return !incomplete && commands.every(([first]) => SEARCHES.has(first?.value));
 }
 
 /**
@@ -155,13 +192,15 @@ function hasMarker(text, isCommand) {
  */
 
 /** @returns {StormFinding[]} */
-function judge(text, path) {
-  if (hasMarker(text, path === undefined)) return [];
-  const signs = `${path ?? ""}\n${text.replace(/^[ \t]*#.*$/gm, "")}`; // a line that is a comment holds no sign
+function judge(source, path, isShell) {
+  if (hasMarker(source, isShell)) return [];
+  const text = joinLines(source);
+  const signs = `${path}\n${text.replace(/^[ \t]*#.*$/gm, "")}`; // a line that is a comment holds no sign
+  const helped = signs.replace(SAFE_HELPER, "");
   const found = {
     self_copy: selfCopy(text),
     endless_background: endlessShellLoop(text) ?? text.match(ENDLESS_PYTHON)?.[0] ?? javaScriptLoop(text),
-    credential_helper: helperAsksGh(signs, path ?? ""),
+    credential_helper: ASKS_GH.test(helped) ? helped.match(HELPER)?.[0] : undefined,
     shell_start: activatesFully(signs) ? signs.match(ZSHENV)?.[0] : undefined,
   };
   return Object.entries(found)
@@ -169,17 +208,18 @@ function judge(text, path) {
     .map(([form, match]) => ({ form, match: match.trim().replace(/\s+/g, " ").slice(0, 60), why: FORMS[form] }));
 }
 
-/** A call of these programs alone searches and prints. */
-const SEARCHES = new Set(["grep", "egrep", "fgrep", "rg", "head", "tail", "sort", "uniq", "wc", "cut", "cd", "ls"]);
-
 /** @param {string} command */
-export const judgeCommand = (command) => (plainShellCommands(command, SEARCHES) ? [] : judge(command));
+export const judgeCommand = (command) => (onlySearches(command) ? [] : judge(command, "", true));
+
+const DOCUMENT = /\.(?:md|txt)$/i;
+/** A shell file by its extension, or a file without one, such as `.zshrc` or `tool`. */
+const SHELL_FILE = /\.(?:ba|z|k)?sh$|(?:^|\/)\.?[^/.]+$/;
 
 /**
  * @param {string} path
  * @param {string} content The new text: the whole file, or the new part of an edit. A document never runs.
  */
-export const judgeFile = (path, content) => (/\.(?:md|txt)$/i.test(path) ? [] : judge(content, path));
+export const judgeFile = (path, content) => (DOCUMENT.test(path) ? [] : judge(content, path, SHELL_FILE.test(path)));
 
 /** The refusal text for the agent. */
 export function formatFindings(findings) {
