@@ -4,28 +4,39 @@
 
 Guards that searched the whole text of a call refused commit messages, search patterns and stored documents that only named a command (owner decision, 2026-12-30: guards judge what a command really runs). This reader replaces those searches. Guards move to it one at a time, each after a trial week; none uses it yet.
 
-## The five answers
+## "Complete" must be earned
 
-`whatReallyRuns(command, { interest })` returns:
+`whatReallyRuns(command)` says `complete: true` only when every part of the call has a form in its tables: the program, the options that decide what runs, where the input comes from, and where the output goes. Everything else makes the call unreadable, with the reason in `unread`. An error inside the reader and every limit do the same; it never throws.
 
-| Answer     | Holds                                                                                                                                                                        | For rules about                   |
-| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------- |
-| `commands` | each program that runs, its arguments (`text` marks one with spaces, `known` is false when a variable could not be filled in), wrappers, background, whether it only asks for help, the script file it runs | programs and options              |
-| `shell`    | the shell text that runs, without stored heredocs, long quotes and comments                                                                                                  | loops, `&`, redirections          |
-| `code`     | code handed to an interpreter, with its language                                                                                                                             | calls inside Python or JavaScript |
-| `files` | the files the call writes, with their text, under every name the call gives them; `complete` is false when the text is not in the call | start-up files, credential helpers |
-| `unread`   | text that may run but could not be followed for certain, with the reason                                                                                                     | the guard's old text rule         |
+**The rule for a guard:** while `complete` is false, keep the old rule on the whole call. When it is true, judge the lists alone. So a gap in the tables costs a needless refusal at worst, as today.
 
-`interest` is a pattern of the program names the guard cares about: found among the arguments of a program the reader does not know (`some-runner gh …`), they count as run by it.
+## The answer
 
-**A guard must judge `unread` too**, with its old rule, or it overlooks what the reader cannot follow. `describeRun(run)` names the finding for the message, for example `` `git push` (in `bash -c`, in `ssh host`) ``.
+| Field | Holds |
+| --- | --- |
+| `complete`, `unread` | whether the call was read completely, and if not, why |
+| `commands` | each program with its arguments (`text`: holds spaces; `known`: false when a variable could not be filled in), what stands in front of it, background, and the script file it runs |
+| `shell` | the shell text that runs, without stored heredocs, quoted texts and comments, for rules about loops and `&` |
+| `code` | Python or JavaScript handed to an interpreter |
+| `files` | the files the call writes, with their text when it stands in the call. `$F?` or `code?` is a file whose name is not known |
 
-The text of a shell file can be read the same way: `whatReallyRuns(fileText)`. For JavaScript and Python files `programStarts(code, language)` finds the calls that start a program.
+A program that is not in the tables has `known: false`. It may run its arguments, as in `op run -- gh …`; `runsOf(reading, /^gh$/)` finds both kinds. `describeRun(run)` names a finding for the message, for example `` `git push` (in `bash -c`, in `ssh host`) ``.
 
-## What it follows and what it hands back
+## What it reads
 
-Followed: `bash -c`, `eval`, `trap`, `ssh`, `find -exec`, `xargs`, job queues, git settings that run a command, heredocs read by a shell or an interpreter (also through a pipe), variables and loop variables set in the call, files the call writes with a heredoc, `tee`, `echo` or `printf` and then runs (in several parts, copied, moved or linked to another name, or run by a test runner), and program-starting calls in Python and JavaScript whose program is written out, also when the function was imported under another name.
+Programs that only read or send text, `bash -c`, `eval` and `trap` with a literal text, `ssh` with a literal command, every `-exec` of `find`, a shell or an interpreter with one quoted heredoc, the wrappers of the shared walker with their usual options, and a variable that is set exactly once in the call. `${NAME:-default}` counts as its default when the call never sets the name; the environment is not seen.
 
-Handed back as `unread`: open quotes, a pipe into a shell, a program in a variable that is not set in the call, a long text for a program the reader does not know, code that builds its command from parts, and a file that a program writes and the call may then run. When a call writes a code file from Python and then starts a test runner, the text counts as unread even if the test only holds it as a sample: that cannot be told apart from here.
+Code counts as read when it names nothing that can start a program and loads only modules from a short list. A name in a comment or a text counts as well: such code is unreadable.
 
-Not seen: the content of a script file already on disk (it is named in `runsFile`) and of a task such as `npm run x`.
+## What it does not read
+
+- a text piped or given to a shell, a script or a program it does not know;
+- a variable set twice, in a loop, by `read` or behind `eval`, where it decides what runs;
+- a file the call writes and may then run, under any name, also through a copy, a link, a program or code. Once a call writes anything but a document, every script, task or unknown program in it counts as one that may run it;
+- code that starts programs or loads other code, and Perl and Ruby altogether;
+- settings, variables and options that hold a command for another program, aliases, unknown git commands, and areas of Orca that start programs;
+- open quotes, and a substitution inside a heredoc.
+
+**Limits:** 5 levels of nesting, 5,000 commands, 2 million characters over all levels, 10,000 characters for the value of a variable. They hold before the work grows; past them the call is unreadable.
+
+**Not seen at all, also in a complete call:** the content of a script already on disk (`runsFile` names it), what a task such as `bun test` runs, what git hooks do, and programs replaced through `PATH`. A guard that cares about a script has to open it itself, and only an ordinary file with a size limit.

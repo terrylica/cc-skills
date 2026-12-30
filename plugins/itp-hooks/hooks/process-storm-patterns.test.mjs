@@ -24,6 +24,8 @@ const LOOP = "while :; do danger --now & done";
  * the installed guard refuses. `danger` is a made-up program; the samples are only read.
  */
 export const READER_SAMPLES = {
+  /** From the review of 2026-12-30, with gh as it was given there. */
+  reviewed: [`echo 'import os; os.system("gh release create v1.2.3")' >ship; python3 ship`],
   /** Code in another language that runs `danger --now`. */
   runs: {
     "python -c": `python3 -c 'import subprocess; subprocess.run(["danger", "--now"])'`,

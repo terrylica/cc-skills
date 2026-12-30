@@ -32,7 +32,7 @@ export type { Word } from "./shell-command-quote-aware-static-lexer.ts";
 
 const MAX_RECURSION_DEPTH = 4;
 
-const SHELL_INTERPRETERS = new Set(["bash", "sh", "zsh", "dash", "ksh"]);
+export const SHELL_INTERPRETERS: ReadonlySet<string> = new Set(["bash", "sh", "zsh", "dash", "ksh"]);
 
 export function basename(word: string): string {
   const slash = word.lastIndexOf("/");
@@ -47,7 +47,7 @@ const isAssignment = (w: string): boolean => /^[A-Za-z_][A-Za-z0-9_]*=/.test(w);
  * `then cmd`, and `{ cmd; }` yields `{ cmd`. `!` negates a pipeline. (Review of PR 61: these hid `imsg send` in a loop
  * body from every guard built on this walker.)
  */
-const LEADING_RESERVED_WORDS: ReadonlySet<string> = new Set(["do", "then", "else", "elif", "if", "while", "until", "{", "!"]);
+export const LEADING_RESERVED_WORDS: ReadonlySet<string> = new Set(["do", "then", "else", "elif", "if", "while", "until", "{", "!"]);
 
 /** Index of the real program word after reserved words, assignments and wrapper commands, or -1. */
 export function skipAssignmentsAndWrappers(words: Word[]): number {
@@ -122,6 +122,26 @@ export function skipAssignmentsAndWrappers(words: Word[]): number {
   }
 }
 
+const SSH_OPTIONS_WITH_VALUE = new Set("BbcDEeFIiJLlmOoPpQRSWw".split(""));
+
+/** Index of the first word of the remote command of an `ssh` call; the word before it is the destination. */
+export function sshRemoteCommandStart(args: readonly string[]): number {
+  let a = 0;
+  while (a < args.length && args[a].startsWith("-")) {
+    const t = args[a];
+    a++;
+    if (t === "--") break;
+    const letters = t.slice(1);
+    for (let li = 0; li < letters.length; li++) {
+      if (SSH_OPTIONS_WITH_VALUE.has(letters[li])) {
+        if (li === letters.length - 1) a++;
+        break;
+      }
+    }
+  }
+  return a + 1;
+}
+
 /** One program invocation, after assignments and wrappers are skipped. */
 export interface ShellInvocation {
   /** Basename of the program word (`/usr/bin/pkill` → `pkill`). */
@@ -189,21 +209,7 @@ function walk(
     }
 
     if (prog === "ssh") {
-      const withValue = new Set("BbcDEeFIiJLlmOoPpQRSWw".split(""));
-      let a = 0;
-      while (a < args.length && args[a].value.startsWith("-")) {
-        const t = args[a].value;
-        a++;
-        if (t === "--") break;
-        const letters = t.slice(1);
-        for (let li = 0; li < letters.length; li++) {
-          if (withValue.has(letters[li])) {
-            if (li === letters.length - 1) a++;
-            break;
-          }
-        }
-      }
-      a++; // the destination host
+      const a = sshRemoteCommandStart(args.map((w) => w.value));
       const remote = args
         .slice(a)
         .map((w) => w.value)
