@@ -56,7 +56,7 @@ Releases of **other** repositories that the notice only mentions, and shapes the
 
 - Not a release/tag command → allow (fast-path keyword gate: `gh`/`git`/`release`).
 - Notes value is a `$(…)` command substitution, backticks, or `$VAR` → allow (cannot prove thinness).
-- `--notes-file` path unreadable, or any git/parse error → allow (fail-open).
+- `--notes-file` path missing or unreadable, or any git/parse error → allow (fail-open). A path that is no ordinary file (a pipe, a device, a folder) or a file over 1 MB is refused, and the refusal says so.
 - `gh release … --notes-from-tag` → allow here (the tag message is measured on the `git tag` path instead).
 - No releasable commits for the semantic-release path → allow (semantic-release would no-op anyway).
 

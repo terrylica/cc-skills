@@ -11,7 +11,7 @@
 
 import { afterAll, describe, expect, it } from "bun:test";
 import { execSync } from "child_process";
-import { mkdtempSync, rmSync } from "fs";
+import { mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import {
@@ -453,6 +453,24 @@ describe("only a release run is judged, and only in the session's own repository
     "cat <<EOF\n$(gh release create v1.2.3)\nEOF",
     `git commit -m "$(cat <<EOF\n$(gh release create v1.2.3)\nEOF\n)"`,
   ])("a release is refused however it is started: %s", (command) => expect(outcome(command)).toBe("deny"));
+
+  it("a notes file is an ordinary file of at most 1 MB, or the refusal says so", () => {
+    const refusal = (file: string): string => runHook(`gh release create v1.2.3 --notes-file ${file}`, "Bash", thin).parsed?.hookSpecificOutput?.permissionDecisionReason ?? "";
+    const good = withBullets(LONG_PROSE, 4);
+    if (Bun.spawnSync(["mkfifo", join(thin, "pipe")]).exitCode !== 0) throw new Error("mkfifo failed");
+    writeFileSync(join(thin, "good.md"), good);
+    writeFileSync(join(thin, "large.md"), good + " ".repeat(1_000_000));
+    writeFileSync(join(thin, "limit.md"), good.padEnd(1_000_000 - (Buffer.byteLength(good) - good.length)));
+    // Opened without waiting: without that the pipe blocks this test for good.
+    expect(refusal("pipe")).toContain("not an ordinary file");
+    expect(refusal("/dev/null")).toContain("not an ordinary file");
+    expect(refusal("large.md")).toContain("larger than 1 MB");
+    expect(refusal("limit.md")).toBe("");
+    expect(refusal("good.md")).toBe("");
+    // A missing file cannot be measured and passes, as before; gh itself then stops.
+    expect(outcome("gh release create v1.2.3 --notes-file missing.md")).toBe("allow");
+    expect(outcome("git tag -a v1.2.3 -F pipe")).toBe("deny");
+  });
 
   it("gh release and version tags keep their blocks", () => {
     for (const command of [`gh release create v1.2.3 --notes "about semantic-release"`, "gh release create v1.2.3", `cd /elsewhere && git tag -a v1.2.3 -m "semantic-release cut"`, `RELEASE_NOTES_OK="long enough reason" gh release create v1.2.3`]) {
