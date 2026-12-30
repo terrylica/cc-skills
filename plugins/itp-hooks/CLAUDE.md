@@ -132,5 +132,6 @@ Set by Claude Code when a hook fires — hooks read them, users do not set them.
 
 - [docs/spoke-index.md](./docs/spoke-index.md) — annotated index of all spokes in [`docs/`](./docs/)
 - [docs/hook-census.md](./docs/hook-census.md) — `scripts/hook-census.ts`: what the hooks are, what they blocked, what they cost; the orchestrators' sub-hook timing window
+- [docs/what-really-runs.md](./docs/what-really-runs.md) — the shared reader for Bash guards: judge what a call runs, not the text it carries
 - [lifecycle-reference.md](skills/hooks-development/references/lifecycle-reference.md) — hook lifecycle and best practices
 - [bootstrap-monorepo.md](../itp/skills/bootstrap-monorepo/references/bootstrap-monorepo.md) — monorepo scaffolding patterns

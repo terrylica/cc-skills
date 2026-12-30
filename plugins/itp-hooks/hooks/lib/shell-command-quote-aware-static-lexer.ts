@@ -34,6 +34,11 @@ export interface LexResult {
    * 2026-12-07 so a consumer can tell `timeout 5 cmd &` from `timeout 5 cmd`.
    */
   readonly backgrounded: ReadonlySet<number>;
+  /**
+   * The files a command's output goes to (`>`, `>>`, `>|`, `&>`; not `2>`), keyed by its word array in `commands`. A
+   * redirection without a command has an empty array as its key. Added 2026-12-30 for what-really-runs.ts.
+   */
+  readonly outputs: ReadonlyMap<Word[], Word[]>;
 }
 
 type FrameKind = "top" | "substitution" | "backtick";
@@ -45,6 +50,8 @@ interface Frame {
   start: number;
   inDoubleQuotes: boolean;
   dropNextWord: boolean;
+  /** The dropped word is a file that receives the output. */
+  isOutput: boolean;
 }
 
 interface PendingHeredoc {
@@ -61,6 +68,7 @@ function newFrame(kind: FrameKind): Frame {
     start: 0,
     inDoubleQuotes: false,
     dropNextWord: false,
+    isOutput: false,
   };
 }
 
@@ -79,6 +87,7 @@ export function lexShellCommands(src: string): LexResult {
   let i = 0;
   let incomplete = false;
   const backgrounded = new Set<number>();
+  const outputs = new Map<Word[], Word[]>();
   /** Index in `commands` where the current `;`/`&`/newline-separated list began. */
   let listStart = 0;
 
@@ -100,6 +109,7 @@ export function lexShellCommands(src: string): LexResult {
     f.value = null;
     if (f.dropNextWord) {
       f.dropNextWord = false;
+      if (f.isOutput) outputs.set(f.words, [...(outputs.get(f.words) ?? []), word]);
       return;
     }
     f.words.push(word);
@@ -183,7 +193,9 @@ export function lexShellCommands(src: string): LexResult {
   function handleRedirection(): void {
     // Positioned at `<` or `>`. A pure-digit word just before it is an fd number, not an argument.
     const f = top();
+    let fd = "1";
     if (f.value !== null && /^\d+$/.test(f.value)) {
+      fd = f.value;
       f.value = null;
     } else {
       endWord();
@@ -198,6 +210,7 @@ export function lexShellCommands(src: string): LexResult {
       return;
     }
     top().dropNextWord = true;
+    top().isOutput = c === ">" && fd === "1";
   }
 
   while (i < n) {
@@ -313,6 +326,7 @@ export function lexShellCommands(src: string): LexResult {
       // Here-string: its operand is stdin, not an argument.
       endWord();
       i += 3;
+      top().isOutput = false;
       top().dropNextWord = true;
       continue;
     }
@@ -325,6 +339,7 @@ export function lexShellCommands(src: string): LexResult {
       i += 2;
       if (src[i] === ">") i++;
       top().dropNextWord = true;
+      top().isOutput = true;
       continue;
     }
     if (c === ")") {
@@ -376,5 +391,5 @@ export function lexShellCommands(src: string): LexResult {
   if (stack.some((f) => f.inDoubleQuotes) || stack.length > 1 || pending.length > 0) incomplete = true;
   while (stack.length > 1) exitNested();
   endCommand();
-  return { commands, heredocs, incomplete, backgrounded };
+  return { commands, heredocs, incomplete, backgrounded, outputs };
 }
