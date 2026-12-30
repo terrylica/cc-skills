@@ -845,12 +845,12 @@ __preflight_timing_report_phase_elapsed_milliseconds "Check 4n: PostToolUse sile
 # operating on Jupyter .ipynb cells, NOT file content. This audit produces
 # a per-classifier applicability matrix surfacing hooks that SHOULD honor
 # NotebookEdit because their content patterns apply to notebook cell source
-# (e.g., hardcoded versions in version-guard, PyTorch GPU patterns in gpu-
+# (e.g., PyTorch GPU patterns in gpu-
 # optimization-guard). PURE INFORMATIONAL — community-validated 2026
 # NotebookEdit bugs (insert-positioning, git diff noise, Jupyter MCP server
 # recommendation) mean per-hook broadening is conditional, NOT universal.
 # Iter-104+ scope: per-classifier NotebookEdit payload-shape adaptation
-# for the APPLICABLE cohort (version-guard, gpu-optimization-guard, ssot-
+# for the APPLICABLE cohort (gpu-optimization-guard, ssot-
 # principles, memory-efficiency-reminder).
 __iter134_seed_phase_timing_start_from_externally_captured_audit_wall_clock_elapsed_ms_sidecar_file iter103-notebookedit-applicability-audit
 echo "→ Running iter-103 NotebookEdit applicability marketplace audit (informational)..."

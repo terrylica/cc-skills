@@ -29,7 +29,7 @@
 #   - File-path-suffix-specific hooks (CLAUDE.md, pyproject.toml, mise.toml,
 #     __init__.py, launchd plists, GLOSSARY.md, README.md) → NOT applicable
 #     because notebooks are .ipynb (different file type entirely)
-#   - Content-pattern-specific hooks (version-guard regex, gpu-optimization-
+#   - Content-pattern-specific hooks (gpu-optimization-
 #     guard PyTorch detection, ssot-principles, code-correctness-guard,
 #     file-size-guard) → POTENTIALLY applicable — patterns can occur in
 #     notebook cell source just as in .py/.ts/.rs files
@@ -109,7 +109,6 @@ echo ""
 declare -a NOTEBOOKEDIT_APPLICABILITY_MATRIX=(
     "pretooluse-file-size-guard.ts|content-pattern|POTENTIALLY-APPLICABLE|per-cell new_source line count could exceed threshold; cell-level enforcement may not match file-level intent"
     "pretooluse-vale-claude-md-guard.ts|file-path-suffix|NOT-APPLICABLE|CLAUDE.md is markdown text; Jupyter notebooks (.ipynb) are JSON-encoded and would never be CLAUDE.md"
-    "pretooluse-version-guard.ts|content-pattern|APPLICABLE|hardcoded version regex matches notebook cell source identically to .py/.ts files; high-value coverage gap"
     "pretooluse-hoisted-deps-guard.ts|file-path-suffix|NOT-APPLICABLE|operates on pyproject.toml only; notebooks are not pyproject.toml"
     "pretooluse-pyi-stub-guard.ts|file-path-suffix|NOT-APPLICABLE|operates on __init__.py/__init__.pyi only"
     "pretooluse-native-binary-guard.ts|file-path-suffix|NOT-APPLICABLE|operates on launchd .plist + .sh in automation dirs only"
@@ -223,10 +222,9 @@ echo "  ✓ AUDIT INFORMATIONAL — applicability matrix surfaced for $applicabl
 echo "    $potentially_applicable_count POTENTIALLY-APPLICABLE classifiers across the marketplace."
 echo ""
 echo "  Iter-104+ candidate work (in priority order, per applicability):"
-echo "    1. pretooluse-version-guard (APPLICABLE)        — hardcoded versions in cells"
-echo "    2. pretooluse-gpu-optimization-guard (APPLICABLE) — PyTorch GPU patterns in cells"
-echo "    3. posttooluse-ssot-principles (APPLICABLE)     — ast-grep DI anti-patterns in cells"
-echo "    4. posttooluse-memory-efficiency-reminder (APPLICABLE) — reminder fires on notebook code"
+echo "    1. pretooluse-gpu-optimization-guard (APPLICABLE) — PyTorch GPU patterns in cells"
+echo "    2. posttooluse-ssot-principles (APPLICABLE)     — ast-grep DI anti-patterns in cells"
+echo "    3. posttooluse-memory-efficiency-reminder (APPLICABLE) — reminder fires on notebook code"
 echo ""
 echo "  Iter-104 scope DECISION pattern: per-classifier evaluation of:"
 echo "    (a) is per-cell enforcement semantically meaningful vs per-file? (e.g.,"

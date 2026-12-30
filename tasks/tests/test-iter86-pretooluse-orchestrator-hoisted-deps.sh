@@ -154,8 +154,8 @@ FAKE_REPO_ROOT=$(mktemp -d -t iter86-fake-repo.XXXXXX)
 trap 'rm -f "$case1_payload" "$case2_payload"; rm -rf "$TMP_GIT_ROOT" "$FAKE_REPO_ROOT"' EXIT
 mkdir -p "$FAKE_REPO_ROOT/plugins/itp-hooks/hooks/lib"
 # Real subhook (clean) — should pass
-cp "$REPO_ROOT/plugins/itp-hooks/hooks/pretooluse-version-guard.ts" \
-    "$FAKE_REPO_ROOT/plugins/itp-hooks/hooks/pretooluse-version-guard.ts"
+cp "$REPO_ROOT/plugins/itp-hooks/hooks/pretooluse-hoisted-deps-guard.ts" \
+    "$FAKE_REPO_ROOT/plugins/itp-hooks/hooks/pretooluse-hoisted-deps-guard.ts"
 # Stub the lib files so imports don't break (audit task doesn't run the code,
 # but reading the file still requires the imports to be at least syntactically
 # parseable — actually no, audit only greps/awks the file. No imports needed.)
