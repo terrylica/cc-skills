@@ -255,7 +255,7 @@ A live check with made-up mail on a test mailbox, run on 2026-12-28 at `38e0ddd6
 
 The direct route goes as a whole when the last account has moved, not by itself on 1 February 2027. Until then its code stays for the accounts that have not moved. Two things can keep parts of it longer:
 
-- **Programs without AI** may go on using the ordinary interface: "for deterministic, non-AI automations only, use standard Google Workspace APIs" ([Google](https://knowledge.workspace.google.com/admin/apps/control-which-apps-access-google-workspace-data), read 2026-12-29). A program whose results go to an AI agent is not one of them. So a function below goes only when no such program uses it either.
+- **Programs without AI** may go on using the ordinary interface: "for deterministic, non-AI automations only, use standard Google Workspace APIs" ([Google](https://knowledge.workspace.google.com/admin/apps/control-which-apps-access-google-workspace-data), read 2026-12-29). Google does not say whether this holds for a program whose results an AI agent reads; until that is clear, treat it as not one of them. So a function below goes only when no such program uses it either.
 - **An old sign-in** is ended only after the owner's yes, for each account by itself. Never delete or revoke one because this list names it.
 
 | What | Replaced by |
