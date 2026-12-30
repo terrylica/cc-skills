@@ -185,6 +185,9 @@ A source checkout can be many commits behind the installed plugin. On 2026-07-30
 and re-introduced two already-fixed bugs into an email to a client — welded lists and a
 mojibake subject line.
 
+If the script and its options are only text here (a note, a message, a review record), write the text with the Edit or
+Write tool, or leave the options out; never use an exception for it.
+
 If you are deliberately testing a local build, prefix the command with GMAIL_DRAFT_ADHOC_OK=1.
 MSG
     exit 2

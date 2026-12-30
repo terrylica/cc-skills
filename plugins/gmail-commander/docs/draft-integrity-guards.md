@@ -45,6 +45,8 @@ unwraps paragraphs and emits `multipart/alternative` with a `text/html` part.
 - Read-only `GET` passes. Escape hatch: prefix with `GMAIL_DRAFT_ADHOC_OK=1`.
 - **Fails open** on parse errors — advisory infrastructure must never wedge a session.
 
+A copy of the builder other than the installed marketplace one is refused when its path and one of `--account`, `--body` or `--from` stand anywhere in one call, also when both are only text. For text, use the Edit or Write tool or leave the options out. Known limits, not refused: an option in quotes, and the bare script name after a change into its folder.
+
 ### Layer 2 — mojibake detector
 
 Blocks draft writes whose body carries UTF-8-read-as-Latin-1 corruption (`—` → `â€"`).
@@ -187,9 +189,7 @@ fingers when the guard is right. Then the fix itself rejected `~/.claude/...`, t
 guard's own error message prints, and blocked `bun test` on the builder. Both were caught by
 dogfooding within minutes, and both are now in the probe.
 
-`hooks/gmail-draft-guard.probe.sh` asserts 18 cases in both directions. Run it after ANY change to the
-guard: `GMAIL_DRAFT_ADHOC_OK=1 bash hooks/gmail-draft-guard.probe.sh` (the hatch is required because
-the probe's own argument strings would otherwise trip the guard that runs it).
+`hooks/gmail-draft-guard.probe.sh` asserts its cases in both directions, and `gmail-draft-guard.test.ts` runs it in the unit suite. Run it after ANY change to the guard: `GMAIL_DRAFT_ADHOC_OK=1 bash hooks/gmail-draft-guard.probe.sh` (the hatch is required because the probe's own argument strings would otherwise trip the guard that runs it).
 
 **`drafts.update` was tried and rejected on evidence.** Replacing a draft in place would avoid the
 window in which two drafts exist and would keep the id stable. Measured against the live account:
