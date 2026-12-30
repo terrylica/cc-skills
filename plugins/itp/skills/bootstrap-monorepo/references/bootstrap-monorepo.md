@@ -379,8 +379,7 @@ repos:
         language: system
         types_or: [ts, tsx, javascript]
       # Grow the battery from day one: ban-eval-exec, ban-hardcoded-secrets,
-      # CWE-377 tmp-literals, version-guard (versions only in manifests),
-      # contract drift gates. Each guard = one hook + one escape-hatch token.
+      # CWE-377 tmp-literals, contract drift gates. Each guard = one hook + one escape-hatch token.
 ```
 
 ## Phase 4: Verification Checklist
@@ -692,7 +691,7 @@ release:
 2. **Hub-and-spoke CLAUDE.md**: root = link farm; every directory with behavior gets a spoke; update spokes, not the hub.
 3. **Append-only research/docs discipline** (if the repo hosts findings): corrections are new sibling files, never retro-edits; sha256 sidecars on canonical artifacts.
 4. **Vendored third-party assets**: pinned copy in a `vendor/` dir + sha256 sidecar + fail-loud verify task. No CDN loads in committed pages.
-5. **Version strings live in manifests only** (Cargo.toml / pyproject.toml / package.json); docs use `<version>` placeholders or an `SSoT-OK` escape hatch.
+5. **Version strings live in manifests only** (Cargo.toml / pyproject.toml / package.json); docs use `<version>` placeholders, except where the version is itself the fact (a measurement, a release).
 6. **Inline suppressions** (`# noqa`, `# type: ignore`, `// biome-ignore`) require codes + justification, or use config-level overrides; bare suppressions are banned by hooks.
 
 ## Success Criteria

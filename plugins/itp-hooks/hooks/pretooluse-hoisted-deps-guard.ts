@@ -11,7 +11,7 @@
  * ADR: 2026-01-22-pyproject-toml-root-only-policy
  * Reference: https://docs.astral.sh/uv/concepts/projects/dependencies/
  *
- * Iter-86 dual-use contract (mirrors iter-85 version-guard pattern):
+ * Iter-86 dual-use contract (standalone entry point plus exported classifier):
  *   - Standalone CLI mode (preserved for direct testing via bun pretooluse-hoisted-deps-guard.ts):
  *     `main()` reads stdin, invokes the classifier, emits allow/deny via the
  *     iter-84 helpers, gated under `import.meta.main` so importing this

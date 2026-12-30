@@ -27,7 +27,7 @@ Rules location: `hooks/ast-grep-ssot/rules/` | Test: `cd hooks/ast-grep-ssot && 
 
 ## Escape Hatch
 
-Add a `# SSoT-OK` (or `// SSoT-OK`) comment. Anywhere in the new content it suppresses the check for that edit; on a single flagged line it drops just that finding. Same convention as `pretooluse-version-guard.ts`.
+Add a `# SSoT-OK` (or `// SSoT-OK`) comment. Anywhere in the new content it suppresses the check for that edit; on a single flagged line it drops just that finding.
 
 ## Code
 

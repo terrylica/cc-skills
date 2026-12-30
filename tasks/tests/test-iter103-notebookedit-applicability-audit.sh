@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Iter-103 regression test for the NotebookEdit applicability audit. Verifies audit-task existence + executability, audit always exits 0 (informational), per-classifier applicability matrix produces expected counts (4 APPLICABLE: version-guard + gpu-optimization-guard + ssot-principles + memory-efficiency-reminder; ≥4 POTENTIALLY-APPLICABLE; ≥15 NOT-APPLICABLE), file-path-suffix vs content-pattern category discrimination correct, community-validated 2026 caution citations present, iter-104+ deferred-scope rationale documented.
+# Iter-103 regression test for the NotebookEdit applicability audit. Verifies audit-task existence + executability, audit always exits 0 (informational), per-classifier applicability matrix produces expected counts (3 APPLICABLE: gpu-optimization-guard + ssot-principles + memory-efficiency-reminder; ≥4 POTENTIALLY-APPLICABLE; ≥15 NOT-APPLICABLE), file-path-suffix vs content-pattern category discrimination correct, community-validated 2026 caution citations present, iter-104+ deferred-scope rationale documented.
 
 set -euo pipefail
 shopt -u patsub_replacement 2>/dev/null || true
@@ -42,14 +42,14 @@ else
 fi
 
 # ─── Case 3: applicability matrix produces expected APPLICABLE count ─────────
-# 4 classifiers should be APPLICABLE: version-guard (hardcoded version regex),
+# 3 classifiers should be APPLICABLE:
 # gpu-optimization-guard (PyTorch in notebooks), ssot-principles (ast-grep on
 # cell source), memory-efficiency-reminder (any code edit).
 case3_applicable_count=$(echo "$audit_output" | grep -oE 'APPLICABLE \(high-value coverage gap\):[[:space:]]+[0-9]+' | grep -oE '[0-9]+' | awk 'NR==1' || echo 0)
-if [[ "$case3_applicable_count" == "4" ]]; then
-    assert_passes "Case 3: APPLICABLE classifier count = 4 (version-guard + gpu-optimization-guard + ssot-principles + memory-efficiency-reminder)"
+if [[ "$case3_applicable_count" == "3" ]]; then
+    assert_passes "Case 3: APPLICABLE classifier count = 3 (gpu-optimization-guard + ssot-principles + memory-efficiency-reminder)"
 else
-    assert_fails "Case 3: APPLICABLE classifier count = $case3_applicable_count, expected 4"
+    assert_fails "Case 3: APPLICABLE classifier count = $case3_applicable_count, expected 3"
 fi
 
 # ─── Case 4: applicability matrix produces expected NOT-APPLICABLE count ─────
@@ -65,7 +65,6 @@ fi
 
 # ─── Case 5: each APPLICABLE classifier appears in the detailed rationale ────
 declare -a EXPECTED_APPLICABLE_CLASSIFIERS=(
-    "pretooluse-version-guard.ts"
     "pretooluse-gpu-optimization-guard.ts"
     "posttooluse-ssot-principles.ts"
     "posttooluse-memory-efficiency-reminder.ts"
@@ -76,10 +75,10 @@ for expected_classifier in "${EXPECTED_APPLICABLE_CLASSIFIERS[@]}"; do
         case5_applicable_classifiers_in_rationale=$((case5_applicable_classifiers_in_rationale + 1))
     fi
 done
-if [[ "$case5_applicable_classifiers_in_rationale" == "4" ]]; then
-    assert_passes "Case 5: all 4 APPLICABLE classifiers appear in detailed-rationale section (version-guard + gpu-optimization + ssot-principles + memory-efficiency-reminder)"
+if [[ "$case5_applicable_classifiers_in_rationale" == "3" ]]; then
+    assert_passes "Case 5: all 3 APPLICABLE classifiers appear in detailed-rationale section (gpu-optimization + ssot-principles + memory-efficiency-reminder)"
 else
-    assert_fails "Case 5: only $case5_applicable_classifiers_in_rationale/4 APPLICABLE classifiers appear in detailed-rationale section"
+    assert_fails "Case 5: only $case5_applicable_classifiers_in_rationale/3 APPLICABLE classifiers appear in detailed-rationale section"
 fi
 
 # ─── Case 6: community-validated 2026 caution citations present ──────────────
@@ -116,7 +115,7 @@ fi
 
 # ─── Case 8: live marketplace currently honors 0 NotebookEdit matchers ──────
 # Pre-iter-104 baseline — no marketplace matcher includes NotebookEdit.
-# Iter-104 will start the gradual broadening for the 4 APPLICABLE classifiers.
+# Iter-104 will start the gradual broadening for the 3 APPLICABLE classifiers.
 case8_notebookedit_count=$(echo "$audit_output" | grep -oE '[0-9]+ matchers currently include NotebookEdit' | grep -oE '^[0-9]+' | awk 'NR==1' || echo "?")
 if [[ "$case8_notebookedit_count" == "0" ]]; then
     assert_passes "Case 8: live marketplace baseline — 0 matchers currently honor NotebookEdit (iter-104 baseline state)"
@@ -154,8 +153,8 @@ echo ""
 echo "  🚀 Iter-103 NotebookEdit applicability audit ships preventive infrastructure"
 echo "     for the file-edit tools (Edit|Write|NotebookEdit)."
 echo "     Per-classifier applicability matrix documents the file-path-suffix vs"
-echo "     content-pattern dichotomy. Iter-104+ will adapt the 4 APPLICABLE"
-echo "     classifiers (version-guard, gpu-optimization, ssot-principles, memory-"
+echo "     content-pattern dichotomy. Iter-104+ will adapt the 3 APPLICABLE"
+echo "     classifiers (gpu-optimization, ssot-principles, memory-"
 echo "     efficiency) for NotebookEdit's distinct payload shape (notebook_path +"
 echo "     cell_id + new_source + edit_mode) — conditional on upstream NotebookEdit"
 echo "     stability resolution (insert-bug, diff noise) or Jupyter MCP alternative."

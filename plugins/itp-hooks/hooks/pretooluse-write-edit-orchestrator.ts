@@ -84,7 +84,7 @@
  * before tackling complex ones):
  *
  *   iter-84  file-size-guard          ← THIS ITER
- *   iter-85  version-guard
+ *   iter-85  version-guard            (retired 2026-12-30: it judged only documents)
  *   iter-86  hoisted-deps-guard
  *   iter-87  gpu-optimization-guard
  *   iter-88  mise-hygiene-guard        (retired 2026-10-21, #33: jdx/mise is never used)
@@ -107,7 +107,6 @@ import type {
   PreToolUseSubhookDecision,
 } from "./lib/pretooluse-subhook-contract-iter84.ts";
 import { classifyFileSizeGuardForOrchestrator } from "./pretooluse-file-size-guard.ts";
-import { classifyVersionGuardForOrchestrator } from "./pretooluse-version-guard.ts";
 import { classifyTypeScriptVersionGuardForOrchestrator } from "./pretooluse-typescript-version-guard.ts";
 import { classifyHoistedDepsGuardForOrchestrator } from "./pretooluse-hoisted-deps-guard.ts";
 import { classifyGpuOptimizationGuardForOrchestrator } from "./pretooluse-gpu-optimization-guard.ts";
@@ -131,13 +130,6 @@ import { recordSubhookTiming } from "./lib/orchestrator-subhook-timing.ts";
 
 export const PRETOOLUSE_EDIT_TIME_ORCHESTRATOR_SUBHOOK_REGISTRY: PreToolUseSubhookRegistryEntry[] =
   [
-    {
-      name: "version-guard",
-      timeoutMs: 3000,
-      classify: classifyVersionGuardForOrchestrator,
-      description:
-        "Blocks Write/Edit on markdown files that introduce hardcoded version strings (semver, calver, pre-release tags) outside CHANGELOG/HISTORY/ADR/planning paths. Forces use of <version> placeholder pattern (SSoT discipline). Iter-85 inlined; fast O(1) extension+path filter pre-empts the regex scan on non-markdown files.",
-    },
     {
       name: "shell-script-safety-guard",
       timeoutMs: 3000,
