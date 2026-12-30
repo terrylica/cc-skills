@@ -23,7 +23,7 @@ Orchestrator arc: [pretooluse-write-edit-orchestrator.md](./docs/pretooluse-writ
 
 | Hook                                                  | Matcher                        | Purpose                                         | Spoke                                                              |
 | ----------------------------------------------------- | ------------------------------ | ----------------------------------------------- | ------------------------------------------------------------------ |
-| `pretooluse-process-storm-guard.mjs`                  | Bash orch. + Write\|Edit       | Blocks fork-bomb patterns                       | [→](./docs/process-storm-guard.md)                                 |
+| `pretooluse-process-storm-guard.mjs`                  | Bash orch. + Write\|Edit       | Blocks the 4 forms that can freeze the Mac      | [→](./docs/process-storm-guard.md)                                 |
 | `pretooluse-cwd-deletion-guard.ts`                    | Bash orch.                     | Blocks deleting the CWD                         | [→](./docs/cwd-deletion-guard.md)                                  |
 | `pretooluse-temp-folder-deletion-guard.ts`            | Bash orch.                     | Blocks deleting a whole temporary folder        | [→](./docs/cwd-deletion-guard.md#temporary-folders)                |
 | `pretooluse-git-worktree-guard.ts`                    | Bash orch.                     | Enforces worktree-per-branch                    | [→](./docs/git-worktree-guard.md)                                  |

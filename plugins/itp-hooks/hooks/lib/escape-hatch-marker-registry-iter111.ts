@@ -463,9 +463,9 @@ export const MARKETPLACE_WIDE_ESCAPE_HATCH_PRODUCER_MARKER_CANONICAL_REGISTRY: R
         "plugins/itp-hooks/hooks/process-storm-patterns.mjs",
       caseSensitivityModeDeclaredAtConsumerCallSite: "CASE_INSENSITIVE",
       windowSemanticsModeDeclaredAtConsumerCallSite: "FILE_WIDE",
-      minimumReasonCharacterCountRequiredAfterColonOrZeroForOptional: 0,
+      minimumReasonCharacterCountRequiredAfterColonOrZeroForOptional: 10,
       humanReadableEscapeHatchDescriptionForOperatorDocumentation:
-        "Allow a bash command or file content that the process-storm-guard would otherwise block (fork-bomb pattern, gh-recursion subshell, mise-activate-in-zshenv, subprocess-in-while-true, etc.). Used pervasively in daemon entry points (gmail-commander bots, calcom-commander bots) where the pattern is intentional.",
+        "Allow a bash command or a file that the process-storm-guard would otherwise block: a program that copies itself, a loop that starts programs without waiting, gh inside a git credential helper, or full mise/proto activation in .zshenv. Counts only as a comment with its reason on the same line, not inside a quoted text. Since 2026-12-30 nothing else is judged, so of the markers in this repository only the one in the guard's own test file still has an effect.",
     },
     {
       markerNameTokenIncludingSuffix: "PUEUE-LOCAL-OK",

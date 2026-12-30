@@ -430,6 +430,30 @@ describe("only a release run is judged, and only in the session's own repository
     expect(outcome(`RELEASE_NOTES_OK=yes ${FULL}`)).toBe("deny");
   });
 
+  // The name of a release anywhere in the call is enough. A narrower rule was tried on 2026-12-30 and let several of
+  // these real releases through, so they stand here as a warning.
+  it.each([
+    "bash -c 'gh release create v1.2.3'",
+    "ssh host 'gh release create v1.2.3'",
+    "bash <<'E'\ngh release create v1.2.3\nE",
+    "cmd='gh release create v1.2.3'; $cmd",
+    `cmd='gh release create v1.2.3'; eval "$cmd"`,
+    `cmd='gh release create v1.2.3'; bash -c "$cmd"`,
+    "op run -- gh release create v1",
+    "orca terminal send --text 'gh release create v1.2.3' --enter",
+    "cat <<'EOF' | bash\ngh release create v1.2.3\nEOF",
+    "cat >ship.sh <<'EOF'\n#!/bin/bash\ngh release create v1.2.3\nEOF\nchmod +x ship.sh && ./ship.sh",
+    "cat >ship.sh <<'EOF'\n#!/bin/bash\ngh release create v1.2.3\nEOF\nbash -eu ship.sh",
+    "cat > ship.sh <<'E'\ngh release create v1.2.3\nE\nsh <ship.sh",
+    "cat >ship <<'EOF'\ngit tag -a v1.2.3 -m tiny\nEOF\nchmod +x ship; ./ship",
+    `python3 -c 'import helper; helper.run("gh release create v1.2.3")'`,
+    "git submodule foreach 'gh release create v1.2.3'",
+    "git -c 'alias.ship=!gh release create v1.2.3' ship",
+    "git rebase --exec 'gh release create v1.2.3' HEAD~1",
+    "cat <<EOF\n$(gh release create v1.2.3)\nEOF",
+    `git commit -m "$(cat <<EOF\n$(gh release create v1.2.3)\nEOF\n)"`,
+  ])("a release is refused however it is started: %s", (command) => expect(outcome(command)).toBe("deny"));
+
   it("gh release and version tags keep their blocks", () => {
     for (const command of [`gh release create v1.2.3 --notes "about semantic-release"`, "gh release create v1.2.3", `cd /elsewhere && git tag -a v1.2.3 -m "semantic-release cut"`, `RELEASE_NOTES_OK="long enough reason" gh release create v1.2.3`]) {
       expect([command, outcome(command)]).toEqual([command, "deny"]);

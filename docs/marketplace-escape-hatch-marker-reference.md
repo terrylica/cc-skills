@@ -737,14 +737,14 @@ These markers are honored by PreToolUse/PostToolUse hooks at runtime — they su
 | **Consumer hook** | `plugins/itp-hooks/hooks/process-storm-patterns.mjs` |
 | **Case-sensitivity mode** | `CASE_INSENSITIVE` |
 | **Window-semantics mode** | `FILE_WIDE` |
-| **Reason policy** | Bare marker accepted (no reason required) |
+| **Reason policy** | Reason required after colon — minimum 10 characters |
 
-**What it does**: Allow a bash command or file content that the process-storm-guard would otherwise block (fork-bomb pattern, gh-recursion subshell, mise-activate-in-zshenv, subprocess-in-while-true, etc.). Used pervasively in daemon entry points (gmail-commander bots, calcom-commander bots) where the pattern is intentional.
+**What it does**: Allow a bash command or a file that the process-storm-guard would otherwise block: a program that copies itself, a loop that starts programs without waiting, gh inside a git credential helper, or full mise/proto activation in .zshenv. Counts only as a comment with its reason on the same line, not inside a quoted text. Since 2026-12-30 nothing else is judged, so of the markers in this repository only the one in the guard's own test file still has an effect.
 
 **Example usage**:
 
 ```
-# PROCESS-STORM-OK
+# PROCESS-STORM-OK: explain the deliberate exception here in at least 10 characters
 ```
 
 ## `PTH-OK`
