@@ -16,7 +16,7 @@ Each spoke is the SSoT for its own subject. The hub carries only the hook invent
 | [plan-mode-detection.md](./plan-mode-detection.md)                                 | Plan-mode detection signals + which hooks honor them                                                           |
 | [read-only-command-detection.md](./read-only-command-detection.md)                 | Read-only command detection (+ SSH remote-bypass semantics)                                                    |
 | [hook-census.md](./hook-census.md)                                                 | Inventory, outcomes and timing of every hook a session loads; the sub-hook timing window; standing-rules check |
-| [what-really-runs.md](./what-really-runs.md)                                       | The shared reader: which programs, shell text and code a Bash call really runs, and what it cannot read        |
+| [what-really-runs.md](./what-really-runs.md)                                       | The shared reader: which Bash calls are only plain text work, so that a guard need not search their texts        |
 
 ## Guards — safety and destructive-action prevention
 

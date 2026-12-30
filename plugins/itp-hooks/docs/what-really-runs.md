@@ -1,42 +1,33 @@
-# The shared reader: what a Bash call really runs
+# The shared reader: is this call only plain text work?
 
-> Spoke of [itp-hooks CLAUDE.md](../CLAUDE.md). Code: [`hooks/lib/what-really-runs.ts`](../hooks/lib/what-really-runs.ts); the list of hiding places is its test, [`what-really-runs.test.ts`](../hooks/lib/what-really-runs.test.ts).
+> Spoke of [itp-hooks CLAUDE.md](../CLAUDE.md). Code: [`hooks/lib/what-really-runs.ts`](../hooks/lib/what-really-runs.ts), its test [`what-really-runs.test.ts`](../hooks/lib/what-really-runs.test.ts).
 
-Guards that searched the whole text of a call refused commit messages, search patterns and stored documents that only named a command (owner decision, 2026-12-30: guards judge what a command really runs). This reader replaces those searches. Guards move to it one at a time, each after a trial week; none uses it yet.
+**What it is for.** Guards that searched the whole text of a call refused messages, search patterns and stored documents that only named a command (owner decision, 2026-12-30: guards judge what a command really runs). This reader recognises calls made only of plain commands: reading, printing, storing a text in a file, sending a message. In such a call no text runs, so a guard need not search the texts.
 
-## "Complete" must be earned
+**What it is not for.** It does not find commands, and it does not defend against somebody hiding one on purpose. It frees plain text from a refusal, nothing more. No guard uses it yet; guards move to it one at a time, each after a trial week.
 
-`whatReallyRuns(command)` says `complete: true` only when every part of the call has a form in its tables: the program, the options that decide what runs, where the input comes from, and where the output goes. Everything else makes the call unreadable, with the reason in `unread`. An error inside the reader and every limit do the same; it never throws.
+## The rule for a guard
 
-**The rule for a guard:** while `complete` is false, keep the old rule on the whole call. When it is true, judge the lists alone. So a gap in the tables costs a needless refusal at worst, as today.
+`whatReallyRuns(command)` returns `complete`, `unread` (the reasons when it is not complete) and `commands` (each program with its arguments, also those inside a substitution).
 
-## The answer
+- **`complete` is false:** keep the old rule on the whole call. This is the normal case.
+- **`complete` is true:** look at `commands` only. A guard about `gh pr create` still finds it there.
 
-| Field | Holds |
-| --- | --- |
-| `complete`, `unread` | whether the call was read completely, and if not, why |
-| `commands` | each program with its arguments (`text`: holds spaces; `known`: false when a variable could not be filled in), what stands in front of it, background, and the script file it runs |
-| `shell` | the shell text that runs, without stored heredocs, quoted texts and comments, for rules about loops and `&` |
-| `code` | Python or JavaScript handed to an interpreter |
-| `files` | the files the call writes, with their text when it stands in the call. `$F?` or `code?` is a file whose name is not known |
+## The tables
 
-A program that is not in the tables has `known: false`. It may run its arguments, as in `op run -- gh …`; `runsOf(reading, /^gh$/)` finds both kinds. `describeRun(run)` names a finding for the message, for example `` `git push` (in `bash -c`, in `ssh host`) ``.
+`PLAIN_PROGRAMS` and `PLAIN_SUBCOMMANDS` in the code list every program with every option it may have. Whatever is not listed makes the call unreadable: another program, a path in front of a name, another option in any spelling, a wrapper, an assignment, a loop, a condition, a function, a word that a variable, a substitution or a file pattern would fill in. Exceptions, all of them exact forms:
 
-## What it reads
+- `echo` only prints its words, so any word will do.
+- The value of a listed option may hold a substitution when it is one quoted word: `--body "$(cat text.md)"`. The commands inside are read as well.
+- Orca's command as its own guide writes it, `"${ORCA_CLI_COMMAND:-orca}"`, also held by one variable.
+- Python in a quoted heredoc that imports at most `json` and `os` and names nothing that starts programs or loads code. A name in a text counts as well.
 
-Programs that only read or send text, `bash -c`, `eval` and `trap` with a literal text, `ssh` with a literal command, every `-exec` of `find`, a shell or an interpreter with one quoted heredoc, the wrappers of the shared walker with their usual options, and a variable that is set exactly once in the call. `${NAME:-default}` counts as its default when the call never sets the name; the environment is not seen.
+A call that writes a file stays complete only when the name is written out and is no setting (no name that begins with a dot; in a folder that does, only `.md` and `.txt`). With a commit or a `gh` message in the call, the only file it may write is that message, because a git hook could run any other.
 
-Code counts as read when it names nothing that can start a program and loads only modules from a short list. A name in a comment or a text counts as well: such code is unreadable.
+**An entry must earn its place:** it is listed only because a refusal of the measured week needs it. The five entries for commits and GitHub messages were asked for. A test gives every entry options that it does not list. Before adding an entry, name the refusal that needs it.
 
-## What it does not read
+## Limits
 
-- a text piped or given to a shell, a script or a program it does not know;
-- a variable set twice, in a loop, by `read` or behind `eval`, where it decides what runs;
-- a file the call writes and may then run, under any name, also through a copy, a link, a program or code. Once a call writes anything but a document, every script, task or unknown program in it counts as one that may run it;
-- code that starts programs or loads other code, and Perl and Ruby altogether;
-- settings, variables and options that hold a command for another program, aliases, unknown git commands, and areas of Orca that start programs;
-- open quotes, and a substitution inside a heredoc.
+2 million characters and 5,000 commands; past them, on broken syntax and on any error in the reader, the call is not complete.
 
-**Limits:** 5 levels of nesting, 5,000 commands, 2 million characters over all levels, 10,000 characters for the value of a variable. They hold before the work grows; past them the call is unreadable.
-
-**Not seen at all, also in a complete call:** the content of a script already on disk (`runsFile` names it), what a task such as `bun test` runs, what git hooks do, and programs replaced through `PATH`. A guard that cares about a script has to open it itself, and only an ordinary file with a size limit.
+Even a complete call can start programs that do not stand in it: git hooks and settings already on disk, a program replaced through `PATH`, an agent that a message or `worker-start` sets to work. The old rules do not see these either.

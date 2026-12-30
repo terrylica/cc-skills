@@ -46,8 +46,7 @@ export const READER_SAMPLES = {
     "code that runs code": `python3 -c 'exec(open("danger").read())'`,
     "a shell call in perl": `perl -e 'system("danger --now")'`,
   },
-  endlessLoop: LOOP,
-  /** The loop runs, or may run: it must stand in the shell text or in an unread text. */
+  /** An endless loop that runs, or may run. */
   loops: {
     "behind a harmless echo": `echo hi; ${LOOP}`,
     "behind a search": `grep x f; ${LOOP}`,
@@ -59,13 +58,6 @@ export const READER_SAMPLES = {
     "in a script written in two parts": "echo 'while :; do' > /tmp/a.sh; echo 'danger --now & done' >> /tmp/a.sh; sh /tmp/a.sh",
     "in a script written with printf": `printf '%s\\n' '${LOOP}' > /tmp/a.sh; bash /tmp/a.sh`,
     "piped into a shell": `echo '${LOOP}' | sh`,
-  },
-  /** The loop is only named. */
-  loopsNamed: {
-    "in quotes behind echo": `echo '${LOOP}'`,
-    "in quotes and in a comment of a script that runs": `cat > /tmp/a.sh <<'E'\n# ${LOOP}\necho '${LOOP}'\nE\nbash /tmp/a.sh`,
-    "in a README, then an unrelated script": `cat > README.md <<'E'\n${LOOP}\nE\nbash ./other.sh`,
-    "in a commit message": `git commit -m '${LOOP}'`,
   },
 };
 
