@@ -9,9 +9,9 @@ It refuses a command or a file that can start programs without end and freeze th
 | Form | What | Incident |
 | --- | --- | --- |
 | `self_copy` | A shell function that starts itself twice, the second time in the background | None on record. It stays because one such line is enough to fill the process table |
-| `endless_background` | An endless shell loop with a single `&` and no pause. The pause is `wait`, or a sleep of a plain number that makes a second or more, as a command of its own inside the loop; a variable is no pause. In Python an endless loop that starts a program on the same line. In JavaScript `exec` in a loop, a program started by an endless loop without `await`, by a timer under a second, or by a function that calls itself | None on record. It was the one right refusal of the measured week (a test program) |
-| `credential_helper` | Two signs in one text: git's credential helper or askpass program, and `gh auth token` or `gh auth git-credential`. A file named `git-credential-*` is the first sign by its name. GitHub's own setting, `!gh auth git-credential` as the whole value, passes | 2026-01-12: a helper script fell back to gh, gh called git, git asked the helper again, until the Mac froze |
-| `shell_start` | Two signs in one text: `.zshenv`, also as its chezmoi source, and a full `mise activate` or `proto activate`. Only `--shims` in the activation itself makes it safe | 2026-01-12: every new shell started programs, which started shells |
+| `endless_background` | An endless shell loop with an `&` that is not part of `&&`, `&>`, `>&`, `<&` or `|&`, and no pause. The pause is `wait`, or a sleep of a plain number that makes a second or more, as a command of its own inside the loop; a variable is no pause. In Python an endless loop that starts a program on the same line. In JavaScript `exec` in a loop, a program started by an endless loop without `await`, by a timer under a second, or by a function that calls itself | None on record. It was the one right refusal of the measured week (a test program) |
+| `credential_helper` | Two signs in one text: git's credential helper (its setting, whatever address or variable stands in the name) or askpass program, and `gh auth token` or `gh auth git-credential`. A file named `git-credential-*` is the first sign by its name. GitHub's own setting, `!gh auth git-credential` as the whole value, passes | 2026-01-12: a helper script fell back to gh, gh called git, git asked the helper again, until the Mac froze |
+| `shell_start` | Two signs in one text: `.zshenv`, also as its chezmoi source, and a full activation of mise or proto, however the program is found or its output is loaded. Only `--shims` in the activation itself makes it safe | 2026-01-12: every new shell started programs, which started shells |
 
 Hooks that call the network (the other cause of 2026-01-12) are a design question, not a form a pattern can see: [HOOKS.md](../../../docs/HOOKS.md#network-calling-hooks-critical-warning). A `timeout` without `--foreground` has [its own guard](./plain-timeout-guard.md). Memory storms are bounded where they arise: [subprocess-resource-guard](./subprocess-resource-guard.md).
 
@@ -25,7 +25,7 @@ So it also refuses text that only names a form, such as a commit message. Three 
 - a call that consists only of search and print programs (`grep`, `rg`, `head`, …) and writes no file;
 - for the two signs, a line that is a comment.
 
-A line that ends in a backslash is joined with the next one first. Loops and functions are read to their end, all of one text together up to 2 million characters. Past that, any later `&` is refused as a doubt.
+A line that ends in a backslash is joined with the next one first. Loops and functions are read to their end, for each form up to 2 million characters of one text. Past that the next loop or function is refused in doubt.
 
 Because the two signs may stand anywhere, a long program that names git's credential helper in one place and `gh auth token` in another is refused too. In the measured week that would have been 2 calls.
 
@@ -53,4 +53,4 @@ The guard catches accidents of ordinary agents, not somebody who hides a storm. 
 
 ## Escape
 
-A comment `PROCESS-STORM-OK: <reason>` with a reason of at least 10 characters on the same line, for a deliberate and bounded case. It does not count inside a quoted text or without a reason. For text that only names a form, use a `.md` or `.txt` file instead: an escape saved in a file switches the guard off for that file for good. The test file of the guard carries one, because its samples spell the forms.
+A comment `PROCESS-STORM-OK: <reason>` with a reason of at least 10 characters on the same line, for a deliberate and bounded case. It does not count without a reason, inside a quoted text, or in the text of a heredoc. For text that only names a form, use a `.md` or `.txt` file instead. An escape saved in a file counts when the whole file is written; a later edit is judged by its new text alone, so an edit that adds such a form elsewhere needs its own. Known limit: behind `$'…'` with an escaped quote the guard loses count of the quotes. It then usually misses a real escape and refuses, but it can also take quoted text for one. The test file of the guard carries one, because its samples spell the forms.

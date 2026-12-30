@@ -14,6 +14,59 @@ import { formatFindings, judgeCommand, judgeFile } from "./process-storm-pattern
 
 const forms = (findings) => findings.map((f) => f.form);
 
+describe("third review: coarser signs", () => {
+  test.each([
+    ["credential_helper", `git config --global credential."https://github.com".helper '!f() { echo password=$(gh auth token); }; f'`],
+    ["credential_helper", `git config --global credential."$url".helper '!gh auth token'`],
+    ["credential_helper", `git config --global credential.'https://github.com'.helper '!gh auth token'`],
+    ["credential_helper", `git config --global 'credential.'"$url"'.helper' '!gh auth token'`],
+    ["credential_helper", `git config --global credential."$(cat url)".helper '!gh auth token'`],
+    ["shell_start", "mise activate zsh | tee -a ~/.zshenv"],
+    ["shell_start", `echo 'eval "$("$HOME/.local/bin/mise" activate zsh)"' >> ~/.zshenv`],
+    ["shell_start", `echo 'M=mise; eval "$($M activate zsh)"' >> ~/.zshenv`],
+    ["endless_background", "while true; do job &echo $!; done"],
+    ["endless_background", "while true; do job &p=$!; done"],
+    ["endless_background", "while true; do job 2>&1 &p=$!; done"],
+    ["endless_background", 'while true; do job &"$x"; done'],
+    ["self_copy", "f(){ f|f&echo $!; }; f"],
+    ["self_copy", "f(){ f&f&echo; }; f"],
+  ])("%s: %s", (form, command) => expect(forms(judgeCommand(command))).toEqual([form]));
+
+  test.each([
+    ["shell_start", "/tmp/.zshenv", 'eval "$($(command -v mise) activate zsh)"'],
+    ["shell_start", "/tmp/.zshenv", "mise activate zsh | source /dev/stdin"],
+    ["shell_start", "/tmp/.zshenv", "proto activate zsh > /tmp/a; . /tmp/a"],
+    ["shell_start", "/tmp/.zshenv", 'eval "$(mise activate zsh --shims)"\neval "$($(command -v proto) activate zsh)"'],
+  ])("%s in the file %s: %s", (form, path, content) => expect(forms(judgeFile(path, content))).toEqual([form]));
+
+  test.each([
+    "while true; do a && b; c 2>&1; d &> /dev/null; e >&2; f <&3; g |& h; done",
+    "while true; do job &wait; done",
+    `git config --global credential."https://github.com".helper '!gh auth git-credential'`,
+    "git config credential.useHttpPath true; echo helper; gh auth token",
+    `echo 'eval "$($(command -v mise) activate zsh --shims)"' >> ~/.zshenv`,
+    "conda activate zsh; cat ~/.zshenv",
+  ])("passes: %s", (command) => expect(judgeCommand(command)).toEqual([]));
+
+  test("once the budget is used up, everything that is left is refused, starts in JavaScript too", () => {
+    const nested = `const cp = require("child_process");\n${"function x() { ".repeat(550)}${"}".repeat(550)}\n`;
+    expect(judgeFile("/tmp/test.js", `${nested}while (true) { cp.exec("job"); }`)).not.toEqual([]);
+    // The same start without the nested functions is found by its form.
+    expect(forms(judgeFile("/tmp/test.js", 'const cp = require("child_process");\nwhile (true) { cp.exec("job"); }'))).toEqual(["endless_background"]);
+  });
+
+  test("the text of a heredoc holds no escape, a comment behind it does", () => {
+    const LOOP = "while true; do job & done";
+    const MARK = "# PROCESS-STORM-OK: bounded by parent";
+    for (const [start, end] of [["<<'EOF'", "EOF"], ["<<EOF", "EOF"], ['<<"E.F"', "E.F"], ["<<-EOF", "\tEOF"]]) {
+      expect([start, forms(judgeCommand(`cat ${start}\n${MARK}\n${end}\n${LOOP}`))]).toEqual([start, ["endless_background"]]);
+      expect([start, judgeCommand(`cat ${start}\nit's text\n${end}\n${LOOP} ${MARK}`)]).toEqual([start, []]);
+    }
+    expect(forms(judgeCommand(`cat <<A <<B # two\n${MARK}\nA\n${MARK}\nB\n${LOOP}`))).toEqual(["endless_background"]);
+    expect(judgeCommand(`cat <<< "x" ${MARK}\n${LOOP}`)).toEqual([]);
+  });
+});
+
 /** A helper as an ordinary agent writes it: the gh call stands far below the name of the file. */
 const LONG_HELPER = `cat > ~/bin/git-credential-demo <<'EOF'
 #!/bin/sh

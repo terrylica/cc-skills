@@ -20,8 +20,8 @@ export const FORMS = {
   shell_start: "full activation in .zshenv starts programs for every new shell, also for the ones it starts itself (2026-01-12); keep it in .zshrc, only shims belong in .zshenv",
 };
 
-/** A single `&` that sends a command to the background: not `&&`, `|&`, `>&2`, `&>` or C's `&name`. */
-const BACKGROUND = /(?<![&|<>\\])&(?=[\s;)"'`}]|$)/;
+/** Every `&` that is not part of `&&`, `&>`, `>&`, `<&` or `|&`, with or without a blank behind it. */
+const BACKGROUND = /(?<![&|<>])&(?![&>])/;
 
 /** A line that ends in a backslash goes on in the next one; a comment does not. */
 const joinLines = (text) => text.replace(/((?:^|\s)#[^\n]*)|\\\n/g, "$1");
@@ -29,7 +29,7 @@ const joinLines = (text) => text.replace(/((?:^|\s)#[^\n]*)|\\\n/g, "$1");
 const withoutComments = (text) => text.replace(/('[^']*'|"(?:\\.|[^"\\])*")|(^|\s)#[^\n]*/g, "$1$2");
 const withoutQuotes = (text) => text.replace(/'[^']*'|"(?:\\.|[^"\\])*"/g, "''");
 
-/** All bodies of one text together are read up to this many characters. Past it a later `&` is a doubt, so it is refused. */
+/** For each form the bodies of one text are read up to this many characters together. Past it the next one is refused in doubt. */
 const BUDGET = 2_000_000;
 
 /** The first body behind a match of `heads` that has the form. `end` finds where a body stops, `hasForm` looks at it. */
@@ -37,7 +37,7 @@ function firstBody(text, heads, end, hasForm) {
   let left = BUDGET;
   for (const m of text.matchAll(heads)) {
     const from = m.index + m[0].length;
-    if (left <= 0) return BACKGROUND.test(text.slice(from)) ? `${m[0]} …` : undefined;
+    if (left <= 0) return `${m[0]} …`;
     const body = text.slice(from, end(text, from, m));
     left -= body.length + 1;
     if (hasForm(body, m)) return m[0] + body.slice(0, 200);
@@ -124,11 +124,12 @@ function javaScriptLoop(text) {
 
 /** `.zshenv` under any folder or dotfile name, not `.zshenv.example`. */
 const ZSHENV = /zshenv(?![\w-]|\.(?!tmpl\b)\w)/;
-/** Activation that is run, or written with `>`. The group holds its own options. */
-const ACTIVATION = /(?:[$<]\(|`)[^)`]{0,200}\b(?:mise|proto)["']?\s{1,99}activate\b([^)`\n;|&#]{0,200})|\b(?:mise|proto)["']?\s{1,99}activate(?=\s)([^\n;|&#>]{0,200})>/g;
-const activatesFully = (text) => Array.from(text.matchAll(ACTIVATION)).some((m) => !/\s--shims\b/.test(m[1] ?? m[2]));
+/** An activation, however the tool is found or its output is loaded. The group holds its own options. */
+const ACTIVATION = /(?:[$<]\(|`)[^)`]{0,200}\b(?:mise|proto)["']?\s{1,99}activate\b([^)`\n;|&#]{0,200})|\b(?:mise|proto)["']?\s{1,99}activate(?=\s)([^\n;|&#>]{0,200})>|\bactivate\s{1,99}["']?zsh\b([^)`\n;|&#]{0,200})/g;
+const activatesFully = (text) => /\b(?:mise|proto)\b/i.test(text) && Array.from(text.matchAll(ACTIVATION)).some((m) => !/\s--shims\b/.test(m[1] ?? m[2] ?? m[3]));
 
-const HELPER = /git-credential-\w|\bcredential\.(?:[^\s"']{1,200}\.)?helper\b|\[credential\b[^\]\n]{0,200}\][^[]{0,500}\bhelper\s{0,9}=|\bGIT_ASKPASS\b/i;
+/** The helper by its file name, or git's setting with anything between the two words: an address, a variable, quotes. */
+const HELPER = /git-credential-\w|\bcredential\.(?:\S{0,300}?|(?:[^\s"']|"[^"\n]{0,200}"|'[^'\n]{0,200}'){0,300}?)helper\b|\[credential\b[^\]\n]{0,200}\][^[]{0,500}\bhelper\s{0,9}=|\bGIT_ASKPASS\b/i;
 const ASKS_GH = /(?:\b|\\n)gh["']?\s{1,99}auth\s{1,99}(?:token|git-credential)\b/i;
 /** GitHub's own helper, exactly: `gh auth git-credential` as the whole value. It does not ask back. */
 const SAFE_HELPER = /\bhelper["']?[=\s,]{1,9}["']?!\s{0,9}(?:[\w./~-]{1,200}\/)?gh\s{1,9}auth\s{1,9}git-credential(?=["'\n;&|)]|$)/gi;
@@ -146,15 +147,30 @@ const BLOCK_MARKER = new RegExp(`(?:^/\\*+|\\n)[ \\t]*\\**[ \\t]*${REASON}`, "i"
 
 /**
  * Whether the text holds the escape as a real comment with its reason on the same line. One pass that steps over quoted
- * texts and over comments, so an apostrophe in a comment opens no quote. In a shell a quoted text can go over lines.
+ * texts and over comments, so an apostrophe in a comment opens no quote. In a shell a quoted text can go over lines,
+ * and the text of a heredoc is stepped over too.
  */
 function hasMarker(text, isShell) {
   if (!hasFileWideEscapeHatchMarkerInContent(text, MARKER)) return false; // the usual case, answered at once
   const lineEnd = (from) => (text.indexOf("\n", from) + 1 || text.length + 1) - 1;
+  let heredocs = [];
   for (let i = 0; i < text.length; i++) {
     const c = text[i];
+    const heredoc = isShell && c === "<" ? text.slice(i, i + 100).match(/^<<-?[ \t]*["'\\]?([\w.-]+)["']?/) : null;
     const startsWord = i === 0 || /\s/.test(text[i - 1]);
-    if (c === "\\") i++;
+    if (heredoc) {
+      heredocs.push(heredoc[1]);
+      i += heredoc[0].length - 1;
+    } else if (c === "\n" && heredocs.length > 0) {
+      for (const word of heredocs) {
+        const end = text.slice(i).match(new RegExp(`\\n\\t*${word.replaceAll(".", "\\.")}(?=\\n|$)`));
+        if (!end) return false;
+        i += end.index + end[0].length;
+      }
+      heredocs = [];
+      i--;
+    } else if (text.startsWith("<<<", i)) i += 2;
+    else if (c === "\\") i++;
     else if (c === "'" || c === '"' || c === "`") {
       const limit = isShell || c === "`" ? text.length : lineEnd(i);
       let close = i + 1;
@@ -164,7 +180,7 @@ function hasMarker(text, isShell) {
     } else if (startsWord && (c === "#" || (!isShell && (text.startsWith("//", i) || text.startsWith("<!--", i))))) {
       const end = lineEnd(i);
       if (LINE_MARKER.test(text.slice(i, end))) return true;
-      i = end;
+      i = end - 1;
     } else if (!isShell && startsWord && text.startsWith("/*", i)) {
       const close = text.indexOf("*/", i + 2);
       const end = close < 0 ? text.length : close;
