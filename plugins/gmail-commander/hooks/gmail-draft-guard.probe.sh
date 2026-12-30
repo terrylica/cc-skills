@@ -55,7 +55,8 @@ echo "MUST BLOCK — LAYER 5: the write lives INSIDE the script (command line na
 FIX="$(mktemp -d)"
 trap 'rm -rf "$FIX"' EXIT
 
-# The options count only when they belong to the command that names the script (draft-script-run.ts).
+# The script's name and one of its options anywhere in one call are enough. A narrower rule was tried on 2026-12-30 and
+# let several of these runs through, so they stand here as a warning. Text that names both is refused too.
 REPO='plugins/gmail-commander/scripts/gmail-draft.ts'
 CACHE='~/.claude/plugins/cache/cc-skills/gmail-commander/36.0.0/scripts/gmail-draft.ts'
 NL=$'\n'
@@ -94,11 +95,16 @@ probe BLOCK 'piped into bun'                 "cat $REPO | bun - --account a"
 probe BLOCK 'options from a substitution'    "bun $REPO \$(cat opts); other-tool --body x"
 probe BLOCK 'argument list in a program'    "python3 -c 'run([\"bun\", \"$REPO\", \"--subject\", \"a --body b\"])'"
 
-echo "MUST ALLOW — the name is text and the option belongs to something else"
-probe ALLOW 'review record with its reasons' "python3 - <<'E'${NL}v={${NL}'scripts/gmail-draft.ts':'reply parent judged again',${NL}'SKILL.md':'explains --account and --body in one place',${NL}}${NL}E"
-probe ALLOW 'read it, then another command'  "sed -n 1,20p $REPO; other-tool --body x"
-probe ALLOW 'read it, option on next line'   "grep -n linkify $REPO${NL}other-tool --from here"
-probe ALLOW 'message with a list of files'   "orca orchestration send --to x --body 'ready' --files-modified a.ts,$REPO,b.ts"
+probe BLOCK 'redirection right after it'     "bun $REPO</dev/null --account a"
+probe BLOCK 'output right after it'          "bun $REPO>out.json --account a"
+probe BLOCK 'positional word of a shell'     "bash -c 'bun \"\$0\" --account a' $REPO"
+probe BLOCK 'positional word through set'    "set -- $REPO; bun \"\$1\" --account a"
+probe BLOCK 'through read'                   "read -r t <<< $REPO; bun \"\$t\" --account a"
+probe BLOCK 'loop over two lines'            "for t in \\${NL}  $REPO; do${NL}  bun \"\$t\" --account a${NL}done"
+probe BLOCK 'link over two lines'            "ln -s \\${NL}  $REPO \\${NL}  /tmp/d.ts; bun /tmp/d.ts --account a"
+
+echo "MUST BLOCK — text that names both, for the same reason"
+probe BLOCK 'read it, then another command'  "sed -n 1,20p $REPO; other-tool --body x"
 
 echo "MUST BLOCK — a mention does not cover a write in the same call"
 probe BLOCK 'read it, then POST by hand'     "head -3 $REPO; other-tool --body x; curl -X POST $DRAFTS -d @m.json"

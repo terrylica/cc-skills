@@ -11,3 +11,13 @@ test("gmail-draft-guard.probe.sh: every case answers as expected", () => {
   expect(lines.filter((l) => l.startsWith("  ok")).length).toBeGreaterThan(55);
   expect(r.exitCode).toBe(0);
 });
+
+test("the refusal of another copy says what to do when the script is only text", () => {
+  const command = "bun plugins/gmail-commander/scripts/gmail-draft.ts --account a";
+  const r = Bun.spawnSync(["bash", join(import.meta.dir, "gmail-draft-guard.sh")], {
+    stdin: new TextEncoder().encode(JSON.stringify({ tool_input: { command } })),
+  });
+  expect(r.exitCode).toBe(2);
+  const advice = r.stderr.toString().replace(/\n/g, " ");
+  expect(advice).toContain("write the text with the Edit or Write tool, or leave the options out; never use an exception for it");
+});

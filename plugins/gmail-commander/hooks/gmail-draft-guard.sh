@@ -165,11 +165,6 @@ case "$CMD" in
     if ! grep -qE -- '--(account|body|from)([[:space:]]|=)' <<<"$CMD"; then
       exit 0
     fi
-    # The options must belong to the command that names the script: a review record or a message that names the
-    # file, beside another program with a --body, is text. Any doubt or failure answers "run". A call that is let
-    # through here still passes the layers below, which look for a write by hand.
-    script_mention="$(bun "$(dirname "${BASH_SOURCE[0]}")/draft-script-run.ts" <<<"$CMD" 2>/dev/null || echo run)"
-    if [[ "$script_mention" != "text" ]]; then
     # LAYER 4 (2026-07-30): the right TOOL from the WRONG COPY.
     #
     # This rule used to allow any path ending in `scripts/gmail-draft.ts`. On 2026-07-29 the builder
@@ -190,10 +185,12 @@ A source checkout can be many commits behind the installed plugin. On 2026-07-30
 and re-introduced two already-fixed bugs into an email to a client — welded lists and a
 mojibake subject line.
 
+If the script and its options are only text here (a note, a message, a review record), write the text with the Edit or
+Write tool, or leave the options out; never use an exception for it.
+
 If you are deliberately testing a local build, prefix the command with GMAIL_DRAFT_ADHOC_OK=1.
 MSG
     exit 2
-    fi
     ;;
 esac
 

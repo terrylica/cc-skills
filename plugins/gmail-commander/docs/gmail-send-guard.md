@@ -22,7 +22,7 @@ Nothing stopped it. `gmail-draft-guard.sh` watches only the drafts API, and a Ba
 - A Bash content reader (`cat`, `jq`, `python3`, `bun -e`, `cp`, `head`, `base64`, ...) aimed at the directory, directly, after `cd` into it, or in a `for` loop over it; `find -exec` over it.
 - Executing a script outside this plugin's `scripts/` whose source references the directory.
 
-The guard also refuses a command in which the folder's name is only text: a note, a message, a search pattern. Then write the text with the Edit or Write tool, or describe the folder in words; never use the escape for it. The refusal says the same.
+The guard also refuses a command in which the folder's name is only text, such as a note written by a heredoc, an agent message or a search pattern. The one exemption is the text of a `git` or `gh` message (see below). For any other mention write the text with the Edit or Write tool, or describe the folder in words; never use the escape for it. The refusal says the same.
 
 ## What it allows
 

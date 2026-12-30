@@ -45,7 +45,7 @@ unwraps paragraphs and emits `multipart/alternative` with a `text/html` part.
 - Read-only `GET` passes. Escape hatch: prefix with `GMAIL_DRAFT_ADHOC_OK=1`.
 - **Fails open** on parse errors — advisory infrastructure must never wedge a session.
 
-**Another copy of the builder is refused only when it is run (2026-12-30).** The guard refuses a call that names `scripts/gmail-draft.ts` outside the installed marketplace copy and gives it `--account`, `--body` or `--from`. The option must belong to the command that names the script, up to the end of that command (`hooks/draft-script-run.ts`). Before, an option anywhere in the call was enough, so a review record or a list of files beside another program's `--body` was refused. Every doubt counts as a run: the name or the options go through a variable, a loop, a list, a copy or `xargs`, or the helper fails. Known limits: a call that reaches the installed copy through a variable for its folder is refused; so is a sentence in which the script's name is followed by one of the options. A call that is let through still passes the checks for a write by hand.
+A copy of the builder other than the installed marketplace one is refused when its path and one of `--account`, `--body` or `--from` stand anywhere in one call, also when both are only text. For text, use the Edit or Write tool or leave the options out. Known limits, not refused: an option in quotes, and the bare script name after a change into its folder.
 
 ### Layer 2 — mojibake detector
 
