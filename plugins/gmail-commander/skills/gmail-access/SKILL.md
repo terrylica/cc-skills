@@ -402,7 +402,7 @@ Full row shape: `date`, `draftId`, `from`, `messageId`, `snippet`, `subject`, `t
 
 ## Accounts on Google's MCP connection
 
-Some personal accounts reach Gmail through Google's own MCP server, because Google's terms require that of AI agents from 2027-02-01. `~/.claude/tools/gmail-routes.json` says which; never change it without the owner. **The commands are the same**, but Google offers no way to do these, and the tools say so:
+Some accounts reach Gmail through Google's own MCP server, because Google's terms require that of AI agents from 2027-02-01, on personal and company accounts; the others move one after the other. `~/.claude/tools/gmail-routes.json` says which have moved; never change it without the owner. **The commands are the same**, but Google offers no way to do these, and the tools say so:
 
 | Command | What to do instead |
 | --- | --- |

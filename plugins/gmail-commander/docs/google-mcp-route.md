@@ -1,6 +1,6 @@
 # Google's MCP server as a second route
 
-From 1 February 2027 Google's [Workspace AI Tools Addendum](https://workspace.google.com/terms/ai-tools) requires AI agents to reach Gmail through Google's MCP server or its `gwscli`. A tool that a Workspace administrator certifies for the internal-use exception is exempt. The owner decided on 2026-12-28: personal Gmail accounts use Google's MCP server inside this plugin, Workspace accounts stay on the direct route, and the commands stay the same.
+From 1 February 2027 Google's [Workspace AI Tools Addendum](https://workspace.google.com/terms/ai-tools) requires AI agents to reach Gmail through Google's MCP server or its `gwscli`. This holds for personal and for Workspace accounts. The owner decided on 2026-12-28 that both kinds move to Google's MCP server inside this plugin, one account after the other, each with a test on made-up mail first. An account that has not moved yet is still on the direct route. The commands stay the same. The terms also know an exception for internal use, which a Workspace administrator has to certify; it is not used here, and nobody certifies it.
 
 ## Choosing the route
 
@@ -251,19 +251,22 @@ A live check with made-up mail on a test mailbox, run on 2026-12-28 at `38e0ddd6
 - Not measured: whether the count of a search includes drafts. Nothing depends on it, because no number of a search is used.
 - From an earlier run on the same day: drafts are in `messageCount`, and a stored reply draft's link to the message it answers could not be confirmed. If the first were wrong, conversations with a draft would stay hidden.
 
-## What to remove once the personal accounts are switched
+## What to remove once the accounts have moved
 
-Workspace accounts keep the direct route, so its code stays. What goes is everything that only served personal accounts on it:
+The direct route goes as a whole when the last account has moved, not by itself on 1 February 2027. Until then its code stays for the accounts that have not moved. Two things can keep parts of it longer:
+
+- **Programs without AI** may go on using the ordinary interface: "for deterministic, non-AI automations only, use standard Google Workspace APIs" ([Google](https://knowledge.workspace.google.com/admin/apps/control-which-apps-access-google-workspace-data), read 2026-12-29). Google does not say whether this holds for a program whose results an AI agent reads; until that is clear, treat it as not one of them. So a function below goes only when no such program uses it either.
+- **An old sign-in** is ended only after the owner's yes, for each account by itself. Never delete or revoke one because this list names it.
 
 | What | Replaced by |
 | --- | --- |
-| **Sign-ins:** each personal account's old token and `*.app-credentials.json` in the token folder, and its old OAuth client in Google Cloud | a sign-in from a client marked for an AI-powered agent |
-| **Settings:** personal token commands passed to `attribution-parse.ts --token-cmd` | `--account` |
-| **Settings:** any hourly refresher, digest or bot deployment that reads a personal account through `restThreadSource` or the REST API | the CLI with a routes file, or `openMcpMailbox` |
+| **Sign-ins,** after the owner's yes: the moved account's old token and `*.app-credentials.json` in the token folder, and its old OAuth client in Google Cloud | a sign-in from a client marked for an AI-powered agent |
+| **Settings:** token commands passed to `attribution-parse.ts --token-cmd` | `--account` |
+| **Settings:** any hourly refresher, digest or bot deployment that reads a moved account for an AI agent through `restThreadSource` or the REST API | the CLI with a routes file, or `openMcpMailbox` |
 | **Functions:** `attribution-parse.ts --token-cmd` with its own `fetch`, once no caller is left | `connect()` in `gmail-draft.ts` |
 | **Functions:** `anySpecialAccount()` in `route.ts`, which exists only for `--token-cmd` | nothing |
 | **Functions:** `privateThreads()` in `private-addresses.ts`, once the outside digest uses `screenThreads` | `screenThreads()` |
-| **Documents:** the consumer-account and "Testing" mode parts of `skills/gmail-access/references/gmail-api-setup.md`, and the personal examples in `skills/gmail-access/references/env-setup.md` and `skills/gmail-access/SKILL.md` | the section "Choosing the route" above |
+| **Documents:** the consumer-account and "Testing" mode parts of `skills/gmail-access/references/gmail-api-setup.md`, and the examples for the direct route in `skills/gmail-access/references/env-setup.md` and `skills/gmail-access/SKILL.md` | the section "Choosing the route" above |
 | **Trial:** the folder `trials/google-mcp/`, which was never committed | this route |
 
-If the internal-use exception is ever not granted for the Workspace accounts, they move too, and then the whole direct route goes: `clientThreadSource`, `restThreadSource`, `vendor/googleapis-gmail.js`, the REST part of `gmail-draft.ts`, `gmail-images.ts` and the `exists` probe.
+With the last account the rest of the direct route goes: `clientThreadSource`, `restThreadSource`, `vendor/googleapis-gmail.js`, the REST part of `gmail-draft.ts`, `gmail-images.ts` and the `exists` probe.
