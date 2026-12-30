@@ -45,6 +45,8 @@ unwraps paragraphs and emits `multipart/alternative` with a `text/html` part.
 - Read-only `GET` passes. Escape hatch: prefix with `GMAIL_DRAFT_ADHOC_OK=1`.
 - **Fails open** on parse errors — advisory infrastructure must never wedge a session.
 
+**Another copy of the builder is refused only when it is run (2026-12-30).** The guard refuses a call that names `scripts/gmail-draft.ts` outside the installed marketplace copy and gives it `--account`, `--body` or `--from`. The option must belong to the command that names the script, up to the end of that command (`hooks/draft-script-run.ts`). Before, an option anywhere in the call was enough, so a review record or a list of files beside another program's `--body` was refused. Every doubt counts as a run: the name or the options go through a variable, a loop, a list, a copy or `xargs`, or the helper fails. Known limits: a call that reaches the installed copy through a variable for its folder is refused; so is a sentence in which the script's name is followed by one of the options. A call that is let through still passes the checks for a write by hand.
+
 ### Layer 2 — mojibake detector
 
 Blocks draft writes whose body carries UTF-8-read-as-Latin-1 corruption (`—` → `â€"`).
@@ -187,9 +189,7 @@ fingers when the guard is right. Then the fix itself rejected `~/.claude/...`, t
 guard's own error message prints, and blocked `bun test` on the builder. Both were caught by
 dogfooding within minutes, and both are now in the probe.
 
-`hooks/gmail-draft-guard.probe.sh` asserts 18 cases in both directions. Run it after ANY change to the
-guard: `GMAIL_DRAFT_ADHOC_OK=1 bash hooks/gmail-draft-guard.probe.sh` (the hatch is required because
-the probe's own argument strings would otherwise trip the guard that runs it).
+`hooks/gmail-draft-guard.probe.sh` asserts its cases in both directions, and `gmail-draft-guard.test.ts` runs it in the unit suite. Run it after ANY change to the guard: `GMAIL_DRAFT_ADHOC_OK=1 bash hooks/gmail-draft-guard.probe.sh` (the hatch is required because the probe's own argument strings would otherwise trip the guard that runs it).
 
 **`drafts.update` was tried and rejected on evidence.** Replacing a draft in place would avoid the
 window in which two drafts exist and would keep the id stable. Measured against the live account:

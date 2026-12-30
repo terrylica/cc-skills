@@ -341,6 +341,7 @@ const TOKEN_ADVICE = [
   "  which mailbox / send-as aliases / expiry:  bun ~/.claude/plugins/marketplaces/cc-skills/plugins/gmail-commander/scripts/gmail-accounts.ts",
   "  mail reads and drafts:                     the gmail CLI (scripts/gmail-cli/gmail) and scripts/gmail-draft.ts",
   "Metadata operations (ls, stat, test -f, mv, rm) are allowed.",
+  "If the folder's name is only text here (a note, a message, a search pattern), write the text with the Edit or Write tool, or describe the folder in words; never use an exception for it.",
 ].join("\n");
 
 /**

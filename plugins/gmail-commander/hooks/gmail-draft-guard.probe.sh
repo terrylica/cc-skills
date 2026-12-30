@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2016,SC2088  # the samples are text: nothing in them may expand here
 # Both-directions proof for gmail-draft-guard. Run with GMAIL_DRAFT_ADHOC_OK=1 so the probe strings
 # in this script do not trip the guard that is invoking it.
 G="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/gmail-draft-guard.sh"
@@ -53,6 +54,56 @@ echo "MUST BLOCK — LAYER 5: the write lives INSIDE the script (command line na
 # drafts with hard-wrapped bodies while every command-string layer reported ALLOW.
 FIX="$(mktemp -d)"
 trap 'rm -rf "$FIX"' EXIT
+
+# The options count only when they belong to the command that names the script (draft-script-run.ts).
+REPO='plugins/gmail-commander/scripts/gmail-draft.ts'
+CACHE='~/.claude/plugins/cache/cc-skills/gmail-commander/36.0.0/scripts/gmail-draft.ts'
+NL=$'\n'
+echo "MUST BLOCK — a run of another copy, however it is written"
+probe BLOCK 'versioned install'              "bun $CACHE --account a --body b.md"
+probe BLOCK 'bun run, other options first'   "bun run $REPO --to x@example.com --reply-to 1 --body b.md"
+probe BLOCK 'node, option with ='            "node $REPO --account=a"
+probe BLOCK 'wrappers in front'              "env -u HTTPS_PROXY timeout --foreground 60 bun $REPO --account a"
+probe BLOCK 'after a cd'                     'cd plugins/gmail-commander; bun scripts/gmail-draft.ts --account a'
+probe BLOCK 'folder in a variable'           'D=~/x; bun "$D/scripts/gmail-draft.ts" --account a'
+probe BLOCK 'folder from a program'          'bun "$(cc-plugin-root gmail-commander)/scripts/gmail-draft.ts" --account a'
+probe BLOCK 'options on continued lines'     "bun $REPO \\${NL}  --to x@example.com \\${NL}  --account a"
+probe BLOCK 'separators inside quotes'       "bun $REPO --subject 'one; two | three & four' --account a"
+probe BLOCK 'separators in double quotes'    "bun $REPO --subject \"it's \\\"one\\\"; two\" --account a"
+probe BLOCK 'line break inside quotes'       "bun $REPO --subject 'one${NL}two' --account a"
+probe BLOCK 'substitution before the option' "bun $REPO --subject \$(cat s.txt; true) --account a"
+probe BLOCK 'redirection before the option'  "bun $REPO 2>&1 --account a"
+probe BLOCK 'inside bash -c'                 "bash -c 'bun $REPO --account a'"
+probe BLOCK 'inside a heredoc for bash'      "bash <<'E'${NL}bun $REPO --account a${NL}E"
+probe BLOCK 'the second mention is the run'  "head -3 $REPO; bun $REPO --account a"
+
+echo "MUST BLOCK — the script or its options come through a variable or another program"
+probe BLOCK 'script in a variable'           "T=$REPO; bun \"\$T\" --account a"
+probe BLOCK 'exported, from a program'       'export T="$(cc-plugin-root gmail-commander)/scripts/gmail-draft.ts"; bun $T --body b.md'
+probe BLOCK 'whole call in an array'         "c=(bun $REPO); \"\${c[@]}\" --account a"
+probe BLOCK 'array over several lines'       "c=(${NL}bun${NL}$REPO${NL}); \"\${c[@]}\" --account a"
+probe BLOCK 'loop variable'                  "for t in $REPO; do bun \$t --account a; done"
+probe BLOCK 'options in an array'            "o=(--account a --body b.md); bun $REPO \"\${o[@]}\""
+probe BLOCK 'function that passes them on'   "d() { bun $REPO \"\$@\"; }; d --account a"
+probe BLOCK 'through xargs'                  "ls $REPO | xargs -I{} bun {} --account a"
+probe BLOCK 'a copy that is then run'        "cp $REPO /tmp/d.ts; bun /tmp/d.ts --account a"
+probe BLOCK 'found by a substitution'        "bun \$(ls -t */scripts/gmail-draft.ts | head -1) --account a"
+probe BLOCK 'found by backticks'             "bun \`ls $REPO\` --account a"
+probe BLOCK 'found by find'                  "find . -path '*/scripts/gmail-draft.ts' -exec bun {} --account a \\;"
+probe BLOCK 'piped into bun'                 "cat $REPO | bun - --account a"
+probe BLOCK 'options from a substitution'    "bun $REPO \$(cat opts); other-tool --body x"
+probe BLOCK 'argument list in a program'    "python3 -c 'run([\"bun\", \"$REPO\", \"--subject\", \"a --body b\"])'"
+
+echo "MUST ALLOW — the name is text and the option belongs to something else"
+probe ALLOW 'review record with its reasons' "python3 - <<'E'${NL}v={${NL}'scripts/gmail-draft.ts':'reply parent judged again',${NL}'SKILL.md':'explains --account and --body in one place',${NL}}${NL}E"
+probe ALLOW 'read it, then another command'  "sed -n 1,20p $REPO; other-tool --body x"
+probe ALLOW 'read it, option on next line'   "grep -n linkify $REPO${NL}other-tool --from here"
+probe ALLOW 'message with a list of files'   "orca orchestration send --to x --body 'ready' --files-modified a.ts,$REPO,b.ts"
+
+echo "MUST BLOCK — a mention does not cover a write in the same call"
+probe BLOCK 'read it, then POST by hand'     "head -3 $REPO; other-tool --body x; curl -X POST $DRAFTS -d @m.json"
+
+echo "LAYER 5 again: files that write, and files that do not"
 
 cat >"$FIX/mailer.ts" <<'EOF'
 const r = await fetch("https://gmail.googleapis.com/gmail/v1/users/me/drafts", {
