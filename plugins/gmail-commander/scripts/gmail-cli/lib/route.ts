@@ -1,6 +1,6 @@
 /**
  * How an account reaches Gmail: `direct` (Gmail's REST API) or `google-mcp` (Google's Gmail MCP server,
- * which Google's terms require of agents on personal accounts from 2027-02-01).
+ * which Google's terms require of AI agents from 2027-02-01, on personal and company accounts; docs/google-mcp-route.md).
  *
  * The route is a setting, never a guess. ~/.claude/tools/gmail-routes.json maps an
  * account, by the name of its sign-in (GMAIL_OP_UUID, or --account), to a route:
@@ -53,7 +53,7 @@
  * file can hold a reader, and for it the route and the kind of mailbox count as they stand there.
  *
  * GMAIL_ROUTES_FILE names a further file, for a deployment. For an account that both name, its route and its limit count
- * there, and what closes mail counts from both: no variable switches off a setting of the standard file.
+ * there, and what closes mail counts from both: no variable switches off a protection of the standard file.
  *
  * No file, or an account it does not name: direct. A file that cannot be read or holds anything else
  * stops every program, because the wrong route could break Google's terms for that account.

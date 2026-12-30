@@ -51,69 +51,15 @@ SSoT: `BOT_COMMANDS` in [`scripts/lib/commands.ts`](./scripts/lib/commands.ts).
 | `/status`  | Bot status and stats                         |
 | `/help`    | Show all commands                            |
 
-## OAuth Token Architecture (interactive CLI)
+## The sign-in of the interactive CLI
 
-Two-layer token system for the CLI on a workstation:
-
-```
-Browser Auth (one-time, interactive)
-  → Google issues: access_token (1h TTL) + refresh_token (7d TTL in Testing mode)
-  → Saved to: ~/.claude/tools/gmail-tokens/<GMAIL_OP_UUID>.json
-
-Silent refresh (automatic, no browser)
-  → The CLI refreshes an expired access_token itself on the next call
-  → An optional operator-local hourly refresher can keep the cached token warm
-```
-
-### Credential Cache (TCC Anti-Pattern Fix)
-
-The CLI uses a **two-file** strategy so repeated calls never prompt:
-
-| File                          | Contents                                 | Changes?                       |
-| ----------------------------- | ---------------------------------------- | ------------------------------ |
-| `<uuid>.json`                 | access_token, refresh_token, expiry_date | On every refresh               |
-| `<uuid>.app-credentials.json` | client_id, client_secret                 | Never (static OAuth app creds) |
-
-`client_id`/`client_secret` are fetched from 1Password **once** on first run and cached locally. Subsequent runs read only local files → no `op` subprocess → no TCC prompt.
-
-**Without 1Password** (a Linux host has no 1Password desktop app): set `GMAIL_OAUTH_CLIENT_ID` + `GMAIL_OAUTH_CLIENT_SECRET`, or `GMAIL_OAUTH_CLIENT_FILE`, from whatever secret store the machine has. They are read before the cache and never written to disk, and `GMAIL_OP_UUID` then only names the token cache. The consent page opens with `xdg-open` in a Linux graphical session; over SSH the CLI prints the URL and the `ssh -L` port forward instead. Source: `scripts/gmail-cli/lib/credential-source.ts`; doc: [env-setup.md](./skills/gmail-access/references/env-setup.md#without-1password-for-example-on-linux).
-
-**Consent only for a person at a terminal (2026-12-05).** With no saved token, `getAuthClient` opens a consent page only when stdin is a TTY or `GMAIL_ALLOW_BROWSER_CONSENT=1` is set; otherwise it exits 1, before any 1Password read, naming the account and the `gmail auth` command to run in Orca's floating terminal. A cache or 1Password item without a non-empty `client_id` and `client_secret` is never cached, returned or turned into a consent URL. Why: an agent looping over every token base hit two bases with a `{}` cache and opened two `Missing required parameter: client_id` pages in the owner's Chrome. The bot's subprocess calls are non-interactive and so never consent; the deployment mints its own tokens (`GmailAuth`).
-
-To force a fresh 1Password lookup (e.g., after rotating OAuth app credentials):
-
-```bash
-rm ~/.claude/tools/gmail-tokens/<uuid>.app-credentials.json
-```
-
-### Diagnosing `invalid_grant`
-
-When the refresh token expires, the CLI reports `invalid_grant`. Fix for the CLI: move the token file aside and re-consent via browser — see [gmail-access SKILL.md](./skills/gmail-access/SKILL.md#diagnosing-invalid_grant). The deployment holds its own refresh token; renewing that one is a runbook task in the private repository.
+- An account signs in from its two sign-in files or from the owner's vault (`sign_in_from`), never from both. The CLI refreshes an expired access token itself.
+- **Consent is for a person at a terminal.** Without a saved sign-in the CLI exits 1 and names the `gmail auth` command for Orca's floating terminal. Never loop over accounts to see which ones work, and never set `GMAIL_ALLOW_BROWSER_CONSENT` for an agent.
+- "Not signed in", or `invalid_grant`: tell the owner. The files, the causes, a host without 1Password and a rotated client: [`docs/oauth-sign-in.md`](./docs/oauth-sign-in.md). The vault: [`docs/vault-sign-in.md`](./docs/vault-sign-in.md).
 
 ## Environment Variables
 
-| Variable                       | Read by                          | Required | Description                                                                                                        |
-| ------------------------------ | -------------------------------- | -------- | ------------------------------------------------------------------------------------------------------------------ |
-| `GMAIL_OP_UUID`                | CLI, `lib/gmail-client.ts`       | Yes      | 1Password item UUID for OAuth credentials; also names the token cache file                                         |
-| `GMAIL_OP_VAULT`               | CLI                              | No       | 1Password vault (default: `Employee`)                                                                              |
-| `OP_SERVICE_ACCOUNT_TOKEN`     | `op` (first run only)            | No       | 1Password service account for biometric-free `op read`                                                             |
-| `GMAIL_OAUTH_CLIENT_ID`        | CLI                              | No       | OAuth client ID; with `GMAIL_OAUTH_CLIENT_SECRET`, replaces 1Password (Linux)                                      |
-| `GMAIL_OAUTH_CLIENT_SECRET`    | CLI                              | No       | OAuth client secret; set together with `GMAIL_OAUTH_CLIENT_ID`                                                     |
-| `GMAIL_OAUTH_CLIENT_FILE`      | CLI                              | No       | Client JSON from Google Cloud Console; replaces 1Password                                                          |
-| `GMAIL_ALLOW_BROWSER_CONSENT`  | CLI                              | No       | `1` lets a non-interactive process open the consent page                                                           |
-| `GMAIL_LAUNCHER_TRACE`         | `scripts/gmail-cli/gmail`        | No       | `1` prints which route the launcher took (binary or source) to stderr                                              |
-| `GMAIL_PRIVATE_ADDRESSES_FILE` | every read path                  | No       | A second private-address list; it counts beside `~/.claude/tools/gmail-private-addresses.txt`, never instead of it |
-| `GMAIL_ROUTES_FILE`            | every program                    | No       | A second routes file, for a deployment; what `~/.claude/tools/gmail-routes.json` closes stays closed               |
-| `TELEGRAM_BOT_TOKEN`           | `lib/bot-factory.ts`, formatting | Bot      | Telegram bot token                                                                                                 |
-| `TELEGRAM_CHAT_ID`             | `lib/bot-factory.ts`, formatting | Bot      | The one authorized chat ID                                                                                         |
-| `HAIKU_MODEL`                  | `lib/agent-router.ts`, commands  | Bot      | Claude model for triage and free-text routing                                                                      |
-| `GMAIL_CLI_BIN`                | `lib/gmail-client.ts`            | No       | Path to the `gmail` launcher or `gmail-bin` (default: the marketplace path)                                        |
-| `CLAUDE_BIN`                   | agent router, commands           | No       | Explicit `claude` executable for the Agent SDK                                                                     |
-| `AGENT_TIMEOUT_MS`             | `lib/agent-router.ts`            | No       | Per-query timeout for free-text routing                                                                            |
-| `AUDIT_DIR`                    | `bot.ts`, `lib/audit.ts`         | No       | NDJSON audit log directory                                                                                         |
-| `BOT_STATE_FILE`               | `bot.ts`, `lib/state.ts`         | No       | Bot state file path                                                                                                |
-
-In the deployment these are injected from its own secret store at deploy time. None of them belongs in a workstation env file on the bot's behalf.
+`GMAIL_OP_UUID` names the account and is the only one that the CLI always needs. The bot needs `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID` and `HAIKU_MODEL`; in the deployment they come from its own secret store, and none of them belongs in a workstation env file. All variables, with what reads them: [`docs/environment-variables.md`](./docs/environment-variables.md).
 
 ## Canonical Gmail draft builder + guard
 
@@ -150,58 +96,48 @@ bun $HOME/.claude/plugins/marketplaces/cc-skills/plugins/gmail-commander/scripts
 
 **No earlier version may linger (2026-11-21).** Every run compares the new draft with every other draft in the account (`scripts/lingering-drafts.ts`): the same sender, a shared recipient and the same subject, once Braille Tally cells and `Re:` are ignored, is an earlier version; another subject to the same people is reported as `related`. For a batch whose drafts in play are listed in a manifest, `scripts/gmail-drafts-audit.ts --account <tokenbase> --keep-file <manifest> [--prune]` flags everything else from the same sender to the same people. Procedure: [`skills/gmail-access/SKILL.md`](./skills/gmail-access/SKILL.md) § "No earlier version may linger".
 
-## Private addresses: mail only the owner reads (2026-12-25)
+## Private addresses: mail only the owner reads
 
-A conversation that involves an address listed in `~/.claude/tools/gmail-private-addresses.txt` (one bare address per line, `#` comments) is never shown to an agent by any tool here. Lists and searches leave out the whole thread and give only a count on stderr. A direct read or reply is refused with **exit 5**. A list file that exists but cannot be read or parsed refuses every read with **exit 6**. With no file, nothing changes. The decision is always about the whole thread, in this order: headers, reply links, snippets, then the text of every message; the first private result ends it. One message that only mentions a listed address in its text hides the whole thread (owner, 2026-12-28). **This is a rule in the tool, not a lock**: the token can still read everything. Logic and adapters: `scripts/gmail-cli/lib/private-addresses.ts`, imported by the CLI library, `gmail-draft.ts`, `lingering-drafts.ts`, `gmail-drafts-audit.ts`, `attribution-parse.ts` and the bot's `lib/gmail-client.ts`. Any new read path must screen through it too.
+A conversation that involves an address in `~/.claude/tools/gmail-private-addresses.txt` is never shown to an agent by any tool here, and one message is enough to hide the whole thread. **This is a rule in the tool, not a lock**: the token can still read everything, so never look for another way to the mail.
 
-**The NO AI rule (2026-12-26).** A line `no-ai-domain example.com` in the same file names a company domain: a message that involves an address at that domain (or a subdomain) in any screened address header and whose subject says NO AI (`NO AI`, `no ai`, `NOAI`, `NO-AI`, `NO_AI`, any dash, full-width letters, next to Chinese text; matched after RFC 2047 decoding and NFKC normalisation) is private in the same way, and so is its whole thread. A subject that cannot be read counts as NO AI. With screening on, empty or malformed headers are private too. Because Gmail starts a new thread when a reply changes its subject, a thread that passes is also checked through its `In-Reply-To` and `References` headers (one level, at most 50 ids; a failed lookup leaves the thread unchecked, see below). Versions before this rule reject the domain line and refuse every read with exit 6, which is the intended fail-closed behaviour for an old install. `gmail exists --message-id <id> [--label <name>]` is the delivery probe for real-mail tests: a count and allowed labels for one Message-ID, never a subject, sender, snippet or body; it skips the screen on purpose. The scheduled digest has its own implementation in the private deployment and is **not** covered by this code. Tests: `scripts/gmail-cli/lib/private-addresses.test.ts`, `scripts/private-addresses.test.ts`, `scripts/private-threads.test.ts` (every path against one fake Gmail) and `scripts/private-entry-points.test.ts` (the real programs; removing the check from one fails it). The headers, matching rules and per-path behaviour: [`skills/gmail-access/SKILL.md`](./skills/gmail-access/SKILL.md) § "Private addresses". Never commit a real address: tests and docs use example.com.
+- **Exit 5:** refused, the message is private or left out by a rule. **Exit 6:** the list cannot be read, so nothing is read. **Exit 7:** nobody knows, because a check failed or Google wants a person's approval; never report that as private. **Exit 8:** a list is shown but may not be complete; never report it as "nothing found".
+- **The lines of the list:** an address, an address with `before <time>`, `visible-address`, `no-ai-domain` (mail of a company whose subject says NO AI). Older versions refuse a line that they do not know, with exit 6: update the plugin first. `gmail check-list <file>` judges a candidate.
+- **One place decides:** `threadVerdict` in `scripts/gmail-cli/lib/private-addresses.ts`. A new content rule belongs there, and every new read path must screen through it. Never scan a message on its own elsewhere.
+- **Never commit a real address:** tests and docs use example.com. An error carries a status and fixed words, never an address, a Message-ID or Gmail's answer.
+- The scheduled digest has its own implementation in the private deployment and is **not** covered by this code.
 
-**Cut-off times and the reply line (2026-12-27).**
+The matching rules, the retry rule, complete answers, the tests and the reasons: [`docs/private-addresses.md`](./docs/private-addresses.md). Read it before you change anything about screening.
 
-- **Cut-off times:** an address line may end with `before <ISO-8601 UTC time>`. The address is then private only for mail Gmail received before that time (`internalDate`, which the ThreadSource adapters carry as the pseudo header `X-Gmail-Internal-Date`). A missing date counts as earlier. The snippet and text checks ignore cut-off addresses, and no text is fetched for a list that holds only such addresses.
-- **The reply line:** in a thread that involves a `no-ai-domain` address, a message whose text parts quote one of `REPLY_LINES` is private. The parts come from `ThreadSource.payloads()` (`format=full`), read in memory after every metadata check passed, and fetched once when the address check needs them too. A failed fetch leaves the thread unchecked.
-- **Visible addresses (2026-12-28):** a line `visible-address owner@example.com` closes a conversation wherever the address can be read, but on google-mcp it does not leave one with hidden headers unchecked. Named gap: mail that came only through a hidden delivery header or Bcc, with a file, is shown there. Mail with a file from somebody who also stands in a closed conversation stays closed (`#bySender` in `google-mcp.ts`, one search a run); that needs `own_addresses` in the routes file, and without it the run says that the check was not done. Tests: `scripts/file-sender.test.ts`. Versions up to 36.7.0 refuse the line (exit 6). Tests: `scripts/visible-address.test.ts`; details: [`docs/google-mcp-route.md`](./docs/google-mcp-route.md).
-- **HTML names:** the search for addresses decodes every name of the HTML standard, from the generated `scripts/gmail-cli/lib/html-entities.ts` (source and generator are named in it). Never add single names by hand.
-- **Old versions refuse both:** versions before 36.3.0 refuse a cut-off line (exit 6), so update the plugin before adding one.
-- **Checking a candidate:** `gmail check-list <file>` (`checkCandidate`) judges a file by the same `readLine` as the programs, before the standard list, the routes or a sign-in are looked at. Keep it that way, and keep addresses out of its words. Tests: `scripts/check-list.test.ts`.
-- **Required lines:** a file with the list's full name plus `.required` beside it names lines the list must hold. While it exists, a list that is missing, empty or lacks one refuses every read (exit 6). It is checked in `loadPrivateAddresses`, so every tool has it; without the file nothing changes, and older versions ignore it.
-- **External digests:** a digest that uses `privateThreads(restThreadSource(get), …)` gets both rules without a code change, but only from its next deploy.
+## Accounts, routes and limits: `gmail-routes.json`
 
-**One decision, one retry rule (2026-12-28).** `threadVerdict` in `private-addresses.ts` is the only place that decides about a thread, and it has three answers: `clear`, `private`, `unchecked`. The last two name the kind of rule that decided, never an address, subject or text. Only `clear` is shown. A new content rule belongs there and nowhere else: a path must never scan a message on its own.
+From 2027-02-01 Google's terms require AI agents to use Google's Gmail MCP server, on personal and company accounts. The one exemption, and the owner's decision which accounts stay direct: [`docs/google-mcp-route.md`](./docs/google-mcp-route.md). `~/.claude/tools/gmail-routes.json` says for each account which route it takes, `direct` or `google-mcp`. An account that it does not name stays direct, and a file that cannot be understood stops every program. Never infer a route.
 
-- **Unchecked** means that a request failed, so nobody knows whether the thread is private. A direct read or reply is refused with **exit 7** and says so; `list`, `search`, `export` and `drafts` leave the thread out, count it on its own stderr line and end with exit 8; the lingering check stops with exit 4 and `gmail-drafts-audit.ts` with exit 2. Never report it as private.
-- **The retry rule** covers every path: at most 8 screening requests at a time, at most 4 attempts, no retry later than 10 seconds after the run's first failure (`screeningRun()`, one per program run, handed to every check), and never earlier than `Retry-After` asks. It covers 408, 429, 5xx, a 403 that names a rate limit, and a broken connection. The Google client's own retries are off for these requests.
-- **An empty answer:** Gmail answers a reply-link lookup with **204 and no body** when the mailbox does not hold that message. This means "no such message", so it hides nothing. Only a real 204 or a complete empty list counts; a blank 200 does not. Lookups read up to 5 pages, one with more is not finished, and only a page that failed is asked for again.
-- **The same messages at every step:** each answer about a thread is keyed by message id and must name exactly the messages of the first one, the message asked for included. A draft is shown only in the version that was checked.
-- **No text may be missing:** a text part that Gmail sends by id is fetched (up to 10 MB). Content that is shorter than the size Gmail gives, or that is not base64url, and a payload without a type leave the thread unchecked.
-- **Errors carry a status and fixed words**, never the request's address or Gmail's answer: both can repeat a Message-ID, an address or mail.
-- **Why:** the Google client accepted the 204 and the REST scripts failed on it, and a failed lookup counted as private. So `gmail-draft.ts --reply-to` refused ordinary threads that `gmail read` showed. The REST scripts also had no retries. A REST caller must use `gmailHttpError(…)` and `gmailJson(…)`, and a test uses `scripts/testing/fake-gmail.ts`, which answers 204 where Gmail does.
-- **`privateThreads`** keeps its old two answers for callers outside this plugin: a failed link or text lookup and an incomplete answer count as private, and any other failure throws.
+| The account can have | What it does | Document |
+| --- | --- | --- |
+| `route`, `mailbox`, `requests_a_day`, `own_addresses`, `lists_complete_until` | the way to Gmail, its limit, and how far a list counts as complete | [google-mcp-route](./docs/google-mcp-route.md) |
+| `closed_labels` | closes every conversation with one of these labels | [closed-labels](./docs/closed-labels.md) |
+| `drop` | leaves out single messages from or to an address, and counts them | [drop-list](./docs/drop-list.md) |
+| `folders` | works only for a program started inside one of them | [rules-for-changes](./docs/rules-for-changes.md) |
+| `sign_in`, `reads_visible` | a reader: sees only the conversations with its own addresses | [reader](./docs/reader.md) |
+| `sign_in_from`, `address` | takes the sign-in from the owner's vault | [vault-sign-in](./docs/vault-sign-in.md) |
 
-## Two routes to Gmail: direct, or Google's MCP server (2026-12-28)
+**For every agent that uses the tools:**
 
-From 2027-02-01 Google's terms require agents on personal accounts to use Google's Gmail MCP server. `~/.claude/tools/gmail-routes.json` says per account (`GMAIL_OP_UUID` or `--account`) which route it takes, `direct` or `google-mcp`; an account it does not name stays direct, and a file that cannot be understood stops every program. An account on `google-mcp` can carry its project's daily limit (`requests_a_day`). Each such mailbox needs a Google Cloud project of its own. Never infer a route. How it works, what it cannot do, what was measured, and what to delete once the accounts are switched: [`docs/google-mcp-route.md`](./docs/google-mcp-route.md).
+- Never run `gmail approve` or `gmail auth` for the owner, and never answer Google's approval question.
+- No variable switches a protection off (labels, private addresses, drop list, folders): what the standard files close stays closed. The file that `GMAIL_ROUTES_FILE` names can choose an account's route and daily limit, and can close more.
+- Requests on `google-mcp` are dear (5,000 a day by default, a search counts 10).
+- On `google-mcp` drafts are only ever made, never changed or deleted.
 
-- **Closed labels:** an account can name labels that close every conversation they are in, on either route (`closed_labels`). Rules, cost and limits: [`docs/closed-labels.md`](./docs/closed-labels.md). A new request for something to show on the direct route needs `assertStillOpen` on its answer. Tests: `scripts/closed-labels.test.ts`.
-- **The command line has one reader:** `readArguments` in `lib/arguments.ts`, for the CLI and every script here. A word that is not known ends the program before any request and stands in the sentence: an extra word, an unknown flag, a flag that the command does not use (`COMMANDS` in `cli.ts`), a flag without its value, and a second value for a flag that takes one. `--flag=value` is `--flag value`. Never look a flag up in `process.argv` by hand: what such code does not find, it ignores, and that lost recipients. Tests: `scripts/arguments.test.ts`.
-- **Address headers have two readers, both in `lib/addresses.ts`:** `mailboxes` reads mail that arrived, groups included, for the drop rules and, in addition to its own search, for the private-address check. `entriesOf` reads the recipients that a person or agent gives. It knows only `address` and `Name <address>` with commas between them, and refuses everything else: a forgotten comma, a group or another colon outside of quotes, a line break that does not go on after white space, an empty place between two commas or at the end. Never add a case to it to let more through; `addresses.test.ts` builds over a thousand lists, and each must hold exactly its addresses or be refused before any request. `addressesAsked` also refuses an empty list, an address with letters outside ASCII, and a list that the written header would change, on both routes. Both take an address exactly as it stands (RFC 5322). Never write a third pattern for addresses. The search for private addresses in texts (`addressesIn`) is another thing: it may find too much, never too little. Tests: `scripts/addresses.test.ts`.
-- **Drop list:** an account can name senders and recipients whose single messages are left out (`drop`), and every list says how many. It is judged by `notShown` in the answer that would be shown, so a new request for something to show must ask for `DROP_HEADERS` and pass through `assertStillOpen` or `stillOpen`, on both routes. Rules and limits: [`docs/drop-list.md`](./docs/drop-list.md). Tests: `scripts/drop-rules.test.ts`.
-- **Folder limit:** an account with `folders` works only for a program that is started inside one of them, by the real path; anywhere else exit 1, before the sign-in. The check stands in `settingFor` (`route.ts`), through which every program asks for its route. Tests: `scripts/folder-limit.test.ts`.
-- **A reader** (`sign_in`, `reads_visible`, `folders`) is an entry that sees only the conversations with its own visible addresses, which are closed for the account. `forReader` makes its list and `threadChecks` decides, by the same search for both sides. Whatever a reader is told must be the same whether other mail exists or not: no counts, and one sentence for every refusal. A new line, count or command has to look at `source.reads` first. Rules and limits: [`docs/reader.md`](./docs/reader.md). Tests: `scripts/reader.test.ts`.
-- **A sign-in from the vault** (`sign_in_from`, `address`): the account takes its sign-in from a scope of the owner's `vault` command in every run and never has a file. `vaultSignIn` (`lib/vault-sign-in.ts`) is the only way to it: the vault is asked once a run, the address is compared every time, and nothing falls back. A new program signs in through `createGmailClient()` or `connect()`. Never put a value into an argument, a variable of this process, a message or a file, never try a failed one again, and never call the real vault in a test. Only `authorizeVault` stores one, with a person at a terminal. Limit, setting and tiers: [`docs/vault-sign-in.md`](./docs/vault-sign-in.md). Tests: `scripts/vault-sign-in.test.ts`.
-- **One function starts other programs:** `startProgram` (`lib/start-program.ts`), with a named list of variables, so that no program gets the sign-in and none can be made to print it. Never call `Bun.spawn` elsewhere; a test looks for it. A new way to a sign-in calls `assertSafeStart()` first: it stops a run in which Bun or Google's client would print the requests, or would not check Google's certificate. Tests: `scripts/vault-sign-in.test.ts`.
-- **No variable switches a setting off:** the standard files in `~/.claude/tools` always count, and `GMAIL_ROUTES_FILE` and `GMAIL_PRIVATE_ADDRESSES_FILE` only add a file (`settingFor`, `loadPrivateAddresses`). A new setting that closes something must be merged there too. A test that calls the library in its own process calls `withoutStandardSettings()` first, so that it never reads the owner's files. Tests: `scripts/settings-files.test.ts`.
-- **Partial results:** a list that may not be complete ends with exit 8 and `"complete": false` in `--json`: on both routes when anything in the run could not be checked (`noteGaps` in `gmail.ts`), and on google-mcp also when Google left something out, and always for an account that does not say `"mailbox": "personal"`. Mail that a rule leaves out is no reason. A refused call (`ApprovalNeededError`) is exit 7, never an empty result. A new command that lists something must go through `printList` in `cli.ts`. The bot takes exit 8 as a failure, on purpose. Tests: `scripts/google-mcp-partial.test.ts`.
-- **Approval:** `gmail approve` (`lib/approval.ts`) is the only code that gives `McpClient` an `ask`, and so the only run that can show or answer Google's approval question: at a terminal, from the keyboard, never in an agent's shell. Never pass `ask` anywhere else, never add a flag, variable or file that answers, and never run it for the owner. `lists_complete_until` is written by a person, after a live test. Tests: `scripts/approve.test.ts`.
-- **One set of rules:** `McpMailbox` in `scripts/gmail-cli/lib/google-mcp.ts` is a `ThreadSource` for `threadVerdict`. Change a private-address rule in `private-addresses.ts` only.
-- **New Gmail calls:** in the CLI library go through the client that `createGmailClient()` returns, in the scripts through `connect()` in `gmail-draft.ts`, and check with `threadSourceOf(client)` or its `source`. A call the MCP server cannot serve must end in a `RouteCannotError` with its own words, and its line in the CLI help and in the skill.
-- **Messages with attachments** (owner, 2026-12-28: "New ones after every possible check; older ones stay hidden"): Google hides most of their headers and no search finds them, so a thread with one is shown only when every listed address has a cut-off and everything in the thread came after the latest one (`#unseen`). Never clear one by a search.
-- **A clear thread is complete and unchanged:** ids and `messageCount` are compared before and after (`heldBy`, `#unchanged`), and a missing older message is judged by the answers of that very thread.
-- **Only what was judged is shown:** `#content` reads a message or draft once, from one answer, and `#shown` gives a command nothing but the content of a cleared thread. Never add a request for content after a verdict, and never combine the content of one answer with an id of another.
-- **Requests are dear** (5,000 a day by default, a search counts 10): the drafts are listed only when `messageCount` says that there can be one, the reply links of a run go into one search (`#searchTogether`), and `verdict-store.ts` keeps verdicts. A stored `clear` stands only for hidden headers and links; what is shown is always judged again from the same answer (`#recall`). `scripts/google-mcp-saving.test.ts` holds upper limits for the cost.
-- **A change in a rule file needs a new `RULES_VERSION`** (`rules-version.ts`; the test prints it), so that no stored verdict outlives its rule.
-- **Drafts are only ever made.** Never add a way to change one here: Google offers no conditional update.
-- **Tests:** `scripts/google-mcp.test.ts`, `scripts/google-mcp-review.test.ts` and `scripts/google-mcp-third-review.test.ts` (a test per finding of the reviews), `scripts/google-mcp-saving.test.ts` (cost, stored verdicts, joint search) and `scripts/google-mcp-programs.test.ts` (the real programs), all on the fake in `scripts/testing/`.
+**Before you change the code, read [`docs/rules-for-changes.md`](./docs/rules-for-changes.md).** The rules that are broken most easily:
+
+- A new request for something to show passes through `assertStillOpen` or `stillOpen`, asks for `DROP_HEADERS`, and on `google-mcp` shows only what was judged, from the same answer.
+- A new Gmail call goes through `createGmailClient()` or `connect()`, and one that Google's server cannot serve ends in a `RouteCannotError`.
+- A new command that lists something goes through `printList`; a new flag goes through `readArguments`, never `process.argv`.
+- Never write another pattern for addresses: `mailboxes` and `entriesOf` in `lib/addresses.ts` are the two readers.
+- A reader is told nothing about other mail: look at `source.reads` before a new line, count or command.
+- Start another program only with `startProgram`, and call `assertSafeStart()` before a new way to a sign-in. Never call the real vault in a test.
+- A new setting that closes something is merged from both files in `settingFor`.
+- A change in a rule file needs a new `RULES_VERSION`; the test prints it.
 
 ## Nothing here sends mail: send guard and the token directory
 
