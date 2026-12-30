@@ -47,3 +47,5 @@ When downgrading, keep the output shape the callers depend on: iter-180 counts
 exactly six `✓ A[1-6]:` verdict lines and iter-181 expects `7/7 assertions
 PASSED`, so the iter-174 harness emits a **`✓`-prefixed, non-failing** line for
 an over-cap scenario under the flag (not a `✗ … REGRESS`).
+
+A test of the output's **form** must accept every form that speed can choose: inside the cap, over it, or not gated. `perf_timing_count_timed_verdict_lines` in the helper counts the lines of the four timed scenarios in any of the three (iter-179 D1, iter-180 D1). Until 2026-12-29 both wanted the words `headroom unused`, which no line has when all four are over their cap, so a release stopped at a load average of 50.

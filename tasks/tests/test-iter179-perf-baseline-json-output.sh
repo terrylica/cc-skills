@@ -4,6 +4,8 @@ set -euo pipefail
 
 ITER179_REPO_ROOT="${AUDIT_REPO_ROOT_OVERRIDE:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}"
 cd "$ITER179_REPO_ROOT"
+# shellcheck source=/dev/null
+source "$ITER179_REPO_ROOT/scripts/lib/perf-timing-skip.sh"
 
 ITER179_ITER174_HARNESS_ABSOLUTE_PATH="$ITER179_REPO_ROOT/tasks/tests/test-iter174-commits-toolkit-perf-baseline.sh"
 
@@ -65,17 +67,21 @@ iter179_assert_substring_present_in_harness_with_human_readable_label \
 
 # ─── Group D: human-mode invocation preserves pre-iter-179 behavior ────────
 echo ""
-echo "GROUP D (2 assertions): human-mode invocation preserves pre-iter-179 banner + per-scenario PASS line behavior (regression-safe)"
+echo "GROUP D (5 assertions): human-mode invocation preserves pre-iter-179 banner + per-scenario PASS line behavior (regression-safe)"
 
 ITER179_HUMAN_MODE_OUTPUT_CAPTURE=$(bash "$ITER179_ITER174_HARNESS_ABSOLUTE_PATH" 2>&1 || true)
 
+# D1 is about the form of the output, not about speed: a busy machine prints the
+# line for a scenario over its cap, and that is a right form too. Wanting the words
+# "headroom unused" stopped a release at a load average of 50.
 ITER179_TOTAL_ASSERTIONS_EVALUATED=$((ITER179_TOTAL_ASSERTIONS_EVALUATED + 1))
+ITER179_TIMED_VERDICT_LINE_COUNT=$(perf_timing_count_timed_verdict_lines <<<"$ITER179_HUMAN_MODE_OUTPUT_CAPTURE")
 if [[ "$ITER179_HUMAN_MODE_OUTPUT_CAPTURE" == *"ITER-174 EMPIRICAL WALL-CLOCK PERF-BASELINE REGRESSION HARNESS"* ]] && \
    [[ "$ITER179_HUMAN_MODE_OUTPUT_CAPTURE" == *"GROUP A (5 assertions)"* ]] && \
-   [[ "$ITER179_HUMAN_MODE_OUTPUT_CAPTURE" == *"headroom unused"* ]]; then
-    echo "  ✓ D1: human-mode emits banner header + GROUP A line + headroom-unused signature (text mode unchanged)"
+   (( ITER179_TIMED_VERDICT_LINE_COUNT == 4 )); then
+    echo "  ✓ D1: human-mode emits banner header + GROUP A line + a verdict line in a known form for each timed scenario (text mode unchanged)"
 else
-    echo "  ✗ D1: human-mode missing banner / GROUP header / headroom-unused signature — pre-iter-179 behavior regressed"
+    echo "  ✗ D1: human-mode missing banner / GROUP header / a verdict line in a known form (${ITER179_TIMED_VERDICT_LINE_COUNT} of 4) — pre-iter-179 behavior regressed"
     ITER179_TOTAL_ASSERTIONS_FAILED=$((ITER179_TOTAL_ASSERTIONS_FAILED + 1))
 fi
 
@@ -86,6 +92,41 @@ if [[ "$ITER179_HUMAN_MODE_OUTPUT_CAPTURE" != *'"iter174_schema_version"'* ]]; t
     echo "  ✓ D2: human-mode output does NOT contain JSON envelope (clean mode separation, no cross-contamination)"
 else
     echo "  ✗ D2: human-mode output LEAKED JSON envelope — mode dispatch broken"
+    ITER179_TOTAL_ASSERTIONS_FAILED=$((ITER179_TOTAL_ASSERTIONS_FAILED + 1))
+fi
+
+# D3-D5: a made-up slow run. It is the harness itself with caps of 1 ms, cut after
+# the four timed scenarios, so its own code prints the lines. scripts/ and tasks/
+# are links, because the harness finds both from its own folder.
+ITER179_SLOW_RUN_DIR=$(mktemp -d)
+trap 'rm -rf "$ITER179_SLOW_RUN_DIR"' EXIT
+mkdir -p "$ITER179_SLOW_RUN_DIR/tasks/tests"
+ln -s "$ITER179_REPO_ROOT/scripts" "$ITER179_SLOW_RUN_DIR/scripts"
+ITER179_SLOW_HARNESS="$ITER179_SLOW_RUN_DIR/tasks/tests/slow-harness.sh"
+sed -E 's/^(ITER174_BASELINE_CAP_MILLISECONDS_FOR_[A-Z0-9_]+)=[0-9]+/\1=1/; s/^(ITER174_NUMBER_OF_WALL_CLOCK_TRIALS_PER_SCRIPT_FOR_MEDIAN_COMPUTATION)=[0-9]+/\1=3/' "$ITER179_ITER174_HARNESS_ABSOLUTE_PATH" \
+    | awk '{ print } left && !--left { done = 1; exit } /^    "A4: / { left = 2 }' >"$ITER179_SLOW_HARNESS" || true
+
+iter179_assert_form_of_a_slow_run() {
+    local human_readable_label="$1" skip_flag="$2" words_of_this_form="$3" output known with_words
+    ITER179_TOTAL_ASSERTIONS_EVALUATED=$((ITER179_TOTAL_ASSERTIONS_EVALUATED + 1))
+    output=$(CC_SKILLS_SKIP_PERF_TIMING="$skip_flag" bash "$ITER179_SLOW_HARNESS" 2>&1 || true)
+    known=$(perf_timing_count_timed_verdict_lines <<<"$output")
+    with_words=$(grep -cF "$words_of_this_form" <<<"$output" || true)
+    if (( known == 4 && with_words == 4 )) && [[ "$output" != *"headroom unused"* ]]; then
+        echo "  ✓ $human_readable_label"
+    else
+        echo "  ✗ $human_readable_label ($known of 4 lines in a known form, $with_words of 4 with '$words_of_this_form')"
+        ITER179_TOTAL_ASSERTIONS_FAILED=$((ITER179_TOTAL_ASSERTIONS_FAILED + 1))
+    fi
+}
+iter179_assert_form_of_a_slow_run "D3: a slow run has the form that D1 wants (every timed scenario over its cap)" "" "% over cap)"
+iter179_assert_form_of_a_slow_run "D4: so has a slow run whose timing is not gated, as in the release" 1 ": skipped (perf timing disabled"
+
+ITER179_TOTAL_ASSERTIONS_EVALUATED=$((ITER179_TOTAL_ASSERTIONS_EVALUATED + 1))
+if [[ "$(printf '%s\n' "  ✗ A1: x: too slow" "  ✓ A2: x: median=5ms" "  ✓ A3: x: median=ms ≤ cap=9ms (1% headroom unused)" "A4: skipped" | perf_timing_count_timed_verdict_lines)" == 0 ]]; then
+    echo "  ✓ D5: a line in another form is not accepted"
+else
+    echo "  ✗ D5: a line in another form is accepted, so D1 proves nothing"
     ITER179_TOTAL_ASSERTIONS_FAILED=$((ITER179_TOTAL_ASSERTIONS_FAILED + 1))
 fi
 
