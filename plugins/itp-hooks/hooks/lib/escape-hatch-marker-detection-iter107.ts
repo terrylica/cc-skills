@@ -211,11 +211,11 @@ function buildEscapeHatchMarkerRegexForConfiguration(
   if (minimumReasonCharacterCount <= 0) {
     return new RegExp(escapedMarkerToken, regexFlags);
   }
-  // The original iter-78 grammar: <MARKER>:\s*[^\s].{(N-1),}
+  // The original iter-78 grammar, with the reason on the marker's own line: <MARKER>:[^\S\n]*[^\s].{(N-1),}
   // (first non-whitespace char + N-1 more chars = ≥N chars of reason)
   const reasonContinuationCount = Math.max(0, minimumReasonCharacterCount - 1);
   return new RegExp(
-    `${escapedMarkerToken}:\\s*[^\\s].{${reasonContinuationCount},}`,
+    `${escapedMarkerToken}:[^\\S\\n]*[^\\s].{${reasonContinuationCount},}`,
     regexFlags,
   );
 }

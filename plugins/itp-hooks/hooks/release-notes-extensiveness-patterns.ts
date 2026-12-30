@@ -63,8 +63,10 @@
 //  substance. The spoke's threshold table mirrors these values — update both.
 // ────────────────────────────────────────────────────────────────────────
 
+import { plainShellCommands } from "./lib/plain-shell-commands.ts";
+import { extractFlagValue, extractFlagValues } from "./lib/shell-arg-extractor.ts";
 import { basename, walkShellInvocations } from "./lib/shell-command-invocation-walker.ts";
-import { lexShellCommands, type Word } from "./lib/shell-command-quote-aware-static-lexer.ts";
+import { lexShellCommands } from "./lib/shell-command-quote-aware-static-lexer.ts";
 
 /** A narrative paragraph must reach this many characters of prose. */
 export const NARRATIVE_MIN_CHARS = 240;
@@ -109,6 +111,11 @@ export interface ReleaseCommandClassification {
   /** semantic-release only: the runs found, and why any of them cannot be measured. */
   runs?: ReleaseRun[];
   uncheckedReason?: string | null;
+}
+
+/** Values we cannot statically resolve (command substitution / variables). */
+function isUnmeasurableValue(raw: string): boolean {
+  return /\$\(|`|\$\{?[A-Za-z_]/.test(raw);
 }
 
 /** First line of the command, trimmed — used for the deny-message preview. */
@@ -179,9 +186,7 @@ export function findReleaseRuns(command: string): { runs: ReleaseRun[]; reason: 
       const args = inv.args.map((w) => w.value);
       if (DIRECTORY_CHANGER.test(inv.program) || (inv.program === "eval" && /\b(?:cd|pushd)\b/.test(args.join(" ")))) moved = true;
       if (inv.program === "pueue" && args.some((a) => /^(?:-w|--working-directory)/.test(a))) moved = true;
-      // A shell may stand behind any wrapper; `.` and `source` only run a file as the program itself (`git -C .`).
-      const sources = /^(?:source|\.)$/.test(inv.program);
-      if (sources || inv.commandWords.some((w, i, all) => /^(?:ba|z|k|da)?sh$/.test(basename(w.value)) && /^[^-]/.test(all[i + 1]?.value ?? ""))) runsScriptFile = true;
+      if (inv.commandWords.some((w, i, all) => SHELL_PROGRAM.test(basename(w.value)) && /^[^-]/.test(all[i + 1]?.value ?? ""))) runsScriptFile = true;
       const task = releaseTask(inv.programWord.value, args) ?? releaseTask(inv.program, args);
       if ((task || SHELL_PROGRAM.test(inv.program)) && inv.commandWords.some((w) => DIRECTORY_FLAG.test(w.value))) moved = true;
       if (!task || args.some((a) => /^(?:--help|-h|--version|-v)$/.test(a))) return;
@@ -206,51 +211,12 @@ export function findReleaseRuns(command: string): { runs: ReleaseRun[]; reason: 
   return { runs, reason };
 }
 
-/** A word of a command; not known when the shell fills something in. */
-interface Argument {
-  value: string;
-  known: boolean;
-}
-const argument = ({ value, raw }: Word): Argument => ({ value, known: /^'[^']*'$/.test(raw) || !/\$[({\w]|`/.test(raw) });
-
-/** What a `gh release create|edit` or `git tag` with these arguments publishes. */
-type JudgeRun = (args: readonly Argument[], segment: string) => ReleaseCommandClassification;
-
-/**
- * Every `gh release create|edit` and `git tag` a command really runs, each judged by its own words. Text that names one
- * (a message, a search, a heredoc that is only stored) is not a run. Counted as a run because it cannot be told apart:
- * a program held in a variable, and a heredoc that ssh receives or that is written before the same call runs a script
- * file. Of a command that cannot be read to the end, everything it names counts.
- */
-function judgeGithubRuns(command: string): ReleaseCommandClassification[] {
-  const found: ReleaseCommandClassification[] = [];
-  let runsScriptFile = false;
-  const segment = firstLine(command);
-  const judge = (rule: JudgeRun, words: readonly Word[]): void => void found.push(rule(words.map(argument), segment));
-  walkShellInvocations(
-    command,
-    /\b(?:gh|git|release|tag)\b/,
-    (inv) => {
-      const args = inv.args.map((w) => w.value);
-      const unknown = inv.programWord.value.startsWith("$");
-      if (inv.program === "eval") found.push(...judgeGithubRuns(args.join(" ")));
-      if ((unknown || inv.program === "gh") && args[0] === "release" && /^(?:create|new|edit)$/.test(args[1] ?? "")) judge(judgeGhRelease, inv.args.slice(2));
-      // `git -C dir -c key=value tag …`: the subcommand is the first word that is neither an option nor its value.
-      const sub = args.findIndex((a, i) => !a.startsWith("-") && !/^-[Cc]$/.test(args[i - 1] ?? ""));
-      if ((unknown || inv.program === "git") && args[sub] === "tag") judge(judgeGitTag, inv.args.slice(sub + 1));
-      // A shell may stand behind any wrapper; `.` and `source` run a file only as the program itself, not in `git -C .`.
-      const sources = /^(?:source|\.)$/.test(inv.program);
-      if (sources || inv.commandWords.some((w, i, all) => /^(?:ba|z|k|da)?sh$/.test(basename(w.value)) && /^[^-]/.test(all[i + 1]?.value ?? ""))) runsScriptFile = true;
-    },
-    (unread) => {
-      for (const m of unread.matchAll(/\b(?:gh\s+release\s+(?:create|new|edit)|git\s+tag)\b/g)) {
-        judge(m[0].startsWith("gh") ? judgeGhRelease : judgeGitTag, lexShellCommands(unread.slice(m.index + m[0].length)).commands[0] ?? []);
-      }
-    },
-  );
-  for (const h of lexShellCommands(command).heredocs) {
-    if (runsScriptFile || h.commandWords.some((w) => basename(w.value) === "ssh")) found.push(...judgeGithubRuns(h.body));
-  }
+function runsGithubReleaseOrTag(command: string): boolean {
+  let found = false;
+  walkShellInvocations(command, /\b(?:gh|git)\b/, (inv) => {
+    const args = inv.args.map((w) => w.value);
+    if (inv.program === "gh" ? args[0] === "release" && /^(?:create|edit)$/.test(args[1] ?? "") : inv.program === "git" && args.includes("tag")) found = true;
+  });
   return found;
 }
 
@@ -269,86 +235,114 @@ export function isEscapeReason(value: string | undefined): boolean {
   return (value ?? "").trim().length >= 10;
 }
 
-const GH_TAKES_VALUE = /^(?:-[tnFR]|--(?:title|notes|notes-file|notes-start-tag|target|repo|discussion-category|tag))$/;
-const TAG_TAKES_VALUE = /^(?:-[mFu]|--(?:message|file|local-user|cleanup|trailer|sort|format|points-at|contains|no-contains|merged|no-merged))$/;
-/** A semver token anywhere in a string. */
+/** A semver token anywhere in a string (unanchored — command may be compound). */
 const SEMVER_ANYWHERE = /\bv?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?\b/;
 
-/** The flags of a command with their values. A word that is the value of a flag is not a flag itself. */
-function flagsOf(args: readonly Argument[], takesValue: RegExp): Map<string, Argument[]> {
-  const flags = new Map<string, Argument[]>();
-  const add = (name: string, value?: Argument): void => void flags.set(name, [...(flags.get(name) ?? []), ...(value ? [value] : [])]);
-  for (let i = 0; i < args.length; i++) {
-    const { value } = args[i];
-    if (value === "--") break;
-    const long = value.match(/^(--[\w-]+)(?:=([\s\S]*))?$/);
-    if (long) {
-      const [, name, attached] = long;
-      if (attached !== undefined) add(name, { ...args[i], value: attached });
-      else add(name, takesValue.test(name) ? args[++i] : undefined);
-      continue;
-    }
-    // `-am "text"`, `-n"text"`: letters up to the first that takes a value.
-    if (!/^-[a-zA-Z]/.test(value)) continue;
-    for (let at = 1; at < value.length; at++) {
-      const name = `-${value[at]}`;
-      if (!takesValue.test(name)) {
-        add(name);
-        continue;
-      }
-      const attached = value.slice(at + 1).replace(/^=/, "");
-      add(name, attached ? { ...args[i], value: attached } : args[++i]);
-      break;
-    }
-  }
-  return flags;
-}
-
-const NO_RELEASE: ReleaseCommandClassification = { isRelease: false };
-/** Only the first word asks for help; further back it could be the value of a flag. */
-const asksForHelp = ([first]: readonly Argument[]): boolean => /^(?:--help|-h)$/.test(first?.value ?? "");
-
-function judgeGhRelease(args: readonly Argument[], segment: string): ReleaseCommandClassification {
-  if (asksForHelp(args)) return NO_RELEASE;
-  const flags = flagsOf(args, GH_TAKES_VALUE);
+function classifyGhRelease(command: string): ReleaseCommandClassification {
+  const segment = firstLine(command.slice(Math.max(0, command.search(/\bgh\s+release\s+(?:create|edit)\b/))));
   // Notes may legitimately come from the tag message → measured on the tag path.
-  if (flags.has("--notes-from-tag")) return NO_RELEASE;
-  const release = { isRelease: true, kind: "gh-release-notes", segment } as const;
-  const [file] = [...(flags.get("--notes-file") ?? []), ...(flags.get("-F") ?? [])];
-  if (file) return file.known ? { ...release, notesFile: file.value } : { ...release, notesUnmeasurable: true };
-  const [notes] = [...(flags.get("--notes") ?? []), ...(flags.get("-n") ?? [])];
-  if (notes) return notes.known ? { ...release, notesText: notes.value } : { ...release, notesUnmeasurable: true };
+  if (extractFlagValue(command, ["--notes-from-tag"]).present) {
+    return { isRelease: false };
+  }
+  const file = extractFlagValue(command, ["--notes-file", "-F"]);
+  if (file.present && file.value) {
+    if (isUnmeasurableValue(file.value)) {
+      return { isRelease: true, kind: "gh-release-notes", segment, notesUnmeasurable: true };
+    }
+    return { isRelease: true, kind: "gh-release-notes", segment, notesFile: file.value };
+  }
+  const notes = extractFlagValue(command, ["--notes", "-n"]);
+  if (notes.present) {
+    if (notes.value === undefined || isUnmeasurableValue(notes.value)) {
+      return { isRelease: true, kind: "gh-release-notes", segment, notesUnmeasurable: true };
+    }
+    return { isRelease: true, kind: "gh-release-notes", segment, notesText: notes.value };
+  }
+  // No --notes / --notes-file / --notes-from-tag → no body at all.
   // `--generate-notes` alone counts as absent (GitHub auto-list, no narrative).
-  return { ...release, notesAbsent: true };
+  return { isRelease: true, kind: "gh-release-notes", segment, notesAbsent: true };
 }
 
-function judgeGitTag(args: readonly Argument[], segment: string): ReleaseCommandClassification {
-  if (asksForHelp(args)) return NO_RELEASE;
-  const flags = flagsOf(args, TAG_TAKES_VALUE);
-  const messages = [...(flags.get("-m") ?? []), ...(flags.get("--message") ?? [])];
-  const [file] = [...(flags.get("-F") ?? []), ...(flags.get("--file") ?? [])];
-  // Lightweight, list and delete are no release notes; neither is a tag without a version.
-  if ((messages.length === 0 && !file) || !args.some((a) => SEMVER_ANYWHERE.test(a.value))) return NO_RELEASE;
-  const tag = { isRelease: true, kind: "git-tag-message", segment } as const;
-  if (file) return file.known ? { ...tag, notesFile: file.value } : { ...tag, notesUnmeasurable: true };
-  if (messages.some((m) => !m.known)) return { ...tag, notesUnmeasurable: true };
-  const texts = messages.map((m) => m.value);
-  return { ...tag, notesText: texts.join("\n\n") };
+function classifyGitTag(afterTag: string): ReleaseCommandClassification {
+  const segment = firstLine(`git tag${afterTag}`);
+  const annotated =
+    /(?:^|\s)(?:-a|-s|--annotate|--sign)(?=\s|$)/.test(afterTag) ||
+    /(?:^|\s)(?:-m|--message|-F|--file)(?:=|\s)/.test(afterTag);
+  if (!annotated) return { isRelease: false }; // lightweight/list/delete tag → not a release note
+  if (!SEMVER_ANYWHERE.test(afterTag)) return { isRelease: false }; // non-semver tag → not a release
+
+  const file = extractFlagValue(afterTag, ["-F", "--file"]);
+  if (file.present && file.value) {
+    if (isUnmeasurableValue(file.value)) {
+      return { isRelease: true, kind: "git-tag-message", segment, notesUnmeasurable: true };
+    }
+    return { isRelease: true, kind: "git-tag-message", segment, notesFile: file.value };
+  }
+  const messages = extractFlagValues(afterTag, ["-m", "--message"]);
+  if (messages.length > 0) {
+    if (messages.some(isUnmeasurableValue)) {
+      return { isRelease: true, kind: "git-tag-message", segment, notesUnmeasurable: true };
+    }
+    return { isRelease: true, kind: "git-tag-message", segment, notesText: messages.join("\n\n") };
+  }
+  // Annotated (-a/-s) but message via editor — cannot measure → allow.
+  return { isRelease: false };
 }
 
 /**
- * Every release and version tag a call makes: what it runs, not what it names. A good first one does not cover a thin
- * second one, so the guard looks at all of them.
+ * Classify a full (possibly compound / multi-line) command. Detection runs over
+ * the WHOLE command (not per-newline segments) so multi-line `--notes "…"` and
+ * `-m "…"` bodies are not fragmented.
  */
-export function classifyReleaseCommands(command: string): ReleaseCommandClassification[] {
+export function classifyReleaseCommand(command: string): ReleaseCommandClassification {
   const { runs, reason } = findReleaseRuns(command);
-  const found = judgeGithubRuns(command).filter((c) => c.isRelease);
-  if (runs.length > 0 || reason) found.unshift({ isRelease: true, kind: "semantic-release", segment: firstLine(command), runs, uncheckedReason: reason });
-  return found;
+  const semanticRelease = { isRelease: true, kind: "semantic-release", segment: firstLine(command), runs, uncheckedReason: reason } as const;
+  if (runs.length > 0) return semanticRelease;
+  // Text that names both releases and `gh release` must not start failing the gh check now that a
+  // mention of semantic-release no longer answers first.
+  const mentionOnly = mentionsSemanticRelease(command) && !runsGithubReleaseOrTag(command);
+  if (!mentionOnly && /\bgh\s+release\s+(?:create|edit)\b/.test(command)) {
+    return classifyGhRelease(command);
+  }
+  const tagMatch = command.match(/\bgit\s+tag\b([\s\S]*)$/);
+  if (!mentionOnly && tagMatch) {
+    return classifyGitTag(tagMatch[1]);
+  }
+  // Names a release, runs none that can be seen, and could not be read to the end: say so.
+  return reason ? semanticRelease : { isRelease: false };
 }
 
-/** The first of them. */
-export const classifyReleaseCommand = (command: string): ReleaseCommandClassification => classifyReleaseCommands(command)[0] ?? NO_RELEASE;
+/** Programs that run no text they are given. Whatever is not here makes a call judged whole, as before. */
+const PLAIN_PROGRAMS: ReadonlySet<string> = new Set(
+  "gh git orca cd echo printf cat tee head tail grep egrep fgrep rg sed cut tr wc sort uniq ls pwd date sleep mkdir cp mv rm touch test true false set unset export local".split(" "),
+);
+/** A call that starts with one of these was always let through whole, and still is unless it is plain. */
+const STARTS_AS_TEXT = /^\s*(?:#|(?:echo|printf)\s|(?:[ef]?grep|rg|ag|ack)\b)/i;
+
+/**
+ * Every release and version tag to judge in a call. In a plain call each one is judged by its own words, so a message
+ * or a note that names one is not a release, and a good first one does not cover a thin second one. Any other call is
+ * judged whole by `classifyReleaseCommand`.
+ */
+export function classifyReleaseCommands(command: string): ReleaseCommandClassification[] {
+  const plain = plainShellCommands(command, PLAIN_PROGRAMS);
+  const found: ReleaseCommandClassification[] = [];
+  // Orca runs text too, in a terminal; only its messages are text.
+  if (!plain || plain.some((c) => c.program === "orca" && c.args[0]?.value !== "orchestration")) {
+    if (!STARTS_AS_TEXT.test(command)) found.push(classifyReleaseCommand(command));
+    return found.filter((c) => c.isRelease);
+  }
+  for (const { program, args } of plain) {
+    // `git -C dir -c key=value tag …`: the subcommand is the first word that is neither an option nor its value.
+    const sub = program === "git" ? args.findIndex((w, i) => !w.value.startsWith("-") && !/^-[Cc]$/.test(args[i - 1]?.value ?? "")) : 0;
+    const [first, second] = args.slice(sub).map((w) => w.value);
+    const words = args.slice(sub + 1).map((w) => w.raw).join(" ");
+    if (/^(?:--help|-h)$/.test((program === "gh" ? args[2]?.value : second) ?? "")) continue;
+    if (program === "gh" && first === "release" && /^(?:create|edit)$/.test(second ?? "")) found.push(classifyGhRelease(`gh release ${words}`));
+    if (program === "git" && first === "tag") found.push(classifyGitTag(` ${words}`));
+  }
+  return found.filter((c) => c.isRelease);
+}
 
 // ────────────────────────────────────────────────────────────────────────
 //  Notes-text extensiveness measurement

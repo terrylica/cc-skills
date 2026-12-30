@@ -6,44 +6,49 @@ It refuses a command or a file that can start programs without end and freeze th
 
 ## What it refuses
 
-| Form                 | What                                                                                                                                                                                         | Incident                                                                                                                                                                                                                     |
-| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `self_copy`          | A shell function, or a script through `$0`, that starts itself twice in one go, the second time in the background                                                                            | None on record. It stays because one such line is enough to fill the process table, and nobody writes it by accident                                                                                                         |
-| `endless_background` | A loop without an end that starts programs with a single `&` and neither waits nor sleeps for a second or more; in JavaScript and TypeScript a call that starts a program and is not awaited | None on record. It was the one right refusal of the measured week (a test program)                                                                                                                                           |
-| `credential_helper`  | `gh` as git's credential helper or askpass program, and any `gh` call inside a script named `git-credential-*`                                                                               | 2026-01-12: a helper script fell back to gh, gh called git, git asked the helper again, until the Mac froze. GitHub's own one-line helper setting (`gh auth git-credential` as the whole value) does not ask back and passes |
-| `shell_start`        | Full `mise activate` or `proto activate` written to `.zshenv`, also in its chezmoi source                                                                                                    | 2026-01-12: every new shell started programs, which started shells. Activation in `.zshrc` and shims in `.zshenv` are right and pass                                                                                         |
+| Form | What | Incident |
+| --- | --- | --- |
+| `self_copy` | A shell function that starts itself twice, the second time in the background | None on record. It stays because one such line is enough to fill the process table |
+| `endless_background` | An endless shell loop with a single `&` and no pause. The pause is `wait`, or a sleep of a second or more, as a command of its own inside the loop. In Python an endless loop that starts a program on the same line. In JavaScript `exec` in a loop, a program started by an endless loop without `await`, by a timer under a second, or by a function that calls itself | None on record. It was the one right refusal of the measured week (a test program) |
+| `credential_helper` | Two signs in one text: git's credential helper or askpass program, and `gh auth token` or `gh auth git-credential` within 500 characters, or anywhere in a file named `git-credential-*`. GitHub's own setting, `!gh auth git-credential` as the whole value, passes | 2026-01-12: a helper script fell back to gh, gh called git, git asked the helper again, until the Mac froze |
+| `shell_start` | Two signs in one text: `.zshenv`, also as its chezmoi source, and a full `mise activate` or `proto activate`. Only `--shims` in the activation itself makes it safe | 2026-01-12: every new shell started programs, which started shells |
 
 Hooks that call the network (the other cause of 2026-01-12) are a design question, not a form a pattern can see: [HOOKS.md](../../../docs/HOOKS.md#network-calling-hooks-critical-warning). A `timeout` without `--foreground` has [its own guard](./plain-timeout-guard.md). Memory storms are bounded where they arise: [subprocess-resource-guard](./subprocess-resource-guard.md).
 
-## What it judges
+## How it judges
 
-- **A command**: the text that may run. Left out is only what is certainly stored, sent or printed: a heredoc for `cat`, `tee`, `git`, `gh` or `orca`, a commit message, a pull request body, a search pattern, words that `echo` prints with nothing behind it, a command for another machine. A text that also holds a substitution stays in, and so does a text that stands in the call a second time where it runs. A command that cannot be read to the end counts in whole.
-- **The files a command writes** with a heredoc, `echo`, `printf` or `tee`, each target by the rule for files, also under the name that `cp`, `mv` or `ln` gives them in the same call. A file that the call also starts counts as a shell file.
-- **A file**: shell files (by extension, by name such as `.zshrc`, or by their first line), scripts named `git-credential-*`, and JavaScript or TypeScript that really starts programs (`child_process` or `Bun.spawn`); quoted text and comments are not code. Documents and other languages are not judged.
+It searches the whole text of a call or a file for signs. It never works out what the text does: no variable, copy, link or pipe is followed. Two attempts to do that let real forms through at every step that was not followed.
 
-## What went on 2026-12-30, and why
+So it also refuses text that only names a form, such as a commit message. Three things are left out:
 
-| Former pattern                                                                                 | Reason                                                                                                                                            |
-| ---------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A function that names itself anywhere near a pipe and an ampersand                             | Matched comments and ordinary helper functions. Replaced by "starts itself twice"                                                                 |
-| An endless loop with any ampersand after it                                                    | Matched output redirections, `&&`, and loops that sleep. Replaced by the rule above                                                               |
-| An endless C-style loop with any ampersand                                                     | Matched C, Objective-C and TypeScript conditions; those files are no longer judged, JavaScript has its own rule                                   |
-| A shell loop around `git credential fill`                                                      | An ordinary loop that waits for each call; no incident                                                                                            |
-| Activation of mise in any `eval` or `source`                                                   | Right in `.zshrc` and in a terminal; only `.zshenv` is dangerous                                                                                  |
-| `mise activate --shims`                                                                        | Shims start nothing                                                                                                                               |
-| Python: a subprocess with a shell, `os.system`, `os.popen`, and any of them in an endless loop | One call that is waited for. An endless Python loop that starts programs without waiting passes now; no incident                                  |
-| JavaScript: an `exec` call in any loop                                                         | Nearly always the `exec` of a regular expression, a text search                                                                                   |
-| JavaScript: a program started from a short interval timer                                      | No incident                                                                                                                                       |
-| JavaScript: a function that starts a program and calls itself                                  | No incident; matched ordinary retries. A program that starts its own file cannot be told from a worker pool by a pattern, so it passes, as before |
+- a file that ends in `.md` or `.txt`, written with the Write or Edit tool;
+- a call that consists only of search and print programs (`grep`, `rg`, `head`, …);
+- for the two signs, a line that is a comment.
+
+A loop or function is read for 3,000 characters.
+
+## What went on 2026-12-30
+
+Each line is a form that the guard refused before and lets through now.
+
+- **Python:** one call of `os.system`, `os.popen` or a subprocess with a shell. It is waited for. This was nearly half of the week's wrong refusals.
+- **JavaScript:** `.exec(` in a loop when the text does not use `child_process` or `Bun.spawn`. It was nearly always a text search. A `…Sync` call, which waits.
+- **Shell loops:** an endless loop whose ampersand is a redirection or `&&`, or that pauses.
+- **C and similar:** an endless `for (;;)` with an ampersand in its body.
+- **Functions:** one whose own name appears in its body only as a path, an argument or in a comment.
+- **Activation of mise** in any other place than `.zshenv`, and with `--shims`.
+- **A loop around `git credential fill`:** it waits for each call.
+- **Documents:** `.md` and `.txt` files.
 
 ## Limits
 
 The guard catches accidents of ordinary agents, not somebody who hides a storm. It does not see:
 
-- JavaScript whose start function was imported under another name (`import { spawn as go }`), and JavaScript inside `node -e`;
+- JavaScript whose start function was imported under another name (`import { spawn as go }`);
 - a script already on disk that a command starts;
-- a loop that starts programs without waiting in Python and other languages.
+- an endless Python loop that starts programs on a later line, and loops in other languages;
+- two signs that are split over two calls.
 
 ## Escape
 
-`PROCESS-STORM-OK: <reason>` as a comment, with a reason of at least 10 characters, for a deliberate and bounded case. Without a reason it does nothing. Text that only names a form should not be refused; report it instead of using the escape, because an escape saved in a file switches the guard off for that file for good. Markers in files that the guard no longer judges have no effect and can go.
+A comment `PROCESS-STORM-OK: <reason>` with a reason of at least 10 characters on the same line, for a deliberate and bounded case. It does not count inside a quoted text or without a reason. For text that only names a form, use a `.md` or `.txt` file instead: an escape saved in a file switches the guard off for that file for good. The test file of the guard carries one, because its samples spell the forms.

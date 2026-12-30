@@ -465,7 +465,7 @@ export const MARKETPLACE_WIDE_ESCAPE_HATCH_PRODUCER_MARKER_CANONICAL_REGISTRY: R
       windowSemanticsModeDeclaredAtConsumerCallSite: "FILE_WIDE",
       minimumReasonCharacterCountRequiredAfterColonOrZeroForOptional: 10,
       humanReadableEscapeHatchDescriptionForOperatorDocumentation:
-        "Allow a bash command, shell file or JavaScript file that the process-storm-guard would otherwise block: a program that copies itself, an endless loop that starts programs in the background without waiting, gh inside a git credential helper, or full mise/proto activation in .zshenv. Since 2026-12-30 nothing else is judged, so older markers in daemon entry points (gmail-commander and calcom-commander bots) no longer have an effect.",
+        "Allow a bash command or a file that the process-storm-guard would otherwise block: a program that copies itself, a loop that starts programs without waiting, gh inside a git credential helper, or full mise/proto activation in .zshenv. Counts only as a comment with its reason on the same line, not inside a quoted text. Since 2026-12-30 nothing else is judged, so of the markers in this repository only the one in the guard's own test file still has an effect.",
     },
     {
       markerNameTokenIncludingSuffix: "PUEUE-LOCAL-OK",
