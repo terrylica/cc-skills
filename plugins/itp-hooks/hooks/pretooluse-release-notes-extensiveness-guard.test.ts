@@ -430,6 +430,35 @@ describe("only a release run is judged, and only in the session's own repository
     expect(outcome(`RELEASE_NOTES_OK=yes ${FULL}`)).toBe("deny");
   });
 
+  // Measured 2026-12-30: all 4 refusals of the week before came from text like this.
+  it.each([
+    `orca orchestration ask --question 'may I run gh release create v1.2.3 now?'`,
+    `git commit -m 'docs: when to use gh release create'`,
+    `cat > plan.md <<'E'\nThen gh release create v1.2.3.\nE`,
+    `python3 - <<'E'\nsamples = ["gh release create v1.2.3", "git tag -a v1.2.3 -m x"]\nE`,
+    `for c in 'echo a' 'gh release create v1'; do printf '%s' "$c"; done`,
+    `grep -rn 'git tag -a v1.2.3 -m x' docs`,
+    `git tag -l v1.2.3; git commit -m 'cut with git tag -a v1.2.3 -m x'`,
+    `gh release view v1.2.3; echo "then gh release edit v1.2.3"`,
+    `git -C . status; cat > plan.md <<'E'\ngh release create v1.2.3\nE`,
+  ])("a named gh release or tag is not a run: %s", (command) => expect(outcome(command)).toBe("allow"));
+
+  it.each([
+    "bash -c 'gh release create v1.2.3'",
+    "ssh host 'gh release create v1.2.3'",
+    "ssh host 'bash -s' <<'E'\ngh release create v1.2.3\nE",
+    "bash <<'E'\ngh release create v1.2.3\nE",
+    "eval 'gh release create v1.2.3'",
+    "GH_TOKEN=x timeout --foreground 60 /opt/homebrew/bin/gh release create v1.2.3",
+    "for r in a b; do gh release create v1.2.3 -R o/$r; done",
+    "cat > /tmp/r.sh <<'E'\ngh release create v1.2.3\nE\nbash /tmp/r.sh",
+    "cat > /tmp/r.sh <<'E'\ngh release create v1.2.3\nE\n. /tmp/r.sh",
+    "G=gh; $G release create v1.2.3",
+    "git -C /x -c user.name=a tag -a v1.2.3 -m 'cut'",
+    "echo 'gh release create notes'; gh release create v1.2.3 --notes 'thin'",
+    "gh release create v1.2.3 'unclosed",
+  ])("still refused where it runs, or where the call cannot be read: %s", (command) => expect(outcome(command)).toBe("deny"));
+
   it("gh release and version tags keep their blocks", () => {
     for (const command of [`gh release create v1.2.3 --notes "about semantic-release"`, "gh release create v1.2.3", `cd /elsewhere && git tag -a v1.2.3 -m "semantic-release cut"`, `RELEASE_NOTES_OK="long enough reason" gh release create v1.2.3`]) {
       expect([command, outcome(command)]).toEqual([command, "deny"]);

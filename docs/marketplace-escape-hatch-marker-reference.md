@@ -739,7 +739,7 @@ These markers are honored by PreToolUse/PostToolUse hooks at runtime — they su
 | **Window-semantics mode** | `FILE_WIDE` |
 | **Reason policy** | Bare marker accepted (no reason required) |
 
-**What it does**: Allow a bash command or file content that the process-storm-guard would otherwise block (fork-bomb pattern, gh-recursion subshell, mise-activate-in-zshenv, subprocess-in-while-true, etc.). Used pervasively in daemon entry points (gmail-commander bots, calcom-commander bots) where the pattern is intentional.
+**What it does**: Allow a bash command, shell file or JavaScript file that the process-storm-guard would otherwise block: a program that copies itself, an endless loop that starts programs in the background without waiting, gh inside a git credential helper, or full mise/proto activation in .zshenv. Since 2026-12-30 nothing else is judged, so older markers in daemon entry points (gmail-commander and calcom-commander bots) no longer have an effect.
 
 **Example usage**:
 

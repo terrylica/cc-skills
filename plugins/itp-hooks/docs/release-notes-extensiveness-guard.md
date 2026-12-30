@@ -29,7 +29,7 @@ The hook sees only the typed command, so it judges a semantic-release command on
 
 - **Measured** in the session's directory: a plain release run, such as `moon run repo:release-full` or `npx semantic-release`, also behind assignments, `nohup`, `bash -c` or `op run --`. Thin bodies are denied. A dry run, `release-status` or `release-preflight` publishes nothing, so there the same finding is a warning.
 - **Allowed with a `NOT CHECKED` notice** in the agent's context: any earlier `cd`, `pushd` or `popd` in the line, a directory flag (`env -C`, `yarn --cwd`, `pueue add -w`, …), a release script in another directory, `ssh`, or a release script written by a heredoc in a command that also runs a script file. The test is deliberately crude and never works out the real target.
-- **Ignored**: text that only names a release (`cat tasks/release/full`, `grep`, commit messages, pull request and agent message bodies, heredocs written to a file), and `semantic-release --version`. Runs are found with the shared shell walker, not by text.
+- **Ignored**: text that only names a release (`cat tasks/release/full`, `grep`, commit messages, pull request and agent message bodies, heredocs written to a file), and `semantic-release --version`. Runs are found with the shared shell walker, not by text; since 2026-12-30 that also holds for the GitHub release and version tag commands, each judged by its own words. A program held in a variable, `eval`, and a script written and run in the same call still count there.
 
 A command that names a release, shows no run and cannot be read to its end (an unclosed quote) gets the notice too.
 
@@ -39,7 +39,7 @@ A command that names a release, shows no run and cannot be read to its end (an u
 
 ### What neither sees
 
-Releases of **other** repositories that the notice only mentions, and shapes the hook does not recognise at all: a release inside another script, `make` or `npm run` target, `eval`, `cat script | bash`, a command held in a variable, a command sent to a `tmux` or Orca terminal, code run by an interpreter, or anything a person types.
+Releases of **other** repositories that the notice only mentions, and shapes the hook does not recognise at all: a release inside another script, `make` or `npm run` target, `eval`, `cat script | bash`, a semantic-release command held in a variable, a command sent to a `tmux` or Orca terminal, code run by an interpreter, or anything a person types.
 
 ## Thresholds (tunable — top of the patterns file)
 

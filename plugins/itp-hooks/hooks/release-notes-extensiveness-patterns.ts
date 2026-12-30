@@ -185,7 +185,9 @@ export function findReleaseRuns(command: string): { runs: ReleaseRun[]; reason: 
       const args = inv.args.map((w) => w.value);
       if (DIRECTORY_CHANGER.test(inv.program) || (inv.program === "eval" && /\b(?:cd|pushd)\b/.test(args.join(" ")))) moved = true;
       if (inv.program === "pueue" && args.some((a) => /^(?:-w|--working-directory)/.test(a))) moved = true;
-      if (inv.commandWords.some((w, i, all) => SHELL_PROGRAM.test(basename(w.value)) && /^[^-]/.test(all[i + 1]?.value ?? ""))) runsScriptFile = true;
+      // A shell may stand behind any wrapper; `.` and `source` only run a file as the program itself (`git -C .`).
+      const sources = /^(?:source|\.)$/.test(inv.program);
+      if (sources || inv.commandWords.some((w, i, all) => /^(?:ba|z|k|da)?sh$/.test(basename(w.value)) && /^[^-]/.test(all[i + 1]?.value ?? ""))) runsScriptFile = true;
       const task = releaseTask(inv.programWord.value, args) ?? releaseTask(inv.program, args);
       if ((task || SHELL_PROGRAM.test(inv.program)) && inv.commandWords.some((w) => DIRECTORY_FLAG.test(w.value))) moved = true;
       if (!task || args.some((a) => /^(?:--help|-h|--version|-v)$/.test(a))) return;
@@ -210,12 +212,48 @@ export function findReleaseRuns(command: string): { runs: ReleaseRun[]; reason: 
   return { runs, reason };
 }
 
-function runsGithubReleaseOrTag(command: string): boolean {
-  let found = false;
-  walkShellInvocations(command, /\b(?:gh|git)\b/, (inv) => {
-    const args = inv.args.map((w) => w.value);
-    if (inv.program === "gh" ? args[0] === "release" && /^(?:create|edit)$/.test(args[1] ?? "") : inv.program === "git" && args.includes("tag")) found = true;
-  });
+/** A `gh release create|edit` or `git tag` that the command runs, with the words that belong to it. */
+interface GithubRun {
+  kind: "release" | "tag";
+  /** Everything after `gh release create` or `git tag`, as written. */
+  words: string;
+}
+
+/**
+ * The `gh release create|edit` and `git tag` calls a command really runs. Text that names one (a message, a search, a
+ * heredoc that is only stored) is not a run. Counted as a run because it cannot be told apart: a program held in a
+ * variable, and a heredoc that ssh receives or that is written before the same call runs a script file. Of a command
+ * that cannot be read to the end, everything it names counts.
+ */
+function findGithubRuns(command: string): GithubRun[] {
+  const found: GithubRun[] = [];
+  let runsScriptFile = false;
+  walkShellInvocations(
+    command,
+    /\b(?:gh|git|release|tag)\b/,
+    (inv) => {
+      const args = inv.args.map((w) => w.value);
+      const after = (i: number): string => inv.args.slice(i).map((w) => w.raw).join(" ");
+      const unknown = inv.programWord.value.startsWith("$");
+      if (inv.program === "eval") found.push(...findGithubRuns(args.join(" ")));
+      if ((unknown || inv.program === "gh") && args[0] === "release" && /^(?:create|edit)$/.test(args[1] ?? "")) found.push({ kind: "release", words: after(2) });
+      // `git -C dir -c key=value tag …`: the subcommand is the first word that is neither an option nor its value.
+      const sub = args.findIndex((a, i) => !a.startsWith("-") && !/^-[Cc]$/.test(args[i - 1] ?? ""));
+      if ((unknown || inv.program === "git") && args[sub] === "tag") found.push({ kind: "tag", words: after(sub + 1) });
+      // A shell may stand behind any wrapper; `.` and `source` run a file only as the program itself, not in `git -C .`.
+      const sources = /^(?:source|\.)$/.test(inv.program);
+      if (sources || inv.commandWords.some((w, i, all) => /^(?:ba|z|k|da)?sh$/.test(basename(w.value)) && /^[^-]/.test(all[i + 1]?.value ?? ""))) runsScriptFile = true;
+    },
+    (unread) => {
+      const release = unread.match(/\bgh\s+release\s+(?:create|edit)\b([\s\S]*)$/);
+      const tag = unread.match(/\bgit\s+tag\b([\s\S]*)$/);
+      if (release) found.push({ kind: "release", words: release[1] });
+      if (tag) found.push({ kind: "tag", words: tag[1] });
+    },
+  );
+  for (const h of lexShellCommands(command).heredocs) {
+    if (runsScriptFile || h.commandWords.some((w) => basename(w.value) === "ssh")) found.push(...findGithubRuns(h.body));
+  }
   return found;
 }
 
@@ -237,20 +275,20 @@ export function isEscapeReason(value: string | undefined): boolean {
 /** A semver token anywhere in a string (unanchored — command may be compound). */
 const SEMVER_ANYWHERE = /\bv?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?\b/;
 
-function classifyGhRelease(command: string): ReleaseCommandClassification {
+function classifyGhRelease(command: string, words: string): ReleaseCommandClassification {
   const segment = firstLine(command);
   // Notes may legitimately come from the tag message → measured on the tag path.
-  if (extractFlagValue(command, ["--notes-from-tag"]).present) {
+  if (extractFlagValue(words, ["--notes-from-tag"]).present) {
     return { isRelease: false };
   }
-  const file = extractFlagValue(command, ["--notes-file", "-F"]);
+  const file = extractFlagValue(words, ["--notes-file", "-F"]);
   if (file.present && file.value) {
     if (isUnmeasurableValue(file.value)) {
       return { isRelease: true, kind: "gh-release-notes", segment, notesUnmeasurable: true };
     }
     return { isRelease: true, kind: "gh-release-notes", segment, notesFile: file.value };
   }
-  const notes = extractFlagValue(command, ["--notes", "-n"]);
+  const notes = extractFlagValue(words, ["--notes", "-n"]);
   if (notes.present) {
     if (notes.value === undefined || isUnmeasurableValue(notes.value)) {
       return { isRelease: true, kind: "gh-release-notes", segment, notesUnmeasurable: true };
@@ -289,23 +327,16 @@ function classifyGitTag(command: string, afterTag: string): ReleaseCommandClassi
 }
 
 /**
- * Classify a full (possibly compound / multi-line) command. Detection runs over
- * the WHOLE command (not per-newline segments) so multi-line `--notes "…"` and
- * `-m "…"` bodies are not fragmented.
+ * Classify a full (possibly compound / multi-line) command: what it runs, not what it names. Each run is judged by its
+ * own words, which keep a multi-line `--notes "…"` or `-m "…"` whole. The first run that publishes notes decides.
  */
 export function classifyReleaseCommand(command: string): ReleaseCommandClassification {
   const { runs, reason } = findReleaseRuns(command);
   const semanticRelease = { isRelease: true, kind: "semantic-release", segment: firstLine(command), runs, uncheckedReason: reason } as const;
   if (runs.length > 0) return semanticRelease;
-  // Text that names both releases and `gh release` must not start failing the gh check now that a
-  // mention of semantic-release no longer answers first.
-  const mentionOnly = mentionsSemanticRelease(command) && !runsGithubReleaseOrTag(command);
-  if (!mentionOnly && /\bgh\s+release\s+(?:create|edit)\b/.test(command)) {
-    return classifyGhRelease(command);
-  }
-  const tagMatch = command.match(/\bgit\s+tag\b([\s\S]*)$/);
-  if (!mentionOnly && tagMatch) {
-    return classifyGitTag(command, tagMatch[1]);
+  for (const run of findGithubRuns(command)) {
+    const verdict = run.kind === "release" ? classifyGhRelease(command, run.words) : classifyGitTag(command, run.words);
+    if (verdict.isRelease) return verdict;
   }
   // Names a release, runs none that can be seen, and could not be read to the end: say so.
   return reason ? semanticRelease : { isRelease: false };

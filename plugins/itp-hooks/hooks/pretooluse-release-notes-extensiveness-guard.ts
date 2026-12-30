@@ -51,12 +51,7 @@ const RELEASE_NOTES_OK = {
 const FAST_PATH_KEYWORDS = ["gh", "git", "release"];
 
 function isException(command: string): boolean {
-  if (hasFileWideEscapeHatchMarkerInContent(command, RELEASE_NOTES_OK)) return true;
-  const lower = command.toLowerCase();
-  if (/^\s*(echo|printf)\s/i.test(lower)) return true;
-  if (/^\s*#/.test(command)) return true;
-  if (/^\s*(grep|egrep|fgrep|rg|ag|ack)\b/i.test(lower)) return true;
-  return false;
+  return hasFileWideEscapeHatchMarkerInContent(command, RELEASE_NOTES_OK);
 }
 
 /** Allow, with a message the agent sees. */
