@@ -232,7 +232,7 @@ const SSOT_PRINCIPLES_REMINDER_BASE_MESSAGE = `[SSoT-PRINCIPLES] When writing co
 4. HIERARCHICAL LOOKUP over flat defaults
    → Per-item override → registry → class default → fallback (with warning)
 
-Escape hatch: # SSoT-OK (same as version-guard)
+Escape hatch: # SSoT-OK
 Skill: /itp:impl-standards → references/ssot-dependency-injection.md
 Batch audit: /itp:code-hardcode-audit (adds ast-grep to Ruff+Semgrep+jscpd+gitleaks)`;
 

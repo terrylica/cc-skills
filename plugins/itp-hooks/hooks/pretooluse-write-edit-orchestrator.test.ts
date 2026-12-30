@@ -102,16 +102,16 @@ describe("Write/Edit orchestrator decision emission (subprocess)", () => {
   });
 
   test("the real orchestrator file denies a real violation with exit 0, never exit 2", async () => {
-    // version-guard: a hardcoded version in a non-exempt markdown file.
+    // typescript-version-guard: a package.json that pins an old TypeScript.
     const payload = JSON.stringify({
       tool_name: "Write",
-      tool_input: { file_path: "/home/foo/README.md", content: "# Title\n\nVersion: 9.9.9\n" },
+      tool_input: { file_path: "/home/foo/package.json", content: '{ "devDependencies": { "typescript": "^5.0.0" } }\n' },
     });
     const run = await runProcess([process.execPath, ORCHESTRATOR], payload);
     expect(run.exitCode).toBe(0);
     const hso = parseSingleDecision(run.stdout);
     expect(hso.permissionDecision).toBe("deny");
-    expect(String(hso.permissionDecisionReason)).toContain("version-guard → DENY");
+    expect(String(hso.permissionDecisionReason)).toContain("typescript-version-guard → DENY");
   });
 });
 

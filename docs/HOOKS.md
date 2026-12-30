@@ -2,8 +2,6 @@
 
 How to write, register, test and debug Claude Code hooks in the cc-skills marketplace. This page describes the current state; the history of how it got here is in git and `CHANGELOG.md`.
 
-<!-- # SSoT-OK: this file cites upstream Claude Code behaviour and uses SemVer placeholders (vX.Y.Z) as documentation patterns. They are not this marketplace's version SSoT. The marker is the file-wide escape hatch that pretooluse-version-guard.ts honours. -->
-
 ## Hook Lifecycle
 
 The events the plugins in this repository register:

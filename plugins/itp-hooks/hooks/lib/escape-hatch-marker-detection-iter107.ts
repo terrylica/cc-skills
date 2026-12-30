@@ -89,8 +89,8 @@ import { computeFencedCodeLineMask } from "./markdown-fence-scanner.ts";
 //   - FILE_WIDE:
 //       The marker anywhere in the file suppresses ALL enforcement for
 //       that file. Used by: pretooluse-file-size-guard (`# FILE-SIZE-OK`),
-//       pretooluse-version-guard (`# SSoT-OK`), pretooluse-native-binary-
-//       guard (`# BASH-LAUNCHD-OK` / `<!-- BASH-LAUNCHD-OK -->`).
+//       pretooluse-native-binary-guard (`# BASH-LAUNCHD-OK` /
+//       `<!-- BASH-LAUNCHD-OK -->`).
 
 export type EscapeHatchMarkerWindowSemanticsMode =
   | "SAME_LINE_ONLY"
@@ -119,7 +119,7 @@ export type EscapeHatchMarkerWindowSemanticsMode =
 //     casing matches. Use ONLY when migrating a hook that historically used
 //     `/i` so the migration is behavior-preserving.
 //
-// Note on the version-guard marker: `SSoT-OK` is mixed-case (Single Source
+// Note on the ssot-principles marker: `SSoT-OK` is mixed-case (Single Source
 // of Truth) and intentionally NOT UPPER-KEBAB-CASE. Hook authors writing
 // the literal string `# SSoT-OK` in their content will continue to match
 // the configured marker token `SSoT-OK` regardless of mode (substring
@@ -285,7 +285,7 @@ export function detectEscapeHatchMarkerCoveringTargetSourceLine(
  * instead of pre-split lines (saves an allocation when the caller doesn't
  * already have lines).
  *
- * Used by file-size-guard (`# FILE-SIZE-OK`), version-guard (`# SSoT-OK`),
+ * Used by file-size-guard (`# FILE-SIZE-OK`),
  * native-binary-guard (`# BASH-LAUNCHD-OK`), process-storm-guard
  * (`# PROCESS-STORM-OK`), cwd-deletion-guard (`# CWD-DELETE-OK`), and
  * cargo-tty-guard (`// CARGO-TTY-SKIP`, `// CARGO-TTY-WRAP`).

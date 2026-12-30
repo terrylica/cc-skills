@@ -53,7 +53,6 @@ Each spoke is the SSoT for its own subject. The hub carries only the hook invent
 | [python-preference-nudge.md](./python-preference-nudge.md) | Python-preference nudge + per-file `python-allowlist.toml` (reason-gated, no blanket suppression)                                                    |
 | [gpu-optimization-guard.md](./gpu-optimization-guard.md)   | GPU optimization enforcement (6 policy checks)                                                                                                       |
 | [native-binary-guard.md](./native-binary-guard.md)         | Launchd native-binary enforcement + TCC anti-patterns                                                                                                |
-| [version-guard.md](./version-guard.md)                     | Hardcoded-version blocker for markdown                                                                                                               |
 | [skill-plugin-root-guard.md](./skill-plugin-root-guard.md) | Why `CLAUDE_PLUGIN_ROOT` works in manifests but not in skills, the three deniable shapes, the `cc-plugin-root` resolver, and what it does not police |
 
 ## Job orchestration and process discipline
