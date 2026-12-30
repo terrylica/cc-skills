@@ -17,8 +17,9 @@ Hooks that call the network (the other cause of 2026-01-12) are a design questio
 
 ## What it judges
 
-- **A command**: the text that may run. A heredoc that `cat`, `tee`, `git`, `gh` or `orca` only stores or sends is not part of it, nor is a commit message, a pull request body or a search pattern. When the call also runs a shell, `eval`, or a program given by path or variable, or when it cannot be read to the end, everything in it counts.
-- **A file**: shell files (by extension, by name such as `.zshrc`, or by their first line), scripts named `git-credential-*`, and JavaScript or TypeScript that really starts programs (`child_process` or `Bun.spawn`); quoted text and comments in it are not code. A file written with a heredoc is judged by the same rule. Documents and other languages are not judged.
+- **A command**: the text that may run. Left out is only what is certainly stored, sent or printed: a heredoc for `cat`, `tee`, `git`, `gh` or `orca`, a commit message, a pull request body, a search pattern, words that `echo` prints with nothing behind it, a command for another machine. A text that also holds a substitution stays in, and so does a text that stands in the call a second time where it runs. A command that cannot be read to the end counts in whole.
+- **The files a command writes** with a heredoc, `echo`, `printf` or `tee`, each target by the rule for files, also under the name that `cp`, `mv` or `ln` gives them in the same call. A file that the call also starts counts as a shell file.
+- **A file**: shell files (by extension, by name such as `.zshrc`, or by their first line), scripts named `git-credential-*`, and JavaScript or TypeScript that really starts programs (`child_process` or `Bun.spawn`); quoted text and comments are not code. Documents and other languages are not judged.
 
 ## What went on 2026-12-30, and why
 
@@ -35,6 +36,14 @@ Hooks that call the network (the other cause of 2026-01-12) are a design questio
 | JavaScript: a program started from a short interval timer                                      | No incident                                                                                                                                       |
 | JavaScript: a function that starts a program and calls itself                                  | No incident; matched ordinary retries. A program that starts its own file cannot be told from a worker pool by a pattern, so it passes, as before |
 
+## Limits
+
+The guard catches accidents of ordinary agents, not somebody who hides a storm. It does not see:
+
+- JavaScript whose start function was imported under another name (`import { spawn as go }`), and JavaScript inside `node -e`;
+- a script already on disk that a command starts;
+- a loop that starts programs without waiting in Python and other languages.
+
 ## Escape
 
-`PROCESS-STORM-OK` as a comment, with a reason, for a deliberate and bounded case. Text that only names a form should not be refused; report it instead of using the escape, because an escape saved in a file switches the guard off for that file for good. Markers in files that the guard no longer judges have no effect and can go.
+`PROCESS-STORM-OK: <reason>` as a comment, with a reason of at least 10 characters, for a deliberate and bounded case. Without a reason it does nothing. Text that only names a form should not be refused; report it instead of using the escape, because an escape saved in a file switches the guard off for that file for good. Markers in files that the guard no longer judges have no effect and can go.

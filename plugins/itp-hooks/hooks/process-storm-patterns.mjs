@@ -13,11 +13,14 @@
 
 import { basename } from "node:path";
 import { hasFileWideEscapeHatchMarkerInContent } from "./lib/escape-hatch-marker-detection-iter107.ts";
-import { extractHeredocs } from "./lib/shell-arg-extractor.ts";
 import { basename as programName, skipAssignmentsAndWrappers } from "./lib/shell-command-invocation-walker.ts";
 import { lexShellCommands } from "./lib/shell-command-quote-aware-static-lexer.ts";
 
-const MARKER = { markerNameTokenIncludingSuffix: "PROCESS-STORM-OK", caseSensitivityMode: "CASE_INSENSITIVE" };
+const MARKER = {
+  markerNameTokenIncludingSuffix: "PROCESS-STORM-OK",
+  caseSensitivityMode: "CASE_INSENSITIVE",
+  requireMinimumReasonCharacterCountAfterColonOrZeroForOptional: 10,
+};
 
 /** Why each form is refused. Shown in the message. */
 export const FORMS = {
@@ -52,16 +55,17 @@ function startsItselfTwice(text, name) {
   return new RegExp(`(?:^|[\\s;|&{(])${word}[^|;&{}]*[|&]\\s*${word}[^|;{}]*${BACKGROUND}`).test(text);
 }
 
-function selfCopy(text) {
+function selfCopy(shell) {
+  const text = shell.replace(/\$\{([^{}]*)\}/g, "$$$1"); // the braces of "${@}" are not those of the function
   for (const m of text.matchAll(FUNCTION)) {
     if (startsItselfTwice(m[3], escapeRegExp(m[1] ?? m[2]))) return [finding("self_copy", m[0])];
   }
-  return startsItselfTwice(text, "\\$\\{?0\\}?") ? [finding("self_copy", "$0 starts itself twice")] : [];
+  return startsItselfTwice(text, "\\$0") ? [finding("self_copy", "$0 starts itself twice")] : [];
 }
 
 // ── endless_background ───────────────────────────────────────────────────────
 
-const ENDLESS_SHELL = /\b(?:while\s+(?:true|:|\[\s+1\s+\]|\(\(\s*1\s*\)\))|until\s+false|for\s*\(\(\s*;\s*;\s*\)\))\s*(?:;\s*|\n\s*)do\b/g;
+const ENDLESS_SHELL = /\b(?:while\s+(?:true|:|\[\s+1\s+\]|\(\(\s*1\s*\)\))|until\s+(?:false|!\s+(?:true|:)|\(\(\s*0\s*\)\)|\[\s+(?:1\s+(?:=|==|-eq)\s+0|0\s+(?:=|==|-eq)\s+1)\s+\])|for\s*\(\(\s*;\s*;\s*\)\))\s*(?:;\s*|\n\s*)do\b/g;
 const SENDS_TO_BACKGROUND = new RegExp(`${BACKGROUND}(?=\\s|;|\\)|$)`);
 
 /** The loop body that starts at `from`: up to the `done` that closes it. */
@@ -95,7 +99,7 @@ const HELPER_SETTING = /(?:\bcredential\.(?:\S*?\.)?helper\b["']?\s*[,=]?|\bGIT_
 /** `gh auth git-credential` as the whole helper is GitHub's own setup and does not ask back. */
 const VALUE_RUNS_GH = /(?:^|[\s!;&|(`{])(?:[\w./~-]*\/)?gh\s+(?!auth\s+git-credential\b)[a-z]/;
 /** gh where a shell script runs a command. */
-const SCRIPT_RUNS_GH = /(?:^|[\n;&|(`{!]|\b(?:then|do|else|exec|if|while)\s)\s*(?:[\w./~-]*\/)?gh\s+[a-z]/;
+const SCRIPT_RUNS_GH = /(?:^|[\n;&|(`{!]|\b(?:then|do|else|exec|if|while)\s)\s*(?:\w+=\S*\s+)*(?:[\w./~-]*\/)?gh\s+[a-z]/;
 
 function settingValue(rest) {
   const quoted = rest.match(/^"((?:\\.|[^"\\])*)"|^'([^']*)'/);
@@ -113,7 +117,8 @@ function credentialSetting(text) {
 // ── shell_start ──────────────────────────────────────────────────────────────
 
 const FULL_ACTIVATION = /\b(?:mise|proto)\s+activate\b(?![^\n]*--shims)/;
-const WRITES_ZSHENV = /(?:>>?|\btee\b(?:\s+-\w+)*)\s*["']?[^\s"'|;&<>]*zshenv\b|\bsed\s+-i[\s\S]*zshenv\b/;
+/** Changed in place, by code, or through `>&`. What a command plainly writes into the file is judged as that file. */
+const EDITS_ZSHENV = /(?:\bsed\s+-i|>&|\bopen\s*\(|\bwrite)[\s\S]*zshenv(?![\w.-])|zshenv(?![\w.-])[\s\S]*\bwrite/;
 
 // ── JavaScript and TypeScript ────────────────────────────────────────────────
 
@@ -165,8 +170,6 @@ const JS_FILE = /\.[mc]?[jt]sx?$/;
 const SHELL_FILE = /\.(?:sh|bash|zsh|ksh|command)(?:\.tmpl)?$|^(?:\w+_)*(?:dot_|\.)(?:bashrc|bash_profile|bash_login|zshrc|zshenv|zprofile|zlogin|profile)(?:\.tmpl)?$/;
 const SHELL_FIRST_LINE = /^#!.*\b(?:ba|z|k|da)?sh\b/;
 
-const judgeShellText = (text) => [...selfCopy(text), ...endlessShellLoop(text), ...credentialSetting(text)];
-
 /**
  * @param {string} path
  * @param {string} content The new text: the whole file, or the new part of an edit.
@@ -180,7 +183,7 @@ export function judgeFile(path, content, firstLine = "") {
   const code = withoutCommentLines(content);
   const findings = [];
   const isHelper = /^(?:\w+_)?git-credential-/.test(name);
-  if (isHelper && SCRIPT_RUNS_GH.test(code)) findings.push(finding("credential_helper", name));
+  if (isHelper && SCRIPT_RUNS_GH.test(readShell(code).text)) findings.push(finding("credential_helper", name));
   if (/zshenv(?:\.tmpl)?$/.test(name) && FULL_ACTIVATION.test(code)) findings.push(finding("shell_start", name));
   if (isHelper || SHELL_FILE.test(name) || SHELL_FIRST_LINE.test(content) || SHELL_FIRST_LINE.test(firstLine)) findings.push(...judgeShellText(code));
   return once(findings);
@@ -190,52 +193,77 @@ export function judgeFile(path, content, firstLine = "") {
 
 /** Programs whose heredoc is stored or sent, never run. */
 const STORES_INPUT = new Set(["cat", "tee", "git", "gh", "orca"]);
-const RUNS_TEXT = /^(?:(?:ba|z|k|da)?sh|eval|source|\.|xargs)$/;
+/** Programs whose words are a message, a search pattern or a command for another machine: they never run here. */
+const carriesText = (program, args) => /^(?:gh|orca|ssh|[ef]?grep|rg)$/.test(program) || (program === "git" && args.some((a) => /^(?:commit|tag|notes)$/.test(a.value)));
+const PRINTS = /^(?:echo|printf)$/;
+/** Nothing takes what is printed: the command ends right behind the word. */
+const ENDS = /^[ \t]*(?:$|[\n;]|&&|\|\|)/;
 
-/** Arguments that are a message or a search pattern: `git commit -m`, `gh … --body`, `grep '…'`. */
-function carriesText(program, args) {
-  if (program === "git") return args.some((a) => /^(?:commit|tag|notes)$/.test(a.value));
-  return /^(?:gh|orca|[ef]?grep|rg)$/.test(program);
-}
+const programAt = (words) => {
+  const at = skipAssignmentsAndWrappers(words);
+  return { program: at < 0 ? "" : programName(words[at].value), args: at < 0 ? [] : words.slice(at + 1) };
+};
 
 /**
- * The part of a command that may run, and the files it writes with heredocs. Deliberately careful: whenever the call
- * could run a stored text (a shell, `eval`, a program given by path or variable) or cannot be read, everything counts.
- * The shared reader (lib/what-really-runs.ts) replaces this once the guard moves to it.
+ * The part of a shell text that may run, and the files it writes. Deliberately careful: a text stays in unless it is
+ * certain that it is only stored, sent or printed, and a text that cannot be read to the end stays in whole.
  */
-function readCommand(command) {
-  const { commands, heredocs, incomplete } = lexShellCommands(command);
-  if (incomplete) return { text: command, files: [] };
-  const calls = commands.flatMap((words) => {
-    const at = skipAssignmentsAndWrappers(words);
-    return at < 0 ? [] : [{ word: words[at].value, program: programName(words[at].value), args: words.slice(at + 1) }];
-  });
-  const mayRunText = calls.some((c) => RUNS_TEXT.test(c.program) || /[/$`]/.test(c.word));
-  let text = command;
+function readShell(source) {
+  const { commands, heredocs, incomplete, outputs } = lexShellCommands(source);
+  if (incomplete) return { text: source, files: [] };
+  let text = source;
   const files = [];
-  for (const { body, redirectTarget } of extractHeredocs(command)) {
-    const words = heredocs.find((h) => h.body === body)?.commandWords ?? [];
-    const at = skipAssignmentsAndWrappers(words);
-    const program = at < 0 ? "" : programName(words[at].value);
-    const start = command.indexOf(body);
-    const opening = command.slice(command.lastIndexOf("\n", start - 2) + 1, Math.max(start, 0));
-    if (!body || !STORES_INPUT.has(program) || opening.includes("|")) continue;
-    const target = redirectTarget ?? (program === "tee" ? words.slice(at + 1).find((w) => !w.value.startsWith("-"))?.value : undefined);
-    if (target) {
-      const later = command.slice(start + body.length);
-      files.push({ path: target, body, runs: mayRunText && later.includes(basename(target)) });
+  const drop = (part, by) => void (text = text.replace(part, () => by));
+  /** Holds at every place where the part stands: the same text can be printed once and run once. */
+  const known = new Map();
+  const everywhere = (part, holds) => {
+    if (!known.has(part)) {
+      let all = true;
+      for (let at = source.indexOf(part); all && at >= 0; at = source.indexOf(part, at + part.length)) all = holds(source.slice(Math.max(0, at - 2000), at), source.slice(at + part.length, at + part.length + 200));
+      known.set(part, all);
     }
-    text = text.replace(body, () => "");
-  }
-  // `echo '…' > file` and `echo '…' | program` hand the text on, so it stays.
-  const handsOn = /[>|]/.test(text);
-  if (!mayRunText) {
-    for (const { program, args } of calls) {
-      if (!carriesText(program, args) && !(/^(?:echo|printf)$/.test(program) && !handsOn)) continue;
-      for (const word of args) if (/\s/.test(word.value)) text = text.replace(word.raw, () => "''");
+    return known.get(part);
+  };
+  // `>& file` writes the file too; the splitter gives its name as an argument.
+  const both = Array.from(source.matchAll(/>&\s*["']?([^\s"'\d&;|<>-][^\s"'&;|<>]*)/g), (m) => m[1]);
+  let before; // what the command in front printed, for `echo … | tee file`
+  for (const words of commands) {
+    const { program, args } = programAt(words);
+    const stored = heredocs.filter((h) => h.commandWords === words).map((h) => h.body);
+    const targets = [...(outputs.get(words) ?? []), ...args.filter((w) => both.includes(w.value) || (program === "tee" && !w.value.startsWith("-")))].map((w) => w.value);
+    const printed = stored.length > 0 ? stored.join("\n") : PRINTS.test(program) ? args.map((w) => w.value).join("\n") : program === "tee" ? before : undefined;
+    for (const path of targets) if (printed !== undefined) files.push({ path, body: printed });
+    before = printed;
+    // A heredoc behind `cat <<E |` goes to the next program, so it stays.
+    for (const body of stored) {
+      if (body && STORES_INPUT.has(program) && everywhere(`\n${body}`, (front) => !front.slice(front.lastIndexOf("\n") + 1).includes("|"))) drop(body, "");
+    }
+    for (const { value, raw } of args) {
+      if (!/\s/.test(value) || (/\$\(|`/.test(raw) && !/^'[^']*'$/.test(raw))) continue;
+      if (carriesText(program, args) || (PRINTS.test(program) && (targets.length > 0 || everywhere(raw, (_front, rest) => ENDS.test(rest))))) drop(raw, "''");
     }
   }
-  return { text, files };
+  // `cp`, `mv` and `ln` give a file that was just written another name.
+  for (const { program, args } of commands.map(programAt)) {
+    if (!/^(?:cp|mv|ln|install)$/.test(program)) continue;
+    const plain = args.map((w) => w.value).filter((v) => !v.startsWith("-"));
+    for (const { body } of files.filter((f) => plain.slice(0, -1).includes(f.path))) files.push({ path: plain.at(-1), body });
+  }
+  // A file that this text also starts is a shell file, whatever its name.
+  const started = (path) => commands.some((words) => {
+    const { args } = programAt(words);
+    const [word] = words.slice(words.length - args.length - 1);
+    return word?.value === path || (/^(?:(?:ba|z|k|da)?sh|source|\.)$/.test(programName(word?.value ?? "")) && args.some((w) => w.value === path));
+  });
+  return { text, files: files.map((f) => ({ ...f, runs: started(f.path) })) };
+}
+
+function judgeShellText(source) {
+  const { text, files } = readShell(source);
+  const findings = [...selfCopy(text), ...endlessShellLoop(text), ...credentialSetting(text)];
+  if (EDITS_ZSHENV.test(text) && FULL_ACTIVATION.test(text)) findings.push(finding("shell_start", text.match(EDITS_ZSHENV)[0]));
+  for (const file of files) findings.push(...judgeFile(file.path, file.body, file.runs ? "#!/bin/sh" : ""));
+  return findings;
 }
 
 /**
@@ -243,12 +271,7 @@ function readCommand(command) {
  * @returns {StormFinding[]}
  */
 export function judgeCommand(command) {
-  if (hasFileWideEscapeHatchMarkerInContent(command, MARKER)) return [];
-  const { text, files } = readCommand(command);
-  const findings = judgeShellText(text);
-  if (WRITES_ZSHENV.test(text) && FULL_ACTIVATION.test(text)) findings.push(finding("shell_start", text.match(WRITES_ZSHENV)[0]));
-  for (const file of files) findings.push(...judgeFile(file.path, file.body, file.runs ? "#!/bin/sh" : ""));
-  return once(findings);
+  return hasFileWideEscapeHatchMarkerInContent(command, MARKER) ? [] : once(judgeShellText(command));
 }
 
 /** The refusal text for the agent. */
@@ -259,6 +282,6 @@ export function formatFindings(findings) {
     ...findings.flatMap((f) => [`  - ${f.form}: '${f.match}'`, `    ${f.why}`]),
     "",
     "Text that only names such a form should not be refused; if this is one, report it instead of using the escape.",
-    "A deliberate, bounded case: add the comment `# PROCESS-STORM-OK: <reason>`.",
+    "A deliberate, bounded case: add the comment `# PROCESS-STORM-OK: <reason of 10 characters or more>`.",
   ].join("\n");
 }

@@ -24,12 +24,12 @@
  * Spoke: plugins/itp-hooks/docs/release-notes-extensiveness-guard.md
  */
 
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import { allow, deny, output, parseStdinOrAllow, trackHookError } from "./pretooluse-helpers.ts";
 import { hasFileWideEscapeHatchMarkerInContent } from "./lib/escape-hatch-marker-detection-iter107.ts";
 import {
-  classifyReleaseCommand,
+  classifyReleaseCommands,
   measureNotesExtensiveness,
   inspectReleasableCommitBodies,
   buildNotesDenyMessage,
@@ -37,6 +37,7 @@ import {
   buildCommitDenyMessage,
   buildUncheckedNotice,
   hasEnvironmentEscape,
+  type ReleaseCommandClassification,
 } from "./release-notes-extensiveness-patterns.ts";
 
 const HOOK_NAME = "release-notes-extensiveness-guard";
@@ -59,14 +60,47 @@ function allowWithNotice(additionalContext: string): void {
   output({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow", additionalContext } });
 }
 
-/** Read a literal notes-file path; returns null if unreadable (→ fail-open). */
+/** Larger files are no release notes; GitHub itself takes at most 125,000 characters. */
+const MAX_NOTES_BYTES = 1_000_000;
+
+/** The notes file, or null when it cannot be measured. A pipe or a device would block the hook, so only ordinary files. */
 function readNotesFile(path: string, cwd?: string): string | null {
   try {
     const abs = isAbsolute(path) ? path : resolve(cwd ?? process.cwd(), path);
-    return readFileSync(abs, "utf8");
+    const found = statSync(abs);
+    return found.isFile() && found.size <= MAX_NOTES_BYTES ? readFileSync(abs, "utf8") : null;
   } catch {
     return null;
   }
+}
+
+interface Answer {
+  refusal?: string;
+  notice?: string;
+}
+
+/** semantic-release takes its notes from the commit bodies. */
+function judgeSemanticRelease(release: ReleaseCommandClassification, command: string, cwd: string): Answer {
+  if (hasEnvironmentEscape(command)) return {};
+  const here = (release.runs ?? []).filter((run) => run.inSessionDirectory);
+  const inspection = here.length > 0 ? inspectReleasableCommitBodies(cwd) : null;
+  if (inspection && !inspection.ok) {
+    const message = buildCommitDenyMessage(release.segment ?? command, inspection);
+    if (here.some((run) => run.publishes)) return { refusal: message };
+    return { notice: `WARNING only, nothing is published by this command.\n${message.replace("BLOCKED:", "COMMAND:")}` };
+  }
+  return release.uncheckedReason ? { notice: buildUncheckedNotice(release.uncheckedReason) } : {};
+}
+
+/** A GitHub release or a version tag carries its notes itself. What cannot be measured passes. */
+function judgeNotes(release: ReleaseCommandClassification, command: string, cwd?: string): Answer {
+  const segment = release.segment ?? command;
+  if (release.notesUnmeasurable) return {};
+  if (release.notesAbsent) return { refusal: buildNotesAbsentDenyMessage(segment) };
+  const notes = release.notesText ?? (release.notesFile ? readNotesFile(release.notesFile, cwd) : null);
+  if (notes === null) return {};
+  const measurement = measureNotesExtensiveness(notes);
+  return measurement.ok ? {} : { refusal: buildNotesDenyMessage(segment, measurement) };
 }
 
 export async function main() {
@@ -95,65 +129,18 @@ export async function main() {
     return;
   }
 
-  const verdict = classifyReleaseCommand(command);
-  if (!verdict.isRelease) {
-    allow();
-    return;
-  }
-
-  const segment = verdict.segment ?? command;
-
-  // ---- semantic-release: inspect commit bodies (the notes source) --------
-  if (verdict.kind === "semantic-release") {
-    if (hasEnvironmentEscape(command)) {
-      allow();
+  // Every release of the call is judged; the first refusal decides, and a notice is only given when none is refused.
+  let notice: string | undefined;
+  for (const release of classifyReleaseCommands(command)) {
+    const answer = release.kind === "semantic-release" ? judgeSemanticRelease(release, command, input.cwd ?? process.cwd()) : judgeNotes(release, command, input.cwd);
+    if (answer.refusal !== undefined) {
+      deny(answer.refusal);
       return;
     }
-    const here = (verdict.runs ?? []).filter((run) => run.inSessionDirectory);
-    const inspection = here.length > 0 ? inspectReleasableCommitBodies(input.cwd ?? process.cwd()) : null;
-    if (inspection && !inspection.ok) {
-      const message = buildCommitDenyMessage(segment, inspection);
-      if (here.some((run) => run.publishes)) deny(message);
-      else allowWithNotice(`WARNING only, nothing is published by this command.\n${message.replace("BLOCKED:", "COMMAND:")}`);
-    } else if (verdict.uncheckedReason) {
-      allowWithNotice(buildUncheckedNotice(verdict.uncheckedReason));
-    } else {
-      allow();
-    }
-    return;
+    notice ??= answer.notice;
   }
-
-  // ---- gh release / git tag: measure the inline notes text ---------------
-  // Cannot prove thinness of a variable / command-substitution → fail-open.
-  if (verdict.notesUnmeasurable) {
-    allow();
-    return;
-  }
-  if (verdict.notesAbsent) {
-    deny(buildNotesAbsentDenyMessage(segment));
-    return;
-  }
-
-  let notes = verdict.notesText;
-  if (notes === undefined && verdict.notesFile) {
-    const fileText = readNotesFile(verdict.notesFile, input.cwd);
-    if (fileText === null) {
-      allow(); // unreadable file → cannot measure → fail-open
-      return;
-    }
-    notes = fileText;
-  }
-  if (notes === undefined) {
-    allow();
-    return;
-  }
-
-  const measurement = measureNotesExtensiveness(notes);
-  if (measurement.ok) {
-    allow();
-    return;
-  }
-  deny(buildNotesDenyMessage(segment, measurement));
+  if (notice === undefined) allow();
+  else allowWithNotice(notice);
 }
 
 // Standalone entry point. The Bash orchestrator (#111) imports `main` and runs it in-process.

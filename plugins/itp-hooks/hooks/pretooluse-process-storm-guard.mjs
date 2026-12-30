@@ -11,9 +11,9 @@
  *   Escape hatch: # PROCESS-STORM-OK comment
  */
 
-import { readFileSync } from "node:fs";
+import { closeSync, openSync, readSync, statSync } from "node:fs";
 import { formatFindings, judgeCommand, judgeFile } from "./process-storm-patterns.mjs";
-import { allow, deny, parseStdinOrAllow, isReadOnly } from "./pretooluse-helpers.ts";
+import { allow, deny, parseStdinOrAllow } from "./pretooluse-helpers.ts";
 import { trackHookError } from "./lib/hook-error-tracker.ts";
 
 // ============================================================================
@@ -23,7 +23,14 @@ import { trackHookError } from "./lib/hook-error-tracker.ts";
 /** First line of the file on disk, so an edit of a script without an extension is known as shell. */
 function firstLineOnDisk(path) {
   try {
-    return readFileSync(path, "utf8").split("\n", 1)[0];
+    if (!statSync(path).isFile()) return ""; // a pipe or a device would block the hook
+    const file = openSync(path, "r");
+    try {
+      const start = Buffer.alloc(200);
+      return start.toString("utf8", 0, readSync(file, start)).split("\n", 1)[0];
+    } finally {
+      closeSync(file);
+    }
   } catch {
     return ""; // a new file
   }
@@ -31,9 +38,7 @@ function firstLineOnDisk(path) {
 
 function findingsFor(toolName, toolInput) {
   if (toolName === "Bash") {
-    const command = toolInput.command || "";
-    // Read-only commands (grep, find, ls …) start nothing.
-    return isReadOnly(command) ? [] : judgeCommand(command);
+    return judgeCommand(toolInput.command || "");
   }
   const path = toolInput.file_path || "";
   if (toolName === "Write") return judgeFile(path, toolInput.content || "");

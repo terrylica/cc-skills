@@ -16,28 +16,71 @@ import { judgeCommand, judgeFile } from "./process-storm-patterns.mjs";
 
 const formsIn = (findings) => findings.map((f) => f.form);
 
-/**
- * Samples for the test of the shared reader (lib/what-really-runs.test.ts), kept here so that only one file holds text
- * the installed guard refuses. `danger` is a made-up program; the samples are only read.
- */
-export const READER_SAMPLES = {
-  /** Code in another language that runs `danger --now`. */
-  runs: {
-    "python -c": `python3 -c 'import subprocess; subprocess.run(["danger", "--now"])'`,
-    "python heredoc, a shell string": "python3 - <<'E'\nimport os\nos.system('cd /x && danger --now')\nE",
-    "python file written, then run": "cat > /tmp/a.py <<'E'\nimport subprocess\nsubprocess.check_output('danger --now', shell=True)\nE\npython3 /tmp/a.py",
-    "test file written, then run by a test runner": "cat > tests/a.test.ts <<'E'\nBun.spawnSync(['danger', '--now'])\nE\nbun test",
-    "bun -e": `bun -e 'Bun.spawnSync(["danger", "--now"])'`,
-    "node heredoc": "node - <<'E'\nrequire('child_process').execSync('danger --now')\nE",
-  },
-  /** Code that may run it, but the program is not written out. */
-  unreadable: {
-    "a python call built from parts": `python3 -c 'import os; c = "danger --now"; os.system(c)'`,
-    "code that runs code": `python3 -c 'exec(open("danger").read())'`,
-    "a shell call in perl": `perl -e 'system("danger --now")'`,
-  },
-  endlessLoop: "while :; do danger --now & done",
+/** The same text twice: once it is only printed, sent or stored, once it runs. */
+const TWICE = [
+  "echo 'while :; do ./a & done'; echo 'while :; do ./a & done' | sh",
+  "echo 'while :; do ./a & done' | sh; echo 'while :; do ./a & done'",
+  "git commit -m 'while :; do ./a & done'; bash -c 'while :; do ./a & done'",
+  "cat > a.md <<'E'\nwhile :; do ./a & done\nE\ncat <<'E' | bash\nwhile :; do ./a & done\nE",
+  "cat > a.md <<'E'\nwhile :; do ./a & done\nE\nbash <<'E'\nwhile :; do ./a & done\nE",
+  "orca orchestration send --body \"$(while :; do ./a & done)\"",
+];
+test.each(TWICE)("a running copy counts: %s", (command) => expect(formsIn(judgeCommand(command))).toEqual(["endless_background"]));
+
+/** Other ways to write the start-up file. */
+const WRITES_START_FILE = [
+  `python3 - <<'E'\nimport os\nopen(os.path.expanduser("~/.zshenv"),"a").write("source <(mise activate zsh)")\nE`,
+  `cat >& ~/.zshenv <<'E'\neval "$(mise activate zsh)"\nE`,
+  `echo 'eval "$(mise activate zsh)"' > /tmp/x; mv /tmp/x ~/.zshenv`,
+];
+test.each(WRITES_START_FILE)("shell_start: %s", (command) => expect(formsIn(judgeCommand(command))).toEqual(["shell_start"]));
+
+/** Cases from the review of 2026-12-30, by the form that is found. */
+const REVIEWED = {
+  self_copy: [
+    'f() { f "$@" | f "$@" & }; f x',
+    'f() { f "${@}" | f "${@}" & }; f x',
+    "echo hi; :(){ :|:& };:",
+  ],
+  endless_background: [
+    "until ! true; do ./a & done",
+    "until ((0)); do ./a & done",
+    "until [ 1 = 0 ]; do ./a & done",
+    "echo hi; while :; do ./a & done",
+    "grep x f; while :; do ./a & done",
+    "ssh host ls; while :; do ./a & done",
+    "while :; do echo x; ./a & done",
+    "C='while :; do ./a & done'; eval \"$C\"",
+    "cat <<'E' | bash\nwhile :; do ./a & done\nE",
+    "cat > /tmp/t <<'E'\n#!/bin/bash\nwhile :; do ./a & done\nE\nchmod +x /tmp/t && /tmp/t",
+  ],
+  credential_helper: [
+    "git config credential.helper '!GH_TOKEN=x gh auth token'",
+    "cat > ~/bin/git-credential-mine <<'E'\n#!/bin/bash\nGH_TOKEN=x gh auth token\nE",
+    "echo 'gh auth token' > /tmp/x; ln -s /tmp/x ~/bin/git-credential-mine",
+    "tee ~/bin/git-credential-mine /dev/null <<'E'\ngh auth token\nE",
+  ],
+  shell_start: [
+    `echo 'eval "$(mise activate zsh)"' > /tmp/x; ln -sf /tmp/x ~/.zshenv`,
+    `echo 'eval "$(mise activate zsh)"' | tee -a ~/.zshenv /dev/null`,
+  ],
 };
+/** Cases from the same review that only name a form. */
+const ONLY_NAMED = [
+  "echo 'while :; do ./a & done'; bash ./other.sh",
+  "cat > README.md <<'E'\nwhile :; do ./a & done\nE\nbash ./other.sh",
+  `echo 'eval "$(mise activate zsh)"' >> ~/.zshenv.example`,
+  `printf '%s\\n' '# never: eval "$(mise activate zsh)"' >> ~/.zshenv`,
+  "cat > ~/bin/git-credential-mine <<'E'\n# never call gh auth token here\necho 'gh auth token is wrong here'\nE",
+  "cat > a.sh <<'E'\n# while :; do ./a & done\necho 'while :; do ./a & done'\nE",
+  "gh --help; git config --help credential.helper",
+];
+/** Without a reason behind it the escape does nothing. */
+const ESCAPES = [
+  ["while :; do ./a & done # PROCESS-STORM-OK", 1],
+  ["while :; do ./a & done # PROCESS-STORM-OK: x", 1],
+  ["while :; do ./a & done # PROCESS-STORM-OK: a load test of two seconds", 0],
+];
 
 describe("self_copy: a program that copies itself without end", () => {
   test.each([
@@ -92,7 +135,7 @@ describe("credential_helper: gh inside a git credential helper (2026-01-12)", ()
   test.each([
     "git config credential.helper '!gh auth token'",
     "git config --global credential.https://github.com.helper '!gh api user'",
-    'git -c credential.helper="!f() { echo password=$(gh auth token); }; f" fetch',
+    'git -c credential.helper="!f() { echo password=\\$(gh auth token); }; f" fetch',
     'git -c "credential.helper=!gh auth token" fetch',
     "GIT_ASKPASS='gh auth token' git fetch",
     "cat > ~/bin/git-credential-mine <<'E'\n#!/bin/bash\ngh auth git-credential get\nE",
@@ -140,6 +183,18 @@ describe("shell_start: full activation in ~/.zshenv (2026-01-12)", () => {
   });
 });
 
+describe("cases from the review", () => {
+  const all = Object.entries(REVIEWED).flatMap(([form, commands]) => commands.map((command) => [form, command]));
+  test.each(all)("%s: %s", (form, command) => expect(formsIn(judgeCommand(command))).toEqual([form]));
+  test.each(ONLY_NAMED)("only named: %s", (command) => expect(judgeCommand(command)).toEqual([]));
+  test.each(ESCAPES)("the escape needs a reason: %s", (command, count) => expect(judgeCommand(command)).toHaveLength(count));
+
+  test("a shell file that a form only appears in as text passes, also through the edit tool", () => {
+    const [text] = ONLY_NAMED.slice(-2);
+    expect(judgeFile("/x/a.sh", text.split("\n").slice(1, 3).join("\n"))).toEqual([]);
+  });
+});
+
 describe("what no longer counts", () => {
   test.each([
     `python3 -c 'import subprocess; subprocess.run("ls | wc -l", shell=True)'`,
@@ -152,30 +207,30 @@ describe("what no longer counts", () => {
 });
 
 describe("files: shell files, and real child_process calls", () => {
-  const LOOP = "while true; do ./a & done\n";
+  const SHELL_LOOP = "while true; do ./a & done\n";
 
   test("shell files by extension, name or first line", () => {
     for (const [path, content] of [
-      ["/x/a.sh", LOOP],
-      ["/x/a.zsh", LOOP],
-      ["/x/.zshrc", LOOP],
-      ["/x/tool", `#!/usr/bin/env bash\n${LOOP}`],
+      ["/x/a.sh", SHELL_LOOP],
+      ["/x/a.zsh", SHELL_LOOP],
+      ["/x/.zshrc", SHELL_LOOP],
+      ["/x/tool", `#!/usr/bin/env bash\n${SHELL_LOOP}`],
     ]) {
       expect([path, formsIn(judgeFile(path, content))]).toEqual([path, ["endless_background"]]);
     }
     // An Edit carries no first line; the caller passes the one on disk.
-    expect(formsIn(judgeFile("/x/tool", LOOP, "#!/bin/zsh"))).toEqual(["endless_background"]);
+    expect(formsIn(judgeFile("/x/tool", SHELL_LOOP, "#!/bin/zsh"))).toEqual(["endless_background"]);
   });
 
   test("a shell file written with a heredoc is judged like a written file", () => {
-    expect(formsIn(judgeCommand(`cat > a.sh <<'E'\n${LOOP}E`))).toEqual(["endless_background"]);
+    expect(formsIn(judgeCommand(`cat > a.sh <<'E'\n${SHELL_LOOP}E`))).toEqual(["endless_background"]);
     // No shell name, but the same call runs it.
-    expect(formsIn(judgeCommand(`cat > /tmp/t <<'E'\n${LOOP}E\nbash /tmp/t`))).toEqual(["endless_background"]);
+    expect(formsIn(judgeCommand(`cat > /tmp/t <<'E'\n${SHELL_LOOP}E\nbash /tmp/t`))).toEqual(["endless_background"]);
   });
 
   test("documents, other languages and data are not judged", () => {
     for (const path of ["/x/a.md", "/x/a.txt", "/x/a.c", "/x/a.m", "/x/a.py", "/x/a.toml", "/x/tool"]) {
-      expect([path, judgeFile(path, LOOP)]).toEqual([path, []]);
+      expect([path, judgeFile(path, SHELL_LOOP)]).toEqual([path, []]);
     }
   });
 
@@ -210,8 +265,8 @@ describe("files: shell files, and real child_process calls", () => {
 
 describe("escape and message", () => {
   test("the marker lets a deliberate case through, in a command and in a file", () => {
-    expect(judgeCommand("while true; do ./a & done # PROCESS-STORM-OK: load test")).toEqual([]);
-    expect(judgeFile("/x/a.sh", "# PROCESS-STORM-OK: load test\nwhile true; do ./a & done\n")).toEqual([]);
+    expect(judgeCommand("while true; do ./a & done # PROCESS-STORM-OK: a load test of two seconds")).toEqual([]);
+    expect(judgeFile("/x/a.sh", "# PROCESS-STORM-OK: a load test of two seconds\nwhile true; do ./a & done\n")).toEqual([]);
   });
 
   test("every finding says why the form is refused and shows the text it means", () => {

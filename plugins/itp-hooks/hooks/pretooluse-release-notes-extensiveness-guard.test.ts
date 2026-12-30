@@ -11,7 +11,7 @@
 
 import { afterAll, describe, expect, it } from "bun:test";
 import { execSync } from "child_process";
-import { mkdtempSync, rmSync } from "fs";
+import { mkdtempSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import {
@@ -458,6 +458,33 @@ describe("only a release run is judged, and only in the session's own repository
     "echo 'gh release create notes'; gh release create v1.2.3 --notes 'thin'",
     "gh release create v1.2.3 'unclosed",
   ])("still refused where it runs, or where the call cannot be read: %s", (command) => expect(outcome(command)).toBe("deny"));
+
+  const GOOD = withBullets(LONG_PROSE, 4).replaceAll("'", "").replaceAll('"', "");
+  it.each([
+    ["the second of two releases", `gh release create v1.2.3 --notes '${GOOD}'; gh release create v1.2.4 --notes thin`],
+    ["a tag behind a good release", `gh release create v1.2.3 --notes '${GOOD}' && git tag -a v1.2.3 -m cut`],
+    ["a release behind one whose notes are in a file", `gh release create v1.2.3 -F /nowhere/n.md; gh release create v1.2.4`],
+    ["a release behind notes that cannot be measured", `gh release create v1.2.3 --notes "$(cat n.md)"; gh release create v1.2.4`],
+    ["a flag's name inside the title", `gh release create v1.2.3 --title 'uses --notes-from-tag now'`],
+    ["a flag's name as the title", `gh release create v1.2.3 --title --notes-from-tag`],
+  ])("each release is judged by itself: %s", (_name, command) => expect(outcome(command)).toBe("deny"));
+
+  it.each([
+    ["one good release", `gh release create v1.2.3 --notes '${GOOD}'`],
+    ["asking for help", "gh release create --help; git tag --help"],
+    ["asking for help, short", "gh release create -h"],
+    ["notes from the tag", "gh release create v1.2.3 --notes-from-tag"],
+  ])("passes: %s", (_name, command) => expect(outcome(command)).toBe("allow"));
+
+  it("does not wait on a notes file that is no ordinary file, and does not read a huge one", () => {
+    const pipe = join(thin, "pipe");
+    if (Bun.spawnSync(["mkfifo", pipe]).exitCode !== 0) throw new Error("mkfifo failed");
+    expect(outcome(`gh release create v1.2.3 -F ${pipe}`)).toBe("allow");
+    writeFileSync(join(thin, "huge.md"), "x".repeat(2_000_000));
+    expect(outcome(`gh release create v1.2.3 -F ${join(thin, "huge.md")}`)).toBe("allow");
+    writeFileSync(join(thin, "thin.md"), "thin");
+    expect(outcome("gh release create v1.2.3 -F thin.md")).toBe("deny");
+  });
 
   it("gh release and version tags keep their blocks", () => {
     for (const command of [`gh release create v1.2.3 --notes "about semantic-release"`, "gh release create v1.2.3", `cd /elsewhere && git tag -a v1.2.3 -m "semantic-release cut"`, `RELEASE_NOTES_OK="long enough reason" gh release create v1.2.3`]) {
