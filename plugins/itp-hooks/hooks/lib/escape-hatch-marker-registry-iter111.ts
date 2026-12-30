@@ -510,12 +510,12 @@ export const MARKETPLACE_WIDE_ESCAPE_HATCH_PRODUCER_MARKER_CANONICAL_REGISTRY: R
     {
       markerNameTokenIncludingSuffix: "SSoT-OK",
       consumerHookSourceFileRelativePath:
-        "plugins/itp-hooks/hooks/pretooluse-version-guard.ts",
+        "plugins/itp-hooks/hooks/posttooluse-ssot-principles.ts",
       caseSensitivityModeDeclaredAtConsumerCallSite: "CASE_SENSITIVE",
       windowSemanticsModeDeclaredAtConsumerCallSite: "FILE_WIDE",
       minimumReasonCharacterCountRequiredAfterColonOrZeroForOptional: 0,
       humanReadableEscapeHatchDescriptionForOperatorDocumentation:
-        "Allow a hardcoded version string (e.g., `v1.2.3`) in a markdown file that the version-guard would otherwise block as a single-source-of-truth violation. Mixed-case spelling `SSoT-OK` is grandfathered (NOT renamed to `SSOT-OK`) because operators have been using this exact spelling since the version-guard was first authored.",
+        "Silence the once-per-session SSoT reminder (posttooluse-ssot-principles.ts), which speaks when ast-grep finds a hardcoded default or a direct environment read in .py, .ts, .mts, .cts, .rs or .go. In a `#` or `//` comment anywhere in the new text it skips the check for that edit; on a flagged line it drops only that finding. The mixed-case spelling is grandfathered. Until 2026-12-30 the marker also silenced a guard against version numbers in Markdown; that guard is retired, so the marker has no effect in a document any more.",
     },
     {
       markerNameTokenIncludingSuffix: "ALLOW-LEGACY-TS",

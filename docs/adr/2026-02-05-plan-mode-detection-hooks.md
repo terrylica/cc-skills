@@ -155,5 +155,5 @@ Claude Code provides these fields in hook input JSON:
 
 - **Prior art**: ADR 2025-12-09 (plan file exemption via path patterns)
 - **Claude Code docs**: <https://code.claude.com/docs/en/hooks>
-- **Hooks updated**: version-guard, mise-hygiene-guard (the latter retired 2026-10-21, #33)
+- **Hooks updated**: version-guard (retired 2026-12-30), mise-hygiene-guard (retired 2026-10-21, #33)
 - **Future hooks** should import `isPlanMode` from `pretooluse-helpers.ts`

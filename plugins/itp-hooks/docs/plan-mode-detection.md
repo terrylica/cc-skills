@@ -29,8 +29,8 @@ if (planContext.inPlanMode) {
 
 ### Hooks with Plan Mode Support
 
-- `pretooluse-version-guard.ts` - Skips version checks in plan mode
 - `pretooluse-file-size-guard.ts` - Skips line-count checks in plan mode
+- `pretooluse-html-measure-guard.ts` - Skips page checks in plan mode
 - `pretooluse-typescript-version-guard.ts` - Skips TypeScript version checks in plan mode
 - `pretooluse-shell-script-safety-guard.ts` - Skips shell-script checks in plan mode
 - `pretooluse-typescript-legacy-install-command-guard.ts` - Skips legacy-install command checks in plan mode
