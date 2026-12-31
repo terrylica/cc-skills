@@ -13,15 +13,20 @@ afterAll(() => rmSync(folder, { recursive: true, force: true }));
 const FILE = join(folder, "prices.csv");
 
 const session = process.env.CLAUDE_CODE_SESSION_ID;
+const orca = { ORCA_AGENT_SESSION_ID: process.env.ORCA_AGENT_SESSION_ID, ORCA_TERMINAL_HANDLE: process.env.ORCA_TERMINAL_HANDLE };
 beforeEach(() => {
   process.env.CLAUDE_CODE_SESSION_ID = "00000000-0000-4000-8000-000000000000";
   delete process.env.ORCA_BOT_NAME;
   delete process.env.ORCA_BOT_ID;
+  // Outside Orca: these tests must not ask the Orca they may run under.
+  delete process.env.ORCA_AGENT_SESSION_ID;
+  delete process.env.ORCA_TERMINAL_HANDLE;
   writeFileSync(FILE, "a,b\n1,2\n");
 });
 afterAll(() => {
   if (session === undefined) delete process.env.CLAUDE_CODE_SESSION_ID;
   else process.env.CLAUDE_CODE_SESSION_ID = session;
+  for (const [k, v] of Object.entries(orca)) if (v !== undefined) process.env[k] = v;
 });
 
 class Telegram {

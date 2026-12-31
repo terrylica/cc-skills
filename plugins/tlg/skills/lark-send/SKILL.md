@@ -13,7 +13,7 @@ Every agent-sent Lark message posted as the owner goes through `lark-say` (2026-
 ## Procedure
 
 1. Confirm the recipient and the text with the person who asked: the message goes out under the owner's name. Never message a chat or person the task did not name.
-2. Write the body to a file. No footer, no name signature (instant messages carry none), no `lk:` reference: the sender adds the one italic footer line. Lark markdown is the default (`**bold**`, lists, `[text](url)`, `<at user_id="ou_…">Name</at>`); `--plain` sends the text literally.
+2. Write the body to a file. No footer, no name signature (instant messages carry none), no `lk:` reference: the sender adds the one italic footer line. An Orca bot and its workers pass no name: the sender finds the bot by itself, and when a bot is involved but its name is not certain it exits 2 and sends nothing ([how](../../CLAUDE.md#whose-message-is-it-session-botts)). Lark markdown is the default (`**bold**`, lists, `[text](url)`, `<at user_id="ou_…">Name</at>`); `--plain` sends the text literally.
 3. Dry run, and read the final text it prints (its `lk:` ref is a sample; the real send mints its own):
 
    ```bash

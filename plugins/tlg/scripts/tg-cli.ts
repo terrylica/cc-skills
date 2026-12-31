@@ -36,7 +36,8 @@ import { Logger, LogLevel } from "./vendor/telegram.js";
 import { StringSession } from "./vendor/telegram.js";
 import { OP_SA_TOKEN_UNCONFIGURED_HINT, resolveOpSaToken } from "./op-sa-token.ts";
 import { PROFILES_RELATIVE_PATH, unknownProfileMessage } from "./profile-hint.ts";
-import { applyFooter, FooterError, isBotSession, loadBotRegistry, resolveBot, writesFooterLine } from "./session-footer.ts";
+import { resolveSender } from "./session-bot.ts";
+import { applyFooter, FooterError, loadBotRegistry, writesFooterLine } from "./session-footer.ts";
 import {
   badLinks,
   bareLinks,
@@ -296,14 +297,14 @@ function parseEntity(value: string): string | number {
 /** Append the session-reference footer (policy in session-footer.ts) unless opted out. */
 function withFooter(message: string, flags: Flags, mode: string | undefined): string {
   try {
-    // The footer is ONE italic line (`<i>` in --html, `__…__` in the default markdown mode). A bot session (ORCA_BOT_NAME /
-    // ORCA_BOT_ID or --bot-name / --bot-id) has its name in that line, taken from its id when a bot registry is given
-    // (--bot-registry or TLG_BOT_REGISTRY), as the relay takes it.
-    const botFlags = { botName: flags.get("--bot-name"), botId: flags.get("--bot-id") };
-    // Read the registry only for a bot's send, so a person's send never depends on it.
+    // The footer is ONE italic line (`<i>` in --html, `__…__` in the default markdown mode). A bot's session has its name in
+    // that line, found by resolveSender (session-bot.ts); --bot-name / --bot-id (or ORCA_BOT_NAME / ORCA_BOT_ID) may only
+    // confirm it. With a bot registry (--bot-registry or TLG_BOT_REGISTRY) the name must be the one registered under the id,
+    // as the relay takes it; the registry is read only for a bot's send, so a person's send never depends on it.
     const registryPath = flags.get("--bot-registry") ?? process.env.TLG_BOT_REGISTRY;
-    const registry = registryPath && isBotSession(process.env, botFlags) ? loadBotRegistry(registryPath) : null;
-    const bot = resolveBot(process.env, botFlags, registry);
+    const bot = resolveSender(process.env, { botName: flags.get("--bot-name"), botId: flags.get("--bot-id") }, () =>
+      registryPath ? loadBotRegistry(registryPath) : null,
+    );
     return applyFooter(message, {
       noFooter: flags.has("--no-footer"),
       context: flags.get("--context"),
@@ -940,9 +941,9 @@ async function handleSendFile({ profile, pos, flags, outside, checked, asking }:
   const mode = checked ? "plain" : htmlParseMode(flags);
   // Policy: a file send is a message too, so its caption carries the session footer.
   // No caption → the footer becomes the caption (unless --no-footer).
-  const caption = flags.has("--no-footer")
-    ? given
-    : withFooter(given ?? "", flags, mode).replace(/^\n+/, "");
+  // Called with --no-footer too: a bot's message is refused there, as in a text send.
+  const footered = withFooter(given ?? "", flags, mode).replace(/^\n+/, "");
+  const caption = flags.has("--no-footer") ? given : footered;
   // Telegram cuts nothing silently here: it refuses a caption over its limit (MEDIA_CAPTION_TOO_LONG) after the
   // upload. Check first, with the footer counted (an --html caption by its visible length).
   const captionLen = caption ? effectiveLen(caption, mode) + (stampsMsgId(flags) ? MSG_ID_ROOM : 0) : 0;
@@ -1801,7 +1802,8 @@ Usage: bun tg-cli.ts [-p <profile>] <command> [args]
 Profiles: ${Object.keys(PROFILES).join(", ")} (default: ${DEFAULT_PROFILE})
 
 Messaging:   send <to> <text> [--html] [--reply-to ID] | draft <to> <text> [--html]
-             [--bot-name N --bot-id ID]  an Orca bot's send (or ORCA_BOT_NAME / ORCA_BOT_ID): footer <name> · cc:<8 hex>
+             an Orca bot's send ends with <name> · cc:<8 hex>; the bot is found by itself. No certain name: nothing is sent
+             [--bot-name N --bot-id ID]  (or ORCA_BOT_NAME / ORCA_BOT_ID) only outside Orca; a pair that is not this bot's is refused
              [--bot-registry FILE]  (or TLG_BOT_REGISTRY) a TOML bot list ([[bot]] id, name): the name comes from the bot id
              send-file <to> <path> [-c CAP] [--html] [--voice|--video-note|--document]
              forward <from> <ids...> <to> | edit <chat> <id> <text> [--html]

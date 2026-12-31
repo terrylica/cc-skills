@@ -49,7 +49,7 @@ On a shared host each person has their own profile file (`~/.config/cc-skills/tl
 
 The footer shows no time (Telegram shows when a message was sent), so the machine's time zone does not matter for it.
 
-An Orca bot session sets `ORCA_BOT_NAME` and `ORCA_BOT_ID` (and Claude Code supplies `CLAUDE_CODE_SESSION_ID`); its sends then end with the one italic footer line naming the bot, `<name> · cc:<8 hex>`, its name taken from the id when `--bot-registry` / `TLG_BOT_REGISTRY` is set (see [send-message](../send-message/SKILL.md#session-reference-footer-automatic--project-policy)). A person's profile sets neither.
+An Orca bot needs no setup for its footer: the sender finds the bot of the session through Orca's CLI, and its sends end with the one italic footer line naming the bot, `<name> · cc:<8 hex>`, checked against the registry when `--bot-registry` / `TLG_BOT_REGISTRY` is set (see [send-message](../send-message/SKILL.md#session-reference-footer-automatic--project-policy)). `ORCA_BOT_NAME` and `ORCA_BOT_ID` are only for a sender that runs outside Orca.
 
 ## Auth is non-interactive (3 steps)
 
