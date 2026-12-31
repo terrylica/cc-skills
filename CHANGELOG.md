@@ -1,3 +1,34 @@
+## [36.10.1](https://github.com/terrylica/cc-skills/compare/v36.10.0...v36.10.1) (2026-12-31)
+
+
+### Bug Fixes
+
+* **gmail-commander:** both guards say what to do with mere text ([#101](https://github.com/terrylica/cc-skills/issues/101)) ([3759b23](https://github.com/terrylica/cc-skills/commit/3759b2376a524bc525d93d759c4097e0796087ee))
+
+Both Gmail guards refuse a command in which a script or a folder is only named as text. Their rules stay as they are: narrower rules were tried on 2026-12-30, and an independent review found real runs that they let through.
+
+- The refusals now say what to do with mere text: write it with the Edit or Write tool, or describe it in words, and never use an exception for it.
+- The draft guard's probe has 40 more cases, among them the runs a narrower rule missed, and it now runs in the unit suite.
+- The pages name the one exemption (the text of a git or gh message) and two known limits of the draft guard.
+
+* **itp-hooks:** storm guard keeps only what can freeze a computer ([#98](https://github.com/terrylica/cc-skills/issues/98)) ([e84e287](https://github.com/terrylica/cc-skills/commit/e84e287e7c8cb9731fcb03782cad0df3a565d233))
+
+The process storm guard refused ordinary programs and text searches: in one measured week 1 of its 51 refusals was right. By the owner's decision of 2026-12-30 it keeps only the forms that can really freeze a computer.
+
+- Kept: a program that copies itself without end; an endless loop that starts programs without a pause; gh inside a git credential helper, and full mise or proto activation in .zshenv (the two recorded freezes of 2026-01-12).
+- The two recorded freezes are found by two signs anywhere in one text. The guard never works out what a call does; where a scan reaches its bound, it refuses in doubt.
+- A .md or .txt file written with the Write or Edit tool is never a storm, nor is a call that only searches and prints.
+- The escape PROCESS-STORM-OK counts only as a real comment with a reason of 10 characters on the same line.
+- Measured on 40,534 commands and 1,467 file changes: 54 of 55 matches go and the right one stays; 2 long texts that hold both signs of the credential helper are newly refused.
+- The release-notes guard keeps its rule. Samples that a narrower rule missed are tests now.
+
+What went and the known limits: plugins/itp-hooks/docs/process-storm-guard.md
+
+* **itp-hooks:** the release guard cannot hang on a notes file ([#102](https://github.com/terrylica/cc-skills/issues/102)) ([86e48a4](https://github.com/terrylica/cc-skills/commit/86e48a432a7dadea34cb7a7d3f5513c7c0f1f775))
+
+- Release-notes guard: a named pipe behind the notes flag blocked the hook for good, and a file of any size was read. The file is now opened without waiting and checked while open. Anything but an ordinary file of at most 1 MB is refused, and the refusal says why. The rule for releases is unchanged, and a missing file still passes.
+- Storm guard: in the shell's $'...' quoting a backslash keeps the quote open. The guard now knows that, so quoted text no longer counts as its escape, and a real escape behind such text is found.
+
 # [36.10.0](https://github.com/terrylica/cc-skills/compare/v36.9.0...v36.10.0) (2026-12-29)
 
 
