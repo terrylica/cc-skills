@@ -173,8 +173,9 @@ function hasMarker(text, isShell) {
     else if (c === "\\") i++;
     else if (c === "'" || c === '"' || c === "`") {
       const limit = isShell || c === "`" ? text.length : lineEnd(i);
+      const escapes = !isShell || c !== "'" || (text[i - 1] === "$" && text[i - 2] !== "\\"); // not in '…', but in $'…'
       let close = i + 1;
-      while (close < limit && text[close] !== c) close += text[close] === "\\" && !(isShell && c === "'") ? 2 : 1;
+      while (close < limit && text[close] !== c) close += escapes && text[close] === "\\" ? 2 : 1;
       if (close < limit) i = close;
       else if (isShell) return false; // an open quote: the rest is quoted text
     } else if (startsWord && (c === "#" || (!isShell && (text.startsWith("//", i) || text.startsWith("<!--", i))))) {

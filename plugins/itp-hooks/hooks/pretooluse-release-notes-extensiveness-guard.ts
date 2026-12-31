@@ -24,7 +24,7 @@
  * Spoke: plugins/itp-hooks/docs/release-notes-extensiveness-guard.md
  */
 
-import { readFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 import { allow, deny, output, parseStdinOrAllow, trackHookError } from "./pretooluse-helpers.ts";
 import { hasFileWideEscapeHatchMarkerInContent } from "./lib/escape-hatch-marker-detection-iter107.ts";
@@ -64,13 +64,22 @@ function allowWithNotice(additionalContext: string): void {
   output({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "allow", additionalContext } });
 }
 
-/** Read a literal notes-file path; returns null if unreadable (→ fail-open). */
-function readNotesFile(path: string, cwd?: string): string | null {
+/** GitHub itself takes at most 125,000 characters. */
+const MAX_NOTES_BYTES = 1_000_000;
+
+/** Read a literal notes-file path; null if it cannot be opened (→ fail-open). Opened without waiting: a pipe would block the hook. */
+function readNotesFile(path: string, cwd?: string): { text: string } | { problem: string } | null {
+  let file: number | undefined;
   try {
-    const abs = isAbsolute(path) ? path : resolve(cwd ?? process.cwd(), path);
-    return readFileSync(abs, "utf8");
+    file = openSync(isAbsolute(path) ? path : resolve(cwd ?? process.cwd(), path), constants.O_RDONLY | constants.O_NONBLOCK);
+    const found = fstatSync(file);
+    if (!found.isFile()) return { problem: "is not an ordinary file" };
+    if (found.size > MAX_NOTES_BYTES) return { problem: "is larger than 1 MB" };
+    return { text: readFileSync(file, "utf8") };
   } catch {
     return null;
+  } finally {
+    if (file !== undefined) closeSync(file);
   }
 }
 
@@ -141,12 +150,16 @@ export async function main() {
 
   let notes = verdict.notesText;
   if (notes === undefined && verdict.notesFile) {
-    const fileText = readNotesFile(verdict.notesFile, input.cwd);
-    if (fileText === null) {
+    const file = readNotesFile(verdict.notesFile, input.cwd);
+    if (file === null) {
       allow(); // unreadable file → cannot measure → fail-open
       return;
     }
-    notes = fileText;
+    if ("problem" in file) {
+      deny(`[RELEASE-NOTES-GUARD] Release blocked: the notes file ${verdict.notesFile} ${file.problem}, so its notes cannot be measured. Write the notes into an ordinary file of at most 1 MB and pass its path.`);
+      return;
+    }
+    notes = file.text;
   }
   if (notes === undefined) {
     allow();

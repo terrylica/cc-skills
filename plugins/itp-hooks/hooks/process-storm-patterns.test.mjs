@@ -14,6 +14,23 @@ import { formatFindings, judgeCommand, judgeFile } from "./process-storm-pattern
 
 const forms = (findings) => findings.map((f) => f.form);
 
+describe("quoting with $'…': a backslash keeps the quote open", () => {
+  const LOOP = "while true; do job & done";
+  const MARK = "# PROCESS-STORM-OK: bounded by parent";
+  test.each([
+    `echo $'can\\'t ${MARK}'\n${LOOP}`,
+    `echo $'can\\'t\n${MARK}\n'\n${LOOP}`,
+    `echo 'a\\' $'b\\'c ${MARK}'\n${LOOP}`,
+  ])("quoted text is no escape: %s", (command) => expect(forms(judgeCommand(command))).toEqual(["endless_background"]));
+
+  test.each([
+    `echo $'can\\'t' ${MARK}\n${LOOP}`,
+    `echo $'a\\\\' ${MARK}\n${LOOP}`,
+    `echo 'a\\' ${MARK}\n${LOOP}`,
+    `echo \\$'a\\' ${MARK}\n${LOOP}`,
+  ])("a comment behind it is one: %s", (command) => expect(judgeCommand(command)).toEqual([]));
+});
+
 describe("third review: coarser signs", () => {
   test.each([
     ["credential_helper", `git config --global credential."https://github.com".helper '!f() { echo password=$(gh auth token); }; f'`],
