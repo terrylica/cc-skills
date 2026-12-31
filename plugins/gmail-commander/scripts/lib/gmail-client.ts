@@ -8,6 +8,7 @@
 
 import { auditLog } from "./audit.js";
 import { join } from "path";
+import { assertShown, onlyShown } from "./mail-filter.js";
 import { PRIVATE_EXIT, PRIVATE_LIST_EXIT, UNCHECKED_EXIT } from "../gmail-cli/lib/private-addresses.ts";
 
 /**
@@ -102,7 +103,8 @@ function parseResults<T>(stdout: string): T[] {
   if (left && results.length === 0) throw new Error(`Nothing to show, but ${left.why}`);
   return results;
 }
-const parseEmailJson = (stdout: string): Email[] => parseResults<Email>(stdout);
+/** The mail of a list that may be shown; the caller's filter (mail-filter.ts) decides last. */
+const parseEmailJson = (stdout: string): Promise<Email[]> => onlyShown(parseResults<Email>(stdout), (m) => m.id);
 
 export async function fetchRecentEmails(hours: number): Promise<Email[]> {
   const { stdout, stderr, exitCode } = await runGmailCli(
@@ -123,6 +125,7 @@ export async function readEmail(messageId: string): Promise<string> {
   }
   if (exitCode === PRIVATE_LIST_EXIT) throw new Error(PRIVATE_LIST_MESSAGE);
   if (exitCode === UNCHECKED_EXIT) throw new Error(UNCHECKED_READ_MESSAGE);
+  if (stdout.trim()) await assertShown(messageId, [stdout]);
   return stdout;
 }
 
@@ -167,10 +170,11 @@ export async function listDrafts(count: number = 10): Promise<DraftSummary[]> {
     auditLog("gmail.drafts_error", { exitCode, stderr: stderr.slice(0, 500) });
     throw new Error(`Gmail drafts failed (exit ${exitCode}): ${stderr.slice(0, 200)}`);
   }
-  return parseResults<DraftSummary>(stdout);
+  return onlyShown(parseResults<DraftSummary>(stdout), (d) => d.messageId);
 }
 
 export async function createDraft(opts: DraftOptions): Promise<string> {
+  if (opts.replyTo) await assertShown(opts.replyTo);
   const args = ["draft", "--to", opts.to, "--subject", opts.subject, "--body", opts.body];
   if (opts.from) args.push("--from", opts.from);
   if (opts.replyTo) args.push("--reply-to", opts.replyTo);
@@ -192,6 +196,7 @@ export async function deleteDraft(draftId: string): Promise<void> {
 }
 
 export async function updateDraft(draftId: string, opts: DraftOptions): Promise<string> {
+  if (opts.replyTo) await assertShown(opts.replyTo);
   const args = ["draft-update", draftId, "--to", opts.to, "--subject", opts.subject, "--body", opts.body];
   if (opts.from) args.push("--from", opts.from);
   if (opts.replyTo) args.push("--reply-to", opts.replyTo);

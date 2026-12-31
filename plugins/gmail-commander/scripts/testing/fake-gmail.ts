@@ -161,6 +161,7 @@ export function startFakeGmail(defaults: { subject: string; date: number }) {
     }
     const fields = query.get("fields");
     const named = query.getAll("metadataHeaders");
+    if (kind === "profile") return { emailAddress: "me@example.net" };
     if (kind === "labels") return { labels: g.labels };
     if (kind === "drafts") {
       const drafts = g.drafts.map((d) => ({ id: d.id, message: { id: d.msg.id, threadId: d.msg.thread ?? "t" } }));

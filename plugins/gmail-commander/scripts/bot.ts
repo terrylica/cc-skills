@@ -12,6 +12,7 @@ import { registerCallbacks, clearExpiredSessions, pendingSessions } from "./lib/
 import { loadBotState } from "./lib/state.js";
 import { auditLog } from "./lib/audit.js";
 import { createDraft } from "./lib/gmail-client.js";
+import { setMailFilter, type MailFilter } from "./lib/mail-filter.js";
 import { escapeHtml } from "./lib/telegram-format.js";
 import { handleAgentQuery } from "./lib/agent-router.js";
 import { acquireLock, releaseLock } from "./lib/session-guard.js";
@@ -37,8 +38,12 @@ const PID_FILE = "/tmp/gmail-commander-bot.pid";
  *
  * Deliberately does NOT: acquire the PID lock, install signal handlers, start polling, or register
  * the periodic timers. Those belong to whoever owns the process lifecycle.
+ *
+ * `mailFilter` is a rule of the caller about the mail (lib/mail-filter.ts). It is given back, so that a caller can prove
+ * that this version of the plugin knows it: an older one ignores the argument and gives nothing back.
  */
-export async function buildBot() {
+export async function buildBot({ mailFilter }: { mailFilter?: MailFilter } = {}) {
+  setMailFilter(mailFilter);
   const config = loadBotCredentials();
   const bot = createTelegramBot(config);
   const state = loadBotState();
@@ -160,7 +165,7 @@ export async function buildBot() {
     console.error(`Command menu registration failed (non-fatal, commands still work): ${msg}`);
   }
 
-  return { bot, state, config };
+  return { bot, state, config, mailFilter };
 }
 
 async function main() {

@@ -10,6 +10,7 @@ import { query } from "@anthropic-ai/claude-agent-sdk";
 import { Bot, InlineKeyboard } from "grammy";
 import type { BotState } from "./state.js";
 import { listInboxEmails, searchEmails, readEmail, fetchRecentEmails, listDrafts } from "./gmail-client.js";
+import { assertShown, leftOutLine } from "./mail-filter.js";
 import { escapeHtml, formatEmailList, formatDigestHtml, formatEmailReadView } from "./telegram-format.js";
 import { chunkTelegramHtml } from "./telegram-chunk.js";
 import { parseTriageResponse, formatEmailsForTriage, isSkillContaminated, TRIAGE_SYSTEM_PROMPT, ANTI_SKILL_PREFIX } from "./triage.js";
@@ -53,6 +54,13 @@ function registerCallback(chatId: number, messageId: string, from: string, subje
 
 export function getCallbackData(chatId: number, index: string) {
   return callbackLookup.get(`${chatId}:${index}`);
+}
+
+/** A list as the chat gets it. Mail that the filter left out is counted, and then an empty list is not called empty. */
+function formatListed(emails: Parameters<typeof formatEmailList>[0], from: object = emails): string {
+  const left = leftOutLine(from);
+  if (!left) return formatEmailList(emails);
+  return [...(emails.length > 0 ? [formatEmailList(emails)] : []), `<i>${escapeHtml(left)}</i>`].join("\n\n");
 }
 
 function formatUptime(startedAt: Date): string {
@@ -129,7 +137,7 @@ export function registerCommands(
 
     try {
       const emails = await listInboxEmails(Math.min(count, 50));
-      const formatted = formatEmailList(emails);
+      const formatted = formatListed(emails);
 
       // Build inline keyboard with Read/Reply buttons
       const keyboard = new InlineKeyboard();
@@ -186,7 +194,7 @@ export function registerCommands(
 
     try {
       const emails = await searchEmails(query);
-      const formatted = formatEmailList(emails);
+      const formatted = formatListed(emails);
 
       const keyboard = new InlineKeyboard();
       for (let i = 0; i < Math.min(emails.length, 10); i++) {
@@ -296,9 +304,12 @@ export function registerCommands(
     try {
       const emails = await fetchRecentEmails(hours);
 
+      const left = leftOutLine(emails);
+      const leftHtml = left ? `\n\n<i>${escapeHtml(left)}</i>` : "";
+
       if (emails.length === 0) {
         await ctx.api.editMessageText(ctx.chat.id, thinking.message_id,
-          `<b>Digest</b> (${hours}h window)\n\n<i>No emails found. Inbox is clean.</i>`,
+          `<b>Digest</b> (${hours}h window)\n\n${left ? "<i>Nothing to show.</i>" : "<i>No emails found. Inbox is clean.</i>"}${leftHtml}`,
           { parse_mode: "HTML" });
         auditLog("bot.digest_silent", { hours, reason: "no_emails" });
         return;
@@ -352,13 +363,13 @@ export function registerCommands(
 
       if (items.length === 0) {
         await ctx.api.editMessageText(ctx.chat.id, thinking.message_id,
-          `<b>Digest</b> (${hours}h window)\n\n<i>No significant emails among ${emails.length} checked. All clear.</i>`,
+          `<b>Digest</b> (${hours}h window)\n\n<i>No significant emails among ${emails.length} checked. All clear.</i>${leftHtml}`,
           { parse_mode: "HTML" });
         auditLog("bot.digest_silent", { hours, totalEmails: emails.length, reason: "no_significant" });
         return;
       }
 
-      const digestHtml = formatDigestHtml(items, emails.length);
+      const digestHtml = formatDigestHtml(items, emails.length) + leftHtml;
       const chunks = chunkTelegramHtml(digestHtml, 4096);
 
       await ctx.api.editMessageText(ctx.chat.id, thinking.message_id, chunks[0]!, {
@@ -429,6 +440,12 @@ export function registerCommands(
       await ctx.reply("<i>Reply not available. Use the AI: just type your message.</i>", { parse_mode: "HTML" });
       return;
     }
+    try {
+      await assertShown(messageId);
+    } catch (error) {
+      await ctx.reply(`<b>Error</b>: ${escapeHtml(error instanceof Error ? error.message : String(error))}`, { parse_mode: "HTML" });
+      return;
+    }
     const PENDING_TTL_MS = 5 * 60 * 1000;
 
     sessions.set(ctx.chat.id, {
@@ -478,7 +495,7 @@ export function registerCommands(
         date: d.date,
         snippet: d.snippet,
       }));
-      const formatted = formatEmailList(asEmails);
+      const formatted = formatListed(asEmails, drafts);
 
       const keyboard = new InlineKeyboard();
       for (let i = 0; i < Math.min(asEmails.length, 10); i++) {

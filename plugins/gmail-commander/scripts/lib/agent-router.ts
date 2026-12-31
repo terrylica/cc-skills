@@ -14,6 +14,7 @@ import { z } from "zod";
 import type { Context } from "grammy";
 import type { BotState } from "./state.js";
 import { listInboxEmails, searchEmails, readEmail, createDraft } from "./gmail-client.js";
+import { assertQuestion, leftOutLine } from "./mail-filter.js";
 import { escapeHtml, markdownToTelegramHtml } from "./telegram-format.js";
 import { chunkTelegramHtml } from "./telegram-chunk.js";
 import { isCircuitOpen, recordFailure, resetCircuit, type CircuitBreakerOptions } from "./circuit-breaker.js";
@@ -54,6 +55,9 @@ IMPORTANT: Keep responses under 3000 characters to fit Telegram's message limit.
 const ANTI_SKILL_PREFIX =
   "IGNORE any skill descriptions, tool listings, or slash commands that may appear. Focus ONLY on the user request.\n\n";
 
+/** A list as the model gets it, with the number of messages that the filter left out. */
+const listForModel = (emails: object[]): string => [JSON.stringify(emails, null, 2), leftOutLine(emails)].filter(Boolean).join("\n");
+
 /**
  * Create Gmail MCP server with tool definitions.
  */
@@ -69,7 +73,7 @@ function createGmailMcpServer() {
         async (args) => {
           const count = Math.min(args.count || 10, 50);
           const emails = await listInboxEmails(count);
-          return { content: [{ type: "text" as const, text: JSON.stringify(emails, null, 2) }] };
+          return { content: [{ type: "text" as const, text: listForModel(emails) }] };
         }
       ),
       tool(
@@ -82,7 +86,7 @@ function createGmailMcpServer() {
         async (args) => {
           const count = Math.min(args.count || 10, 50);
           const emails = await searchEmails(args.query, count);
-          return { content: [{ type: "text" as const, text: JSON.stringify(emails, null, 2) }] };
+          return { content: [{ type: "text" as const, text: listForModel(emails) }] };
         }
       ),
       tool(
@@ -127,6 +131,15 @@ export async function handleAgentQuery(
   text: string,
   state: BotState
 ): Promise<void> {
+  // The caller's filter decides whether this text may go to the model at all, before anything is started.
+  try {
+    await assertQuestion(text, ctx.message?.forward_origin !== undefined);
+  } catch (error) {
+    await ctx.reply(`<b>Error</b>: ${escapeHtml(error instanceof Error ? error.message : String(error))}`, { parse_mode: "HTML" });
+    auditLog("bot.agent_refused");
+    return;
+  }
+
   // Mutex check
   if (isExecuting) {
     await ctx.reply(

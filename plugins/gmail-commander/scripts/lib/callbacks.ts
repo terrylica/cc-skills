@@ -10,6 +10,7 @@ import { Bot } from "grammy";
 import type { BotState } from "./state.js";
 import { getCallbackData } from "./commands.js";
 import { readEmail } from "./gmail-client.js";
+import { assertShown } from "./mail-filter.js";
 import { escapeHtml, formatEmailReadView } from "./telegram-format.js";
 import { chunkTelegramHtml } from "./telegram-chunk.js";
 import { auditLog } from "./audit.js";
@@ -102,6 +103,14 @@ export function registerCallbacks(bot: Bot, _state: BotState) {
 
     await ctx.answerCallbackQuery({ text: "Starting reply..." });
 
+    // The sender and subject are from an earlier list: whether they may be shown is asked again.
+    try {
+      await assertShown(data.messageId, [data.from, data.subject]);
+    } catch (error) {
+      await ctx.reply(`<b>Error</b>: ${escapeHtml(error instanceof Error ? error.message : String(error))}`, { parse_mode: "HTML" });
+      return;
+    }
+
     // Set up pending reply session — go straight to body
     pendingSessions.set(chatId, {
       type: "reply",
@@ -129,6 +138,13 @@ export function registerCallbacks(bot: Bot, _state: BotState) {
     if (!chatId) return;
 
     await ctx.answerCallbackQuery({ text: "Starting reply..." });
+
+    try {
+      await assertShown(messageId);
+    } catch (error) {
+      await ctx.reply(`<b>Error</b>: ${escapeHtml(error instanceof Error ? error.message : String(error))}`, { parse_mode: "HTML" });
+      return;
+    }
 
     pendingSessions.set(chatId, {
       type: "reply",
