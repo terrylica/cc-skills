@@ -1,3 +1,21 @@
+## [36.10.2](https://github.com/terrylica/cc-skills/compare/v36.10.1...v36.10.2) (2026-12-31)
+
+
+### Bug Fixes
+
+* **tlg:** a bot's message names the bot without being told ([#104](https://github.com/terrylica/cc-skills/issues/104)) ([4a524b9](https://github.com/terrylica/cc-skills/commit/4a524b9300f9fe3a6b5c97a0a648c70c5686a54a))
+
+Messages that Orca bots sent through iMessage and Lark, and some through Telegram, ended with the footer of a person's session. The senders knew a bot only by ORCA_BOT_NAME / ORCA_BOT_ID or the flags, Orca sets neither in a bot's chat, and a bot that forgot the flags was taken for a person without a word.
+
+- One lookup for all three senders (session-bot.ts) asks Orca's own CLI about the session: whose chat it is, else who started it as a worker, else which bot made its workspace. The current folder plays no part.
+- A worker, and a helper of a worker, names the bot it works for. A worker of a person's session stays a person's.
+- When a bot or a worker is involved and no name is certain, or Orca does not answer, the send exits 2 and nothing is sent.
+- A given name or id that is not the found bot's is refused. A complete pair still names the bot outside Orca (relay, jobs) and where Orca cannot tell.
+- send-file --no-footer is refused for a bot, as send already did.
+- The skill texts no longer ask bots for the flags.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
 ## [36.10.1](https://github.com/terrylica/cc-skills/compare/v36.10.0...v36.10.1) (2026-12-31)
 
 

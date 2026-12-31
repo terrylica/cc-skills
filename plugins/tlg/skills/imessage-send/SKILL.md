@@ -12,7 +12,7 @@ Every agent-sent iMessage goes through `imsg-say` (owner, 2026-12-13). The conve
 
 ## Procedure
 
-1. Write the body to a file. No footer, no name signature (instant messages carry none), no `im:` reference: the sender adds the one footer line.
+1. Write the body to a file. No footer, no name signature (instant messages carry none), no `im:` reference: the sender adds the one footer line. An Orca bot and its workers pass no name: the sender finds the bot by itself, and when a bot is involved but its name is not certain it exits 2 and sends nothing ([how](../../CLAUDE.md#whose-message-is-it-session-botts)).
 2. Dry run, and read the final text it prints (its `im:` ref is a sample; the real send mints its own):
 
    ```bash
