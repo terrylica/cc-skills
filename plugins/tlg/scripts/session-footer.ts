@@ -14,8 +14,9 @@
 // session id has no footer line at all. `<i>` in an --html send (the name HTML-escaped), `__…__` in the default markdown
 // mode, plain in a plain-text send.
 //
-// A bot session is told apart by ORCA_BOT_NAME / ORCA_BOT_ID in the environment (or --bot-name / --bot-id). Any one of them
-// makes it a bot's; then the id and CLAUDE_CODE_SESSION_ID must be there, or nothing is sent. The bot's NAME comes from its
+// Whether the session is a bot's, and which, is found by session-bot.ts (resolveSender), which every sender calls; it hands
+// the found name and id to resolveBot here. Outside Orca they come from ORCA_BOT_NAME / ORCA_BOT_ID (or --bot-name / --bot-id):
+// any one of them makes it a bot's; then the id and CLAUDE_CODE_SESSION_ID must be there, or nothing is sent. The bot's NAME comes from its
 // id, as the relay takes it: with a bot registry (--bot-registry / TLG_BOT_REGISTRY, a TOML with `schema = "…/v1"` and
 // `[[bot]] id, name`) the name is the one registered under the id's first 8 hex, a given name that differs is refused as a
 // forged one, and an id that is not listed is refused. With no registry (the relay's own fallback when it has none) the

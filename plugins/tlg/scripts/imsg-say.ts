@@ -71,7 +71,8 @@ import {
   takeLock,
   usedRefs,
 } from "./imsg-ledger.ts";
-import { type BotIdentity, FooterError, footerLine, imessageBodyProblem, resolveBot } from "./session-footer.ts";
+import { type BotIdentity, FooterError, footerLine, imessageBodyProblem } from "./session-footer.ts";
+import { resolveSender } from "./session-bot.ts";
 
 export const VERSION = "1.3.0";
 
@@ -88,8 +89,8 @@ const MESSAGE_FLAGS = {
   "text-file": { type: "string", help: "the body: a file, or - for stdin; the sender adds the footer" },
   item: { type: "string", help: "the Orca chat or work item the message belongs to (ledger context.item)" },
   context: { type: "string", help: "a free label for the request (ledger context.label; never shown in the message)" },
-  "bot-name": { type: "string", help: "the Orca bot's name (else ORCA_BOT_NAME)" },
-  "bot-id": { type: "string", help: "the Orca bot's id (else ORCA_BOT_ID)" },
+  "bot-name": { type: "string", help: "only outside Orca, or to confirm: the bot's name (else ORCA_BOT_NAME). In Orca the sender finds the bot itself and refuses another's name" },
+  "bot-id": { type: "string", help: "only outside Orca, or to confirm: the bot's id (else ORCA_BOT_ID)" },
   "dry-run": { type: "boolean", help: "print the final text (with a sample ref; the real send mints its own) and the ledger line; send nothing, write nothing" },
   "resend-after-check": { type: "boolean", help: "send even when this request retries an interrupted or unconfirmed attempt (checked in chat.db first)" },
   "retry-ref": { type: "string", help: "this request retries the attempt with this im: ref: already_sent if it went out, refused if uncertain" },
@@ -114,7 +115,7 @@ export const SPEC = {
   exit_codes: {
     "0": "sent and confirmed in chat.db (outgoing row marked sent, text ends with the footer; with --file, exactly one outgoing attachment row of that name right after it in the same chat, marked sent, no error; for reply, thread_originator_guid set), or already_sent: this request retries an attempt that went out (named by --retry-ref, or a stopped run's attempt with the same handle, body and reply target, settled from chat.db)",
     "1": "the send failed (the tool failed and chat.db holds no such message, or the row carries an error)",
-    "2": "refused before sending: nothing was sent (bad flags, a footer or im: ref in the body, a missing, unreadable, empty or directory --file, an unknown or ambiguous chat target, an incomplete bot identity, a missing tool, a busy lock, an unwritable ledger, a retry of an interrupted or unconfirmed attempt)",
+    "2": "refused before sending: nothing was sent (bad flags, a footer or im: ref in the body, a missing, unreadable, empty or directory --file, an unknown or ambiguous chat target, an incomplete bot identity, a bot or worker session whose bot is not certain, a given name or id that is not this bot's, a missing tool, a busy lock, an unwritable ledger, a retry of an interrupted or unconfirmed attempt)",
     "3": "sent or possibly sent, but not confirmed in chat.db (with --file also: the text went out but the attachment row is missing, unsent, failed or ambiguous); never retry blindly, look for the ref first",
     "4": "sent and confirmed, but the ledger's final line could not be written; `imsg-say ledger reconcile` records it from chat.db",
   },
@@ -167,10 +168,10 @@ export const SPEC = {
     spec: { usage: "imsg-say spec", flags: {} },
   },
   env: {
-    ORCA_BOT_NAME: "bot session: its name (with ORCA_BOT_ID and CLAUDE_CODE_SESSION_ID, all three required)",
-    ORCA_BOT_ID: "bot session: its id",
+    ORCA_AGENT_SESSION_ID: "set by Orca: the session whose bot is looked up (ORCA_TERMINAL_HANDLE in a terminal), through the CLI in ORCA_CLI_COMMAND; also recorded in the ledger",
+    ORCA_BOT_NAME: "outside Orca: the bot's name (with ORCA_BOT_ID and CLAUDE_CODE_SESSION_ID, all three required)",
+    ORCA_BOT_ID: "outside Orca: the bot's id",
     CLAUDE_CODE_SESSION_ID: "the session; its first 8 hex are the footer's cc:",
-    ORCA_AGENT_SESSION_ID: "recorded as ledger context.orca_session",
     IMSG_SAY_LEDGER: "ledger path",
     IMSG_SAY_LOCK: "lock directory (default ~/.local/state/imsg-say/send.lock, one per user)",
     IMSG_SAY_CHAT_DB: "chat.db path",
@@ -188,7 +189,7 @@ ${Object.values(SPEC.commands)
 
 Footer (added by the sender, never typed): the body, one newline, then
   via Claude Code · cc:<8 hex> · im:<6 hex>                     a person's session
-  via <bot name> · bot:<8 hex> · cc:<8 hex> · im:<6 hex>        an Orca bot (ORCA_BOT_NAME, ORCA_BOT_ID, CLAUDE_CODE_SESSION_ID)
+  via <bot name> · bot:<8 hex> · cc:<8 hex> · im:<6 hex>        an Orca bot, or a worker it started (found by itself)
 
 Exit: ${Object.entries(SPEC.exit_codes)
   .map(([k, v]) => `${k} ${v}`)
@@ -511,7 +512,7 @@ async function sendOrReplyIn(mode: "send" | "reply", argv: string[], io: Io, scr
   // Who is sending: a bot's session must name itself completely.
   let bot: BotIdentity | null;
   try {
-    bot = resolveBot(io.env, { botName: v["bot-name"], botId: v["bot-id"] });
+    bot = resolveSender(io.env, { botName: v["bot-name"], botId: v["bot-id"] });
   } catch (e) {
     if (e instanceof FooterError) return refuse(e.message.replace(/\.? ?Nothing was sent\.$/, ""));
     throw e;

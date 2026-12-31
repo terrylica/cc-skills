@@ -46,7 +46,8 @@ import {
   targetKey,
   usedLarkRefs,
 } from "./lark-ledger.ts";
-import { type BotIdentity, FooterError, footerLine, larkBodyProblem, resolveBot } from "./session-footer.ts";
+import { type BotIdentity, FooterError, footerLine, larkBodyProblem } from "./session-footer.ts";
+import { resolveSender } from "./session-bot.ts";
 
 export const VERSION = "1.0.0";
 
@@ -68,8 +69,8 @@ const MESSAGE_FLAGS = {
   plain: { type: "boolean", help: "send the body as literal text (one text element per line); default: Lark markdown (an md element)" },
   item: { type: "string", help: "the Orca chat or work item the message belongs to (ledger context.item)" },
   context: { type: "string", help: "a free label for the request (ledger context.label; never shown in the message)" },
-  "bot-name": { type: "string", help: "the Orca bot's name (else ORCA_BOT_NAME)" },
-  "bot-id": { type: "string", help: "the Orca bot's id (else ORCA_BOT_ID)" },
+  "bot-name": { type: "string", help: "only outside Orca, or to confirm: the bot's name (else ORCA_BOT_NAME). In Orca the sender finds the bot itself and refuses another's name" },
+  "bot-id": { type: "string", help: "only outside Orca, or to confirm: the bot's id (else ORCA_BOT_ID)" },
   "dry-run": { type: "boolean", help: "print the final text (with a sample ref; the real send mints its own), the post content and the ledger line; send nothing, write nothing" },
   "resend-after-check": { type: "boolean", help: "send even when this request retries an interrupted or unconfirmed attempt (after looking in the chat); inside the hour it reuses that attempt's ref and idempotency key" },
   "retry-ref": { type: "string", help: "this request retries the attempt with this lk: ref: already_sent if it went out, refused if uncertain" },
@@ -93,7 +94,7 @@ export const SPEC = {
   exit_codes: {
     "0": "sent and confirmed: the read-back shows the message, not deleted, in the expected chat (for a reply, under the target; in its thread with --reply-in-thread), its text ending with this footer; or already_sent: this request retries an attempt that went out",
     "1": "the send failed: lark-cli could not start, or Lark rejected the request (an API error), so nothing was sent",
-    "2": "refused before sending: nothing was sent (bad flags or ids, a footer or lk: ref in the body, an incomplete bot identity, --no-footer for a bot, content over 30 KB, lark-cli missing, a busy lock, an unwritable ledger, a retry of an interrupted or unconfirmed attempt)",
+    "2": "refused before sending: nothing was sent (bad flags or ids, a footer or lk: ref in the body, an incomplete bot identity, a bot or worker session whose bot is not certain, a given name or id that is not this bot's, --no-footer for a bot, content over 30 KB, lark-cli missing, a busy lock, an unwritable ledger, a retry of an interrupted or unconfirmed attempt)",
     "3": "sent or possibly sent, but not confirmed (lark-cli stopped or answered unclearly, or the read-back failed or differs); never resend before looking in the chat; `ledger show --ref lk:<ref>` has the om_ id when one was reported",
     "4": "sent and confirmed, but the ledger's final line could not be written; the JSON output still carries the om_ id",
   },
@@ -137,10 +138,10 @@ export const SPEC = {
     spec: { usage: "lark-say spec", flags: {} },
   },
   env: {
-    ORCA_BOT_NAME: "bot session: its name (with ORCA_BOT_ID and CLAUDE_CODE_SESSION_ID, all three required)",
-    ORCA_BOT_ID: "bot session: its id",
+    ORCA_AGENT_SESSION_ID: "set by Orca: the session whose bot is looked up (ORCA_TERMINAL_HANDLE in a terminal), through the CLI in ORCA_CLI_COMMAND; also recorded in the ledger",
+    ORCA_BOT_NAME: "outside Orca: the bot's name (with ORCA_BOT_ID and CLAUDE_CODE_SESSION_ID, all three required)",
+    ORCA_BOT_ID: "outside Orca: the bot's id",
     CLAUDE_CODE_SESSION_ID: "the session; its first 8 hex are the footer's cc:",
-    ORCA_AGENT_SESSION_ID: "recorded as ledger context.orca_session",
     LARK_SAY_LEDGER: "ledger path",
     LARK_SAY_LOCK: "lock directory (default ~/.local/state/lark-say/send.lock, one per user)",
     LARK_SAY_LARK_BIN: "lark-cli binary",
@@ -156,7 +157,7 @@ ${Object.values(SPEC.commands)
 
 Footer (added by the sender, never typed): the body, then one italic line
   via Claude Code · cc:<8 hex> · lk:<6 hex>                     a person's session
-  via <bot name> · bot:<8 hex> · cc:<8 hex> · lk:<6 hex>        an Orca bot (ORCA_BOT_NAME, ORCA_BOT_ID, CLAUDE_CODE_SESSION_ID)
+  via <bot name> · bot:<8 hex> · cc:<8 hex> · lk:<6 hex>        an Orca bot, or a worker it started (found by itself)
 There is no --no-footer: every message lark-say sends carries its footer.
 
 Exit: ${Object.entries(SPEC.exit_codes)
@@ -611,7 +612,7 @@ async function sendOrReply(mode: "send" | "reply", argv: string[], io: Io): Prom
   // Who is sending: a bot's session must name itself completely, and never opts out of the footer.
   let bot: BotIdentity | null;
   try {
-    bot = resolveBot(io.env, { botName: v["bot-name"], botId: v["bot-id"] });
+    bot = resolveSender(io.env, { botName: v["bot-name"], botId: v["bot-id"] });
   } catch (e) {
     if (e instanceof FooterError) return refuse(e.message.replace(/\.? ?Nothing was sent\.$/, ""));
     throw e;
