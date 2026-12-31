@@ -19,11 +19,17 @@ export interface MailToJudge {
 }
 export type MailVerdict = "show" | "hide" | "unchecked";
 
+/** `until` (ms since 1970): the end of the time for all checks of one free question together. After it the filter must throw. */
 export interface MailFilter {
   /** One verdict for each message, in the same order. Its errors are shown in the chat and to the model: fixed words only. */
-  judge(mail: readonly MailToJudge[]): Promise<readonly MailVerdict[]>;
+  judge(mail: readonly MailToJudge[], until?: number): Promise<readonly MailVerdict[]>;
   /** Asked before a free question goes to the model. Throws, in fixed words, when it may not go there. */
-  question(text: string): Promise<void>;
+  question(text: string, until?: number): Promise<void>;
+}
+/** What the tools of one free question share: the end of the time for checks, and the sign that the question is over. */
+export interface QuestionLimits {
+  until: number;
+  signal: AbortSignal;
 }
 
 export const HIDDEN_MESSAGE = "This message is not shown: its conversation is closed to this bot.";
@@ -45,19 +51,19 @@ const count = (n: number, why: string) => (n > 0 ? [`${n} message${n === 1 ? "" 
 const textsIn = (value: unknown): string[] =>
   typeof value === "string" ? [value] : value && typeof value === "object" ? Object.values(value).flatMap(textsIn) : [];
 
-async function verdicts(mail: MailToJudge[]): Promise<readonly MailVerdict[]> {
-  const said = await filter!.judge(mail);
+async function verdicts(mail: MailToJudge[], until?: number): Promise<readonly MailVerdict[]> {
+  const said = await filter!.judge(mail, until);
   if (said.length !== mail.length) throw new Error("The mail filter did not answer for every message, so nothing is shown.");
   return said;
 }
 
 /** The items of a list that may be shown. */
-export async function onlyShown<T extends object>(list: T[], idOf: (item: T) => string): Promise<T[]> {
+export async function onlyShown<T extends object>(list: T[], idOf: (item: T) => string, until?: number): Promise<T[]> {
   if (!filter || list.length === 0) return list;
   const said = await verdicts(list.map((item) => {
     const { threadId } = item as { threadId?: string };
     return { id: idOf(item), ...(threadId ? { threadId } : {}), texts: textsIn(item) };
-  }));
+  }), until);
   const shown = list.filter((_, i) => said[i] === "show");
   const hidden = said.filter((v) => v === "hide").length;
   left.set(shown, [...count(hidden, "closed to this bot"), ...count(list.length - shown.length - hidden, "could not be checked")].join(" "));
@@ -65,15 +71,15 @@ export async function onlyShown<T extends object>(list: T[], idOf: (item: T) => 
 }
 
 /** Throws unless this message may be shown, or answered. */
-export async function assertShown(id: string, texts: string[] = []): Promise<void> {
+export async function assertShown(id: string, texts: string[] = [], until?: number): Promise<void> {
   if (!filter) return;
-  const [said] = await verdicts([{ id, texts }]);
+  const [said] = await verdicts([{ id, texts }], until);
   if (said !== "show") throw new Error(said === "hide" ? HIDDEN_MESSAGE : UNJUDGED_MESSAGE);
 }
 
 /** Throws unless this text of the chat may go to the model. */
-export async function assertQuestion(text: string, forwarded: boolean): Promise<void> {
+export async function assertQuestion(text: string, forwarded: boolean, until?: number): Promise<void> {
   if (!filter) return;
   if (forwarded) throw new Error(FORWARDED_MESSAGE);
-  await filter.question(text);
+  await filter.question(text, until);
 }

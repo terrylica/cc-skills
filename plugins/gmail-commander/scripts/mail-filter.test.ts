@@ -93,6 +93,21 @@ describe("one message", () => {
     await createDraft(draft);
     expect(existsSync(ran)).toBe(true);
   });
+  test("a question that is over begins no draft, also when the check ended after it", async () => {
+    const stop = new AbortController();
+    let given: number | undefined;
+    setMailFilter({
+      judge: async (_mail, until) => {
+        given = until;
+        stop.abort();
+        return ["show"];
+      },
+      question: async () => {},
+    });
+    await expect(createDraft({ to: "x@example.com", subject: "s", body: "b", replyTo: "a" }, { until: 42, signal: stop.signal })).rejects.toThrow();
+    expect(given).toBe(42);
+    expect(existsSync(ran)).toBe(false);
+  });
   test("without a filter it may be shown", async () => {
     await assertShown("a", ["x"]);
   });

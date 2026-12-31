@@ -8,7 +8,7 @@
 
 import { auditLog } from "./audit.js";
 import { join } from "path";
-import { assertShown, onlyShown } from "./mail-filter.js";
+import { assertShown, onlyShown, type QuestionLimits } from "./mail-filter.js";
 import { PRIVATE_EXIT, PRIVATE_LIST_EXIT, UNCHECKED_EXIT } from "../gmail-cli/lib/private-addresses.ts";
 
 /**
@@ -104,7 +104,7 @@ function parseResults<T>(stdout: string): T[] {
   return results;
 }
 /** The mail of a list that may be shown; the caller's filter (mail-filter.ts) decides last. */
-const parseEmailJson = (stdout: string): Promise<Email[]> => onlyShown(parseResults<Email>(stdout), (m) => m.id);
+const parseEmailJson = (stdout: string, until?: number): Promise<Email[]> => onlyShown(parseResults<Email>(stdout), (m) => m.id, until);
 
 export async function fetchRecentEmails(hours: number): Promise<Email[]> {
   const { stdout, stderr, exitCode } = await runGmailCli(
@@ -117,7 +117,7 @@ export async function fetchRecentEmails(hours: number): Promise<Email[]> {
   return parseEmailJson(stdout);
 }
 
-export async function readEmail(messageId: string): Promise<string> {
+export async function readEmail(messageId: string, limits?: QuestionLimits): Promise<string> {
   const { stdout, exitCode } = await runGmailCli(["read", messageId]);
   if (exitCode === PRIVATE_EXIT) {
     auditLog("gmail.read_private", { messageId });
@@ -125,11 +125,11 @@ export async function readEmail(messageId: string): Promise<string> {
   }
   if (exitCode === PRIVATE_LIST_EXIT) throw new Error(PRIVATE_LIST_MESSAGE);
   if (exitCode === UNCHECKED_EXIT) throw new Error(UNCHECKED_READ_MESSAGE);
-  if (stdout.trim()) await assertShown(messageId, [stdout]);
+  if (stdout.trim()) await assertShown(messageId, [stdout], limits?.until);
   return stdout;
 }
 
-export async function searchEmails(query: string, count: number = 10): Promise<Email[]> {
+export async function searchEmails(query: string, count: number = 10, limits?: QuestionLimits): Promise<Email[]> {
   const { stdout, stderr, exitCode } = await runGmailCli(
     ["search", query, "-n", String(count), "--json"]
   );
@@ -137,10 +137,10 @@ export async function searchEmails(query: string, count: number = 10): Promise<E
     auditLog("gmail.search_error", { exitCode, stderr: stderr.slice(0, 500) });
     throw new Error(`Gmail search failed (exit ${exitCode}): ${stderr.slice(0, 200)}`);
   }
-  return parseEmailJson(stdout);
+  return parseEmailJson(stdout, limits?.until);
 }
 
-export async function listInboxEmails(count: number = 10): Promise<Email[]> {
+export async function listInboxEmails(count: number = 10, limits?: QuestionLimits): Promise<Email[]> {
   const { stdout, stderr, exitCode } = await runGmailCli(
     ["list", "-n", String(count), "--json"]
   );
@@ -148,7 +148,7 @@ export async function listInboxEmails(count: number = 10): Promise<Email[]> {
     auditLog("gmail.list_error", { exitCode, stderr: stderr.slice(0, 500) });
     throw new Error(`Gmail list failed (exit ${exitCode}): ${stderr.slice(0, 200)}`);
   }
-  return parseEmailJson(stdout);
+  return parseEmailJson(stdout, limits?.until);
 }
 
 export interface DraftSummary {
@@ -173,8 +173,9 @@ export async function listDrafts(count: number = 10): Promise<DraftSummary[]> {
   return onlyShown(parseResults<DraftSummary>(stdout), (d) => d.messageId);
 }
 
-export async function createDraft(opts: DraftOptions): Promise<string> {
-  if (opts.replyTo) await assertShown(opts.replyTo);
+export async function createDraft(opts: DraftOptions, limits?: QuestionLimits): Promise<string> {
+  if (opts.replyTo) await assertShown(opts.replyTo, [], limits?.until);
+  limits?.signal.throwIfAborted(); // the chat was told that the question is over: no draft after that
   const args = ["draft", "--to", opts.to, "--subject", opts.subject, "--body", opts.body];
   if (opts.from) args.push("--from", opts.from);
   if (opts.replyTo) args.push("--reply-to", opts.replyTo);

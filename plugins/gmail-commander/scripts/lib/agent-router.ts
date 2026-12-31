@@ -14,7 +14,7 @@ import { z } from "zod";
 import type { Context } from "grammy";
 import type { BotState } from "./state.js";
 import { listInboxEmails, searchEmails, readEmail, createDraft } from "./gmail-client.js";
-import { assertQuestion, leftOutLine } from "./mail-filter.js";
+import { assertQuestion, leftOutLine, type QuestionLimits } from "./mail-filter.js";
 import { escapeHtml, markdownToTelegramHtml } from "./telegram-format.js";
 import { chunkTelegramHtml } from "./telegram-chunk.js";
 import { isCircuitOpen, recordFailure, resetCircuit, type CircuitBreakerOptions } from "./circuit-breaker.js";
@@ -34,7 +34,11 @@ let isExecuting = false; // Mutex — 1 query at a time
  * "Agent timeout (2 min)" and then tripped the circuit breaker, disabling free-text routing
  * entirely for the cooldown — a slow path being converted into a dead one.
  */
-const EXECUTION_TIMEOUT_MS = Number(process.env.AGENT_TIMEOUT_MS ?? 120_000);
+const executionTimeoutMs = () => Number(process.env.AGENT_TIMEOUT_MS ?? 120_000);
+/** The part of it in which mail is checked, for all tools of a question together; the rest is for the model. */
+const CHECKS_SHARE = 0.6;
+/** After the end, a draft that is just being made gets this long to finish, so that the chat hears of it. */
+const DRAFT_GRACE_MS = 30_000;
 const EDIT_THROTTLE_MS = 1500; // Telegram rate limit for edits
 
 const circuitOpts: CircuitBreakerOptions = {
@@ -61,7 +65,7 @@ const listForModel = (emails: object[]): string => [JSON.stringify(emails, null,
 /**
  * Create Gmail MCP server with tool definitions.
  */
-function createGmailMcpServer() {
+function createGmailMcpServer(limits: QuestionLimits, drafts: Array<Promise<unknown>>) {
   return createSdkMcpServer({
     name: "gmail-commander-tools",
     version: "1.0.0",
@@ -72,7 +76,7 @@ function createGmailMcpServer() {
         { count: z.number().optional().describe("Number of emails to fetch (default 10, max 50)") },
         async (args) => {
           const count = Math.min(args.count || 10, 50);
-          const emails = await listInboxEmails(count);
+          const emails = await listInboxEmails(count, limits);
           return { content: [{ type: "text" as const, text: listForModel(emails) }] };
         }
       ),
@@ -85,7 +89,7 @@ function createGmailMcpServer() {
         },
         async (args) => {
           const count = Math.min(args.count || 10, 50);
-          const emails = await searchEmails(args.query, count);
+          const emails = await searchEmails(args.query, count, limits);
           return { content: [{ type: "text" as const, text: listForModel(emails) }] };
         }
       ),
@@ -94,7 +98,7 @@ function createGmailMcpServer() {
         "Read the full content of a specific email by its message ID.",
         { message_id: z.string().describe("Gmail message ID") },
         async (args) => {
-          const content = await readEmail(args.message_id);
+          const content = await readEmail(args.message_id, limits);
           return { content: [{ type: "text" as const, text: content }] };
         }
       ),
@@ -109,18 +113,29 @@ function createGmailMcpServer() {
           reply_to_id: z.string().optional().describe("Message ID to reply to (optional)"),
         },
         async (args) => {
-          const result = await createDraft({
+          const making = createDraft({
             to: args.to,
             subject: args.subject,
             body: args.body,
             from: args.from,
             replyTo: args.reply_to_id,
-          });
+          }, limits);
+          drafts.push(making);
+          const result = await making;
           return { content: [{ type: "text" as const, text: result }] };
         }
       ),
     ],
   });
+}
+
+/** What the chat must hear about drafts when a question ends with an error, so that nobody asks for a second one. */
+async function draftsLine(drafts: Array<Promise<unknown>>): Promise<string> {
+  if (drafts.length === 0) return "";
+  const ended = await Promise.race([Promise.allSettled(drafts), Bun.sleep(DRAFT_GRACE_MS)]);
+  if (!ended) return "\n\nA draft may have been made. Look at the drafts in Gmail before you ask again.";
+  const made = ended.filter((d) => d.status === "fulfilled").length;
+  return made > 0 ? `\n\n${made} draft${made === 1 ? " was" : "s were"} made all the same. Look at the drafts in Gmail before you ask again.` : "";
 }
 
 /**
@@ -131,9 +146,15 @@ export async function handleAgentQuery(
   text: string,
   state: BotState
 ): Promise<void> {
+  // One time limit from here on, the checks of the mail included.
+  const startTime = Date.now();
+  const timeoutMs = executionTimeoutMs();
+  const stop = new AbortController();
+  const limits: QuestionLimits = { until: startTime + timeoutMs * CHECKS_SHARE, signal: stop.signal };
+
   // The caller's filter decides whether this text may go to the model at all, before anything is started.
   try {
-    await assertQuestion(text, ctx.message?.forward_origin !== undefined);
+    await assertQuestion(text, ctx.message?.forward_origin !== undefined, limits.until);
   } catch (error) {
     await ctx.reply(`<b>Error</b>: ${escapeHtml(error instanceof Error ? error.message : String(error))}`, { parse_mode: "HTML" });
     auditLog("bot.agent_refused");
@@ -163,13 +184,14 @@ export async function handleAgentQuery(
   state.incrementAgentQueries();
 
   const thinking = await ctx.reply("<i>Thinking...</i>", { parse_mode: "HTML" });
-  const startTime = Date.now();
+  const drafts: Array<Promise<unknown>> = [];
+  let timer: ReturnType<typeof setTimeout> | undefined;
 
   try {
     const model = Bun.env.HAIKU_MODEL || "haiku";
     const prompt = `${ANTI_SKILL_PREFIX}${text}`;
 
-    const gmailServer = createGmailMcpServer();
+    const gmailServer = createGmailMcpServer(limits, drafts);
 
     let responseText = "";
 
@@ -177,9 +199,12 @@ export async function handleAgentQuery(
     const timeoutPromise = new Promise<never>((_, reject) => {
       // Report the ACTUAL budget, not a literal "2 min" — a message that contradicts the configured
       // value sends the next reader hunting for a 2-minute timeout that no longer exists.
-      setTimeout(
-        () => reject(new Error(`Agent timeout (${Math.round(EXECUTION_TIMEOUT_MS / 1000)}s)`)),
-        EXECUTION_TIMEOUT_MS
+      timer = setTimeout(
+        () => {
+          reject(new Error(`Agent timeout (${Math.round(timeoutMs / 1000)}s)`));
+          stop.abort(); // ends the model's process, and no draft is begun any more
+        },
+        Math.max(0, startTime + timeoutMs - Date.now())
       );
     });
 
@@ -194,6 +219,7 @@ export async function handleAgentQuery(
           // `claude -p` works perfectly from the same shell with the same env — measured on mca.
           // Pointing the SDK at an explicit binary is the supported escape hatch.
           ...(process.env.CLAUDE_BIN ? { pathToClaudeCodeExecutable: process.env.CLAUDE_BIN } : {}),
+          abortController: stop,
           model: model as "haiku",
           maxTurns: 3,
           persistSession: false,
@@ -207,6 +233,7 @@ export async function handleAgentQuery(
       let lastEditTime = 0;
 
       for await (const message of result) {
+        if (stop.signal.aborted) return;
         if (message.type === "assistant" && message.message?.content) {
           for (const block of message.message.content) {
             if (block.type === "text") {
@@ -269,12 +296,14 @@ export async function handleAgentQuery(
     const msg = error instanceof Error ? error.message : String(error);
     state.incrementAgentFailed();
     recordFailure(circuitOpts);
+    stop.abort(); // also after another error: nothing of this question goes on
+    const madeLine = await draftsLine(drafts);
 
     try {
       await ctx.api.editMessageText(
         ctx.chat!.id,
         thinking.message_id,
-        `<b>Error</b>: ${escapeHtml(msg)}`,
+        `<b>Error</b>: ${escapeHtml(msg)}${madeLine}`,
         { parse_mode: "HTML" }
       );
     } catch {
@@ -283,6 +312,7 @@ export async function handleAgentQuery(
 
     auditLog("bot.agent_error", { error: msg, durationMs: Date.now() - startTime });
   } finally {
+    clearTimeout(timer);
     isExecuting = false;
     state.save();
   }
