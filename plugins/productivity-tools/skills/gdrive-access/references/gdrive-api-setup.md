@@ -2,6 +2,8 @@
 
 Guide for creating OAuth credentials to access Google Drive API.
 
+> **For an agent:** open these pages in the person's normal browser and write down the steps and values; only the person presses Create or Allow and agrees to terms, and a program, not the agent, reads the downloaded client file (Google's [OAuth policies](https://developers.google.com/identity/protocols/oauth2/policies) forbid a browser that a program controls).
+
 ## Prerequisites
 
 - Google Account

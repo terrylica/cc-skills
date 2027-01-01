@@ -133,6 +133,7 @@ bash "$CP" rotate-token <email>                                    # after a tok
 - **Nobody uses the automated window while a run is going.** A person clicking in that window moves focus and breaks the run. Tell the operator which window is in use (or give the run its own window) before starting.
 - **Never trust on-page "success" text** for a state change. Re-read the state, and prove the negative.
 - **Never script a fresh debugging connection per command against your everyday Chrome.** Each new connection through `chrome://inspect` costs the operator one _Allow_ click; a stopgap client that reconnected per call raised about fifteen in one session (2026-10-07). If a profile has no `chrome-<name>` server, run `setup <email>` for it instead: when the extension is already installed it needs no click and no paste.
+- **Never drive Google's OAuth consent pages, or the Google Cloud console pages that create an OAuth client.** Open them with `chrome-profile.sh open <email> <url>`; only the person presses Allow or Create (Google's [OAuth policies](https://developers.google.com/identity/protocols/oauth2/policies) forbid a browser that a program controls).
 - **Never retry a login form** on a surprise (captcha, 2FA, odd page): stop and look.
 - **Secrets never pass through the chat.** Download or read them into the Keychain/vault by script, and print only lengths.
 - **"Chrome is being controlled by automated test software"** appears only on browsers that automation _launched_ (rung 2); your everyday Chrome never shows it.
