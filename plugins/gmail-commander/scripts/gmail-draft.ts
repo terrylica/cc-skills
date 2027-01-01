@@ -25,8 +25,6 @@
  *     [--github-access-ok '<reason>']         # make the draft although a reader cannot open a private repo
  *     [--no-github-access-note]               # never add the access paragraph
  *     [--dry-run]                             # every check, no draft
- *     [--request-exception FILE]              # with --dry-run: what the owner is asked to allow once (docs/sender-rules.md)
- *     [--sender-exception FILE]               # what the owner has signed for exactly this mail
  *     [--google-authuser EMAIL]               # Google file links open in this signed-in account (see GOOGLE ACCOUNT LINKS)
  *
  * Every word has to be known (`gmail-cli/lib/arguments.ts`): an extra word, an unknown flag, a flag without its value and
@@ -178,9 +176,7 @@ import { ClosedLabels } from "./gmail-cli/lib/closed-labels.ts";
 import { AddressError, addressesAsked, entriesOf } from "./gmail-cli/lib/addresses.ts";
 import { ArgumentError, atMost, readArguments, type Arguments, type Flag } from "./gmail-cli/lib/arguments.ts";
 import { DropRules, withDropHeaders } from "./gmail-cli/lib/drop-rules.ts";
-import { SenderError, checkOutgoing, envelopeLines, envelopeOfDraft, envelopeToShow, guardedGmail, judgeAsked, loadSenderRules, judgeSenders, envelopeOf, type Exception } from "./gmail-cli/lib/sender-rules.ts";
-import { exceptionFrom, requestFor, type SignedException } from "./gmail-cli/lib/sender-exception.ts";
-import { readMime } from "./gmail-cli/lib/mime.ts";
+import { SenderError, checkOutgoing, envelopeLines, envelopeOfDraft, envelopeToShow, guardedGmail, judgeAsked } from "./gmail-cli/lib/sender-rules.ts";
 import { RouteConfigError, closedLabelsOf, dropsOf, readsOf, routeOf, signInOf } from "./gmail-cli/lib/route.ts";
 import { SignInError } from "./gmail-cli/lib/sign-in-error.ts";
 import { assertSafeStart } from "./gmail-cli/lib/start-program.ts";
@@ -227,14 +223,10 @@ interface Args {
   googleAuthuser?: string | undefined;
   /** `--dry-run`: every check, no draft. */
   dryRun: boolean;
-  /** `--request-exception FILE`, with --dry-run: where to write what the owner is asked to allow once. */
-  requestException?: string | undefined;
-  /** `--sender-exception FILE`: what the owner has signed for exactly this mail. */
-  senderException?: string | undefined;
 }
 
 export const USAGE =
-  "usage: gmail-draft.ts --account <tokenbase> --body <file> --from '<Name <addr>>' [--reply-to <msgId>] [--to …]... [--cc …]... [--subject …] [--replace <draftId>] [--prune-superseded] [--html <file.html>] [--attach <file>]... [--github-repo <owner/repo>] [--github-reader <login>]... [--github-access-ok '<reason>'] [--no-github-access-note] [--google-authuser <email>] [--dry-run [--request-exception <file>]] [--sender-exception <file>]";
+  "usage: gmail-draft.ts --account <tokenbase> --body <file> --from '<Name <addr>>' [--reply-to <msgId>] [--to …]... [--cc …]... [--subject …] [--replace <draftId>] [--prune-superseded] [--html <file.html>] [--attach <file>]... [--github-repo <owner/repo>] [--github-reader <login>]... [--github-access-ok '<reason>'] [--no-github-access-note] [--google-authuser <email>] [--dry-run]";
 
 const FLAGS: Record<string, Flag> = {
   account: { value: "a token base name" },
@@ -254,8 +246,6 @@ const FLAGS: Record<string, Flag> = {
   "no-github-access-note": {},
   "google-authuser": { value: "an email address", many: true },
   "dry-run": {},
-  "request-exception": { value: "a file path" },
-  "sender-exception": { value: "a file path" },
 };
 
 /** Parse the command line. Throws with USAGE when a word is not known or a required flag is missing (main prints it and exits 1). */
@@ -271,9 +261,6 @@ export function parseArgs(argv: string[] = process.argv): Args {
   const body = given.one("body");
   const from = given.one("from");
   if (!account || !body || !from) throw new Error(USAGE);
-  if (given.has("request-exception") && !given.has("dry-run")) throw new Error(`--request-exception goes with --dry-run\n${USAGE}`);
-  // The owner is shown the plain text; an authored html part could say something else.
-  if ((given.has("request-exception") || given.has("sender-exception")) && given.has("html")) throw new Error(`a mail with an exception cannot have an authored --html part\n${USAGE}`);
   const githubReaders = [...new Set(given.all("github-reader"))];
   const badLogin = githubReaders.find((l) => !GITHUB_LOGIN.test(l));
   if (badLogin !== undefined) throw new Error(`--github-reader ${JSON.stringify(badLogin)} is not a GitHub login\n${USAGE}`);
@@ -302,8 +289,6 @@ export function parseArgs(argv: string[] = process.argv): Args {
     noGithubAccessNote: given.has("no-github-access-note"),
     googleAuthuser,
     dryRun: given.has("dry-run"),
-    requestException: given.one("request-exception"),
-    senderException: given.one("sender-exception"),
   };
 }
 
@@ -471,7 +456,7 @@ const labelAnswers = (call: Call) => ({
 });
 
 /** Sign in to an account and reach it over the route its settings name (gmail-cli/lib/route.ts). */
-export async function connect(account: string, list: PrivateAddresses | null, exception?: Exception): Promise<Connection> {
+export async function connect(account: string, list: PrivateAddresses | null): Promise<Connection> {
   const route = routeOf(account); // before the sign-in, so that a broken setting sends nothing
   const reads = readsOf(account);
   forReader(list, reads); // the same for a reader that does not fit the list
@@ -480,7 +465,7 @@ export async function connect(account: string, list: PrivateAddresses | null, ex
     const mailbox = openMcpMailbox(account, async () => at, list);
     return { call: (path, method, body) => mailbox.rest(path, method, body), source: mailbox.source, mailbox };
   }
-  const call: Call = guardedGmail((path, method, body) => request(at, path, method, body), exception);
+  const call: Call = guardedGmail((path, method, body) => request(at, path, method, body));
   const names = closedLabelsOf(account);
   const drops = dropsOf(account);
   return { call, source: restThreadSource(call, names.length > 0 ? new ClosedLabels(names, labelAnswers(call)) : undefined, drops && new DropRules(drops), reads) };
@@ -1601,7 +1586,7 @@ if (import.meta.main) {
     // Before anything is asked or made: a recipient that is not certain ends it here.
     for (const { flag, value } of [...args.recipients, { flag: "--from", value: args.from }]) addressesAsked(flag, value, formatAddressHeader);
     // The sender rules on what was typed. What counts is the same check at the last step before Gmail.
-    if (!args.senderException && !args.requestException) judgeAsked(args.recipients.flatMap((r) => addressesAsked(r.flag, r.value)), addressesAsked("--from", args.from));
+    judgeAsked(args.recipients.flatMap((r) => addressesAsked(r.flag, r.value)), addressesAsked("--from", args.from));
     let rawBody = await Bun.file(args.body).text();
     // Google account step: Google web-app links open in the --google-authuser account (not with --html, which is verbatim).
     if (args.googleAuthuser !== undefined) {
@@ -1639,8 +1624,7 @@ if (import.meta.main) {
     console.error((e as Error).message);
     process.exit(PRIVATE_LIST_EXIT);
   }
-  const exception = args.senderException ? exceptionFrom((await Bun.file(args.senderException).json()) as SignedException, { dryRun: args.dryRun }) : undefined;
-  const { call, source, mailbox } = await connect(args.account, privateList, exception);
+  const { call, source, mailbox } = await connect(args.account, privateList);
   privateList = forReader(privateList, source.reads);
   const checks = screeningRun(); // one time budget for every check of this run
   const screenThreads = (refs: MessageRef[]) => privateThreadsOrThrow(source, refs, privateList, checks);
@@ -1710,20 +1694,7 @@ if (import.meta.main) {
   const message = { raw: b64url(mime), ...(threadId ? { threadId } : {}) };
 
   if (args.dryRun) {
-    if (args.requestException) {
-      const built = readMime(message.raw);
-      const rules = loadSenderRules();
-      const envelope = envelopeOf(built.headers);
-      const refused = rules && judgeSenders(rules, envelope);
-      if (!refused) throw new SenderError("No exception is needed for this sender and these recipients; nothing was written.");
-      if (mailbox || rules.exceptionKeys.length === 0 || !refused.rule.exceptionSenders.includes(envelope.senders[0]?.toLowerCase() ?? "")) {
-        throw new SenderError(`${refused.why} An exception is not possible either: it needs an exception-key line, this sender on an exception-sender line, and an account on the direct route.`);
-      }
-      await Bun.write(args.requestException, JSON.stringify(requestFor(built, envelope, refused.rule.name)));
-      console.error(`No draft was made. The owner can allow this one mail: bun sender-exception.ts approve ${args.requestException} --out <signed.json>`);
-      process.exit(0);
-    }
-    const shown = mailbox ? await mailbox.tryDraft(message) : envelopeToShow((await checkOutgoing(call, message, exception)).mime.headers, false);
+    const shown = mailbox ? await mailbox.tryDraft(message) : envelopeToShow((await checkOutgoing(call, message)).mime.headers, false);
     for (const line of ["Dry run: every check passed, and no draft was made.", ...envelopeLines(shown)]) console.error(line);
     console.log(JSON.stringify({ dryRun: true, draftId: null, envelope: shown }));
     process.exit(0);

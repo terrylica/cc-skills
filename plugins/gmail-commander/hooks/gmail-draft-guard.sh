@@ -148,8 +148,11 @@ try: print(json.load(sys.stdin).get("tool_input",{}).get("command",""))
 except Exception: print("")' 2>/dev/null || true)
 
 [ -z "$CMD" ] && exit 0
+# GMAIL_DRAFT_ADHOC_OK=1 is for a local build of the builder (LAYER 4) and for a program that is committed and unchanged
+# (LAYER 5). It opens no raw write to the drafts API: an agent could write it itself (owner, 2026-12-31).
+ADHOC=""
+case "$CMD" in *GMAIL_DRAFT_ADHOC_OK=1*) ADHOC=1 ;; esac
 case "$CMD" in
-  *GMAIL_DRAFT_ADHOC_OK=1*) exit 0 ;;                      # explicit, auditable escape hatch
   *"$CANONICAL_SUFFIX"*)
     # LAYER 3: Canonical tool invoked — verify builder health before allowing the draft write.
     if [[ "${GMAIL_DRAFT_TEST_GATE_SKIP:-}" != "1" ]]; then
@@ -165,6 +168,7 @@ case "$CMD" in
     if ! grep -qE -- '--(account|body|from)([[:space:]]|=)' <<<"$CMD"; then
       exit 0
     fi
+    if [[ -n "$ADHOC" ]]; then exit 0; fi
     # LAYER 4 (2026-07-30): the right TOOL from the WRONG COPY.
     #
     # This rule used to allow any path ending in `scripts/gmail-draft.ts`. On 2026-07-29 the builder
@@ -215,7 +219,7 @@ BLOCKED: ad-hoc Gmail drafts-API write. Use the canonical builder instead:
 Why: Gmail re-encodes ingested text/plain and HARD-FOLDS long lines (~72 cols) — ad-hoc drafts show
 forced mid-paragraph line breaks in the compose window (regression 2026-07-23). The tool builds
 multipart/alternative with a text/html part (wrap-immune) and unwraps formatter-wrapped sources.
-Escape hatch (deliberate ad-hoc use): prefix the command with GMAIL_DRAFT_ADHOC_OK=1.
+There is no exception for a raw write.
 MSG
 }
 
@@ -253,6 +257,10 @@ if grep -qE "$INTERPRETER_RE" <<<"$CMD" || grep -qE "$DIRECT_EXEC_RE" <<<"$CMD";
         *) continue ;;
       esac
       [ -f "$tok" ] || continue
+      if [[ -n "$ADHOC" ]] && git -C "$(dirname "$tok")" ls-files --error-unmatch -- "$(basename "$tok")" >/dev/null 2>&1 \
+        && git -C "$(dirname "$tok")" diff --quiet HEAD -- "$(basename "$tok")" 2>/dev/null; then
+        continue
+      fi
       # Endpoint AND a write verb in the same file. Inside a script a bare "POST" is a method, not
       # prose, so the looser test that was wrong for one-liners is right here.
       if grep -qE "$ENDPOINT_RE" "$tok" 2>/dev/null \

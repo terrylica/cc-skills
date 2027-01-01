@@ -800,7 +800,7 @@ $GMAIL_CLI draft --to "recipient@example.com" --from "you@example.com" --subject
 
 ### Sender rules (exit 9)
 
-A draft to somebody whom the owner's sender rules cover goes only from an allowed domain. Pass `--from` always, try it with `--dry-run` or `gmail check-sender --from … --to …`, and take exit 9 as final: no other mailbox, sender or tool. After the draft the tool prints From, To and Reply-To as Gmail stored them; name all three in full when you ask the owner to press Send. Rules: [`docs/sender-rules.md`](../../docs/sender-rules.md).
+Nothing here sends; the owner does. Pass `--from` always, with the name. When the owner's rules want a confirmation, the first run ends with exit 9 and prints a card: put it to the owner with AskUserQuestion, unchanged and in full, and after the yes run the same command again. To people whom a rule covers mail goes only from an allowed domain. Any other exit 9 is final: no other mailbox, sender or tool. After the draft the tool prints From, To and Reply-To as Gmail stored them; name all three in full when you ask the owner to press Send. Rules: [`docs/sender-rules.md`](../../docs/sender-rules.md).
 
 ### MANDATORY Post-Draft Step (NON-NEGOTIABLE)
 

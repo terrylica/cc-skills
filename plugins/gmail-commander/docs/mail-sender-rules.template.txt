@@ -3,6 +3,15 @@
 # While a line below still says REPLACE-ME, every draft is refused. Check a copy first:
 #   gmail check-sender-rules <file>
 
+# No agent, tool or script sends mail to anybody. Only the owner presses Send.
+no-sending
+
+# Every draft needs the owner's confirmation of its sender, to whomever it goes.
+confirm-drafts
+
+# Only confirmations signed by this key count. It has to be a key that asks for a touch each time. Off while this is a comment.
+# confirm-key ecdsa-sha2-nistp256 AAAA...
+
 rule REPLACE-ME
 
 # The only domains that may send to the people below. Exactly these, no subdomain.
@@ -15,6 +24,5 @@ recipient-domain REPLACE-ME
 # Private addresses of the same people, one a line. Plus forms count by themselves.
 # recipient-address ann@example.net
 
-# Off while there is no exception-key line: a second sender that the owner may allow for one single mail.
-# exception-sender me@example.org
-# exception-key ecdsa-sha2-nistp256 AAAA...
+# Senders, or whole domains, that never write to these people, also not when the owner confirms it by mistake.
+# never-sender me@example.org

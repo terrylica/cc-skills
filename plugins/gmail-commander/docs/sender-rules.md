@@ -1,8 +1,12 @@
-# Sender rules: who may write to certain people
+# Sender rules: nothing sends, and every sender is the owner's choice
 
 > **Hub**: [gmail-commander CLAUDE.md](../CLAUDE.md)
 
-Mail to the people whom a rule covers may only leave from the domains that the rule names. Every other sender is refused, and so is one that is missing or cannot be read. Nothing ever falls back to the default sender of a mailbox, and there is no escape token.
+A private file can say three things, each by itself:
+
+- **`no-sending`**: no agent, tool, script or schedule that an agent starts sends mail, from any mailbox, to anybody. Only the owner presses Send. There is no flag, word or marker that allows it.
+- **`confirm-drafts`**: every draft needs the owner's confirmation of its sender, for every recipient. Nothing is taken from a default.
+- **A `rule`**: mail to the people whom it covers leaves only from the domains that it names.
 
 ## Why
 
@@ -13,11 +17,15 @@ Mail to one organisation went out from a mailbox's default sender, which belongs
 `~/.claude/tools/mail-sender-rules.txt`, private, never in a repository. Start from [`mail-sender-rules.template.txt`](./mail-sender-rules.template.txt); while a placeholder is left in it, every draft is refused.
 
 ```text
+no-sending
+confirm-drafts
+
 rule club
 sender-domain club.example
 recipient-domain club.example
 recipient-domain club.example.test-google-a.com
 recipient-address ann@example.net
+never-sender me@example.org
 ```
 
 | Line                          | Meaning                                                                                                                                      |
@@ -26,8 +34,10 @@ recipient-address ann@example.net
 | `sender-domain <domain>`      | may send; exactly this domain, no subdomain. At least one                                                                                    |
 | `recipient-domain <domain>`   | covered, with every subdomain. Google's test form is a line of its own                                                                       |
 | `recipient-address <address>` | one bare address; its plus forms count too, and at Gmail its dots do not                                                                     |
-| `exception-sender <address>`  | a second sender that the owner may allow for one single mail                                                                                 |
-| `exception-key <type> <key>`  | the public key that signs such an exception, without a comment. Stands for the whole file. Without one exceptions are off                    |
+| `never-sender <address or domain>` | never writes to the people of this rule, also not when the owner has confirmed it |
+| `no-sending` | for everything: nothing sends. Stands anywhere in the file |
+| `confirm-drafts` | for everything: no draft without the owner's confirmation |
+| `confirm-key <type> <key>` | only confirmations that this public key signed count; without a comment behind it |
 
 Blank lines and lines that begin with `#` are ignored, capitals do not matter. A line that is not understood refuses every draft.
 
@@ -50,7 +60,8 @@ Blank lines and lines that begin with `#` are ignored, capitals do not matter. A
 
 - Direct route: `guardedGmail` reads the conversation, judges, and asks Gmail whether the mailbox owns the sender. Then it makes the draft and reads the stored From back. If that is not good, it deletes the draft it has just made and says so. All other ways to write or send a message are closed.
 - Google's connection takes no sender and does not say which one it will use. So a covered recipient or conversation is always refused there, an allowed `--from` included.
-- After each draft the tool prints From, To and Reply-To as Gmail stored them, and has them in `envelope` in its JSON. Name all three in full in every card or message that asks the owner to press Send.
+- With `confirm-drafts` it then compares the stored draft with the confirmation: name and address of the sender, To, Cc, Bcc, Reply-To and subject. A difference is a failure with exit 9, and the draft is deleted again. Google's connection can delete nothing: there the failure says that nobody may send the draft.
+- After each draft the tool prints From, To, Cc, Reply-To and subject as Gmail stored them, and has them in `envelope` in its JSON. Name all three in full in every card or message that asks the owner to press Send.
 - `--dry-run` does everything except writing.
 - `gmail check-sender --from … --to …` answers without a sign-in.
 
@@ -68,7 +79,11 @@ Blank lines and lines that begin with `#` are ignored, capitals do not matter. A
 
 It covers the mail tools here, `gws`, `gam`, `curl` to a mail, calendar or sharing API, `sendmail` and its like, `osascript` to Mail, Outlook and Calendar, `orca google`, `m365` and others, compose links (`mailto:`, Gmail, Outlook), inline code, here-documents, the scripts that a command runs, shells in shells and `ssh`, and mail, calendar, sharing and browser tools of MCP servers.
 
-For a one-off command to Gmail even an allowed sender is refused, because Gmail may replace it and nobody would see that; the mail tool checks it. An MCP tool that answers a conversation, or sends a draft by its id, is refused for everybody: it cannot be seen there who takes part. Use the mail tool.
+With `no-sending` every way to send is refused for everybody: Gmail's send calls, `gws`, `gam`, `orca google`, SMTP, `sendmail`, mail services, Mail and Outlook by script, MCP send tools, commands for `at` and `crontab`, and a click on Send where the call names the mail page. With `confirm-drafts` every way to make a draft but this plugin's mail tool is refused. Invitations and sharing notices are not sending in this sense; they are judged by the rules for covered people only.
+
+**Programs in a repository.** A program that is committed and unchanged may run although it could also send, because most of its work is something else; not with a word such as `send` or `notify` behind it, and not when its name says that it sends. A script written for one occasion is refused, whatever it says about itself. The marker of [gmail-send-guard](./gmail-send-guard.md) opens nothing here.
+
+Without those two lines, for a one-off command to Gmail even an allowed sender is refused, because Gmail may replace it and nobody would see that; the mail tool checks it. An MCP tool that answers a conversation, or sends a draft by its id, is refused for everybody: it cannot be seen there who takes part. Use the mail tool.
 
 ## What is not covered
 
@@ -78,21 +93,26 @@ For a one-off command to Gmail even an allowed sender is refused, because Gmail 
 - An AI service that sends on its own servers, such as a connector in a web chat or a scheduled cloud agent. No hook runs there.
 - A sender that is set in a repository's own program is believed when it stands in the code, although Gmail could replace it.
 - Changes to an existing calendar event that name no guest.
+- A committed program that sends or drafts by itself without saying so in its name or its words. Services that run without an agent are not touched by any of this.
+- A click on Send when the call does not name the mail page, for example by the number of an element, and Send in an open mail program.
 - A hook that the program itself does not run: switched off, not trusted, over its time limit, or without `bun`. These programs then go on with the call. The mail tool still refuses by itself.
 - Whoever may write files can change the rules file or the guard. This stops mistakes, not an attack.
 
-## One mail from another sender
+## The owner's confirmation
 
-Only when the owner has chosen it for that one mail. It is never an entry of the allow list.
+1. The agent runs the draft command. Without a confirmation it ends with exit 9 and prints a card: From with name and address, To, Cc, Bcc, Reply-To, subject.
+2. The agent puts the card to the owner with the question tool, unchanged. The owner answers once; there is no second step.
+3. Claude Code hands question and answer to [`hooks/draft-confirmation-card.ts`](../hooks/draft-confirmation-card.ts), which writes the record. Only the exact card with the exact yes counts.
+4. The same command makes the draft. The record is good for these fields, for one draft and for 30 minutes, and is used up before the draft is made.
 
-1. The draft command with `--dry-run --request-exception request.json` writes what is to be allowed and makes no draft.
-2. The owner runs `sender-exception.ts approve request.json --out signed.json` in a terminal. It shows sender, recipients, files and the whole text, and asks the SSH agent for a signature, which takes the owner's touch. `SENDER_EXCEPTION_AGENT` names the agent's socket when it is not the usual one.
-3. The same draft command with `--sender-exception signed.json` instead makes the draft.
+What no confirmation can change is refused before the owner is asked: a sender on the never list, and one that the mailbox does not own. For a covered person the owner can confirm a sender outside the rule's domains; the refusal tells the agent to say so on asking.
 
-It holds for exactly this sender, these recipients, and the hash of subject, text and files, for 15 minutes, and is used up by the draft. The sender has to stand on an `exception-sender` line. `--html` is not possible with it, because the owner is shown the plain text. It works in `gmail-draft.ts` on the direct route only.
+**How strong it is.** It holds against mistakes: a forgotten, wrong or default sender has no record, and no agent makes one in passing. It is not proof of a person. Whatever runs as the owner's user can write the same file, start the hook with a made-up answer, or change the rules file. The guard refuses the plain ways to do that: writing into the folder of records, starting the hook by hand, and a card that comes with its answer filled in. It cannot refuse all of them. The text of the mail is not part of the confirmation, only its subject.
 
-**The key** has to lie where an agent cannot use it alone: a key of the Mac's Secure Enclave in an app such as Secretive, made with "require authentication", so that every signature takes a touch. The code cannot see that setting. A key that signs without a touch makes exceptions worthless; then leave the line out. Use a key of its own, so that a touch for it never means anything else. Somebody who touches without having read the text in step 2 has still allowed it: touch only right after reading it.
+**The strongest form** is `confirm-key`: then only a record counts that the owner's key has signed, and `confirm-draft.ts sign <card.json>` shows the card in a terminal and asks for the touch. The touch takes the place of the card, so it is still one step. The key has to be one that asks for a touch each time, such as a Secure Enclave key in Secretive with "require authentication", and one that is used for nothing else. The code cannot see that setting. What stays open then: a touch given without reading, and a changed rules file.
+
+**Programs without this card.** Only Claude Code hands an answer to a hook. Codex, Gemini, ZCode, Copilot, Pi and the Telegram bot can make a draft only when a record is there already, from a Claude Code session or with `confirm-key`. The answer to an item in Orca's bot list makes no record either: Orca's command line does not say who gave it.
 
 ## Tests
 
-`scripts/sender-rules.test.ts` (the decision, the file, the real programs against a fake Gmail, exceptions) and `hooks/mail-sender-guard.test.ts` (commands, tools, every program's format). Neither can reach Google.
+`scripts/sender-rules.test.ts` (the decision, the file, the real programs against a fake Gmail), `scripts/draft-confirmation.test.ts` (card, record, comparison), `hooks/mail-sender-guard.test.ts` (commands, tools, every program's format) and `hooks/no-sending.test.ts`. None can reach Google.

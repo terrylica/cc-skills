@@ -7,8 +7,6 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { contentOfMail, digestOf, payloadFor, requestFor, verified, type Request } from "./gmail-cli/lib/sender-exception.ts";
-import { readMime } from "./gmail-cli/lib/mime.ts";
 import { SENDER_EXIT, envelopeOf, guardedGmail, judgeSenders, loadSenderRules, parseSenderRules, peopleIn } from "./gmail-cli/lib/sender-rules.ts";
 import { useStandardFolder } from "./gmail-cli/lib/standard-folder.ts";
 import { startFakeGmail } from "./testing/fake-gmail.ts";
@@ -22,7 +20,8 @@ recipient-domain club.example
 recipient-domain club.example.test-google-a.com
 recipient-address Ann.Private@gmail.com
 recipient-address bob@example.org
-exception-sender other@example.net
+never-sender shop@club.example
+never-sender bad.example
 `;
 const dir = mkdtempSync(join(tmpdir(), "sender-rules-"));
 const tools = join(dir, ".claude", "tools");
@@ -70,6 +69,12 @@ describe("the decision", () => {
   });
   test("a sender that only looks allowed is refused", () => {
     for (const from of ["me@sub.club.example", "me@notclub.example", '"me@club.example" <me@example.net>', "me@club.example, me@example.net", "me@club.example.evil.example", "me at club.example"]) expect(judge("pat@club.example", from)).toBe("club");
+  });
+  test("the never list holds also for a sender that the owner confirmed", () => {
+    for (const sender of ["shop@club.example", "SHOP+x@club.example", "me@bad.example"]) expect(judgeSenders(rules, { recipients: ["pat@club.example"], senders: [sender], confirmed: sender.toLowerCase() })?.why).toContain("never list");
+    expect(judgeSenders(rules, { recipients: ["pat@club.example"], senders: ["me@example.net"], confirmed: "me@example.net" })).toBeUndefined();
+    expect(judgeSenders(rules, { recipients: ["pat@club.example"], senders: ["me@example.net"], confirmed: "you@example.net" })?.rule.name).toBe("club");
+    expect(judgeSenders(rules, { recipients: ["x@example.com"], senders: ["me@bad.example"] })).toBeUndefined();
   });
   test("Cc, Bcc, Reply-To and Sender count", () => {
     const of = (...h: Array<[string, string]>) => judgeSenders(rules, envelopeOf(h.map(([name, value]) => ({ name, value }))))?.rule.name;
@@ -137,7 +142,7 @@ describe("the last step before Gmail", () => {
       if (path === "settings/sendAs") return { sendAs: [{ sendAsEmail: "me@example.net", isPrimary: true }, { sendAsEmail: "me@club.example", verificationStatus: "accepted" }, { sendAsEmail: "new@club.example", verificationStatus: "pending" }] };
       if (method === "DELETE" && !deletes) throw new Error("no");
       if (method === "POST") return { id: "d1", message: {} };
-      return path.startsWith("drafts/") ? { message: { payload: { headers: [{ name: "From", value: storedFrom }, { name: "To", value: "pat@club.example" }] } } } : {};
+      return path.startsWith("drafts/") ? { message: { payload: { headers: [{ name: "From", value: storedFrom }, { name: "To", value: "pat@club.example" }, { name: "Subject", value: "s" }] } } } : {};
     });
   const make = (from: string, stored = from, deletes = true) => {
     asked.length = 0;
@@ -148,8 +153,8 @@ describe("the last step before Gmail", () => {
     expect(asked).toEqual([]);
   });
   test("refuses a sender that Gmail would replace by the default one", async () => {
-    await expect(make("you@club.example")).rejects.toThrow("cannot send from it");
-    await expect(make("new@club.example")).rejects.toThrow("cannot send from it");
+    await expect(make("you@club.example")).rejects.toThrow("cannot send from the named sender");
+    await expect(make("new@club.example")).rejects.toThrow("cannot send from the named sender");
     expect(asked).toEqual(["GET settings/sendAs"]);
   });
   test("deletes its own draft again when Gmail stored another sender, and says so when it cannot", async () => {
@@ -228,12 +233,12 @@ describe("every program", () => {
     for (const r of await inTurn(["--from", "Me <me@club.example>", "--to", "Pat <pat@club.example>"])) {
       expect([r.code, r.stderr.includes("REFUSED")]).toEqual([0, false]);
       const said = r.stdout + r.stderr;
-      for (const part of ["As Gmail stored it", "From:     Me <me@club.example>", "To:       Pat <pat@club.example>", "Reply-To: (not set"]) expect(said).toContain(part);
+      for (const part of ["As Gmail stored it", "From:     Me <me@club.example>", "To:       Pat <pat@club.example>", "Reply-To: (not set", "Subject:  s"]) expect(said).toContain(part);
     }
   });
   test("--dry-run checks everything and writes nothing", async () => {
     for (const r of await every(["--dry-run", "--from", "me@club.example", "--to", "pat@club.example"])) expect([r.code, (r.stdout + r.stderr).includes("no draft was made")]).toEqual([0, true]);
-    for (const r of await every(["--dry-run", "--from", "gone@club.example", "--to", "pat@club.example"])) expect([r.code, r.stderr.includes("cannot send from it")]).toEqual([SENDER_EXIT, true]);
+    for (const r of await every(["--dry-run", "--from", "gone@club.example", "--to", "pat@club.example"])) expect([r.code, r.stderr.includes("cannot send from the named sender")]).toEqual([SENDER_EXIT, true]);
     expect(writes()).toEqual([]);
   });
   test("a broken or lost file refuses every draft, to anybody", async () => {
@@ -261,7 +266,7 @@ describe("every program", () => {
     expect((await cli("check-sender", "--to", "pat@club.example", "--from", "me@example.net")).code).toBe(SENDER_EXIT);
     expect((await cli("check-sender", "--to", "x@example.com", "--bcc", "pat@club.example")).code).toBe(SENDER_EXIT);
     expect((await cli("check-sender", "--to", "pat@club.example", "--from", "me@club.example")).code).toBe(0);
-    expect((await cli("check-sender-rules", FILE)).stdout).toContain("Rule club: 1 sender domain, 2 recipient domains, 2 recipient addresses, 1 exception sender.");
+    expect((await cli("check-sender-rules", FILE)).stdout).toContain("Rule club: 1 sender domain, 2 recipient domains, 2 recipient addresses, 2 on the never list.");
     expect((await cli("check-sender-rules", join(dir, "body.md"))).code).toBe(1);
     expect(g.requests).toEqual([]);
   });
@@ -283,88 +288,5 @@ describe("Google's connection", () => {
     expect([r.code, g.drafts.length]).toEqual([0, 1]);
     const tried = await run([...PROGRAMS["gmail draft"]!, "--dry-run", "--from", "me@example.net", "--to", "x@example.com"], env);
     expect([tried.code, g.drafts.length]).toEqual([0, 1]);
-  });
-});
-
-describe("one mail that the owner allows once", () => {
-  // A made-up key in a file stands for the owner's: what signs is not tested here, only that nothing else is accepted.
-  const key = (name: string) => {
-    Bun.spawnSync(["/usr/bin/ssh-keygen", "-q", "-t", "ecdsa", "-N", "", "-C", "", "-f", join(dir, name)]);
-    return readFileSync(join(dir, `${name}.pub`), "utf-8").trim();
-  };
-  const [mine, strange] = [key("owner"), key("strange")];
-  let n = 0;
-  const sign = (payload: string, by = "owner", namespace = "mail-sender-exception") => {
-    const file = join(dir, `payload-${++n}`);
-    writeFileSync(file, payload);
-    Bun.spawnSync(["/usr/bin/ssh-keygen", "-Y", "sign", "-f", join(dir, by), "-n", namespace, file], { stdout: "ignore", stderr: "ignore" });
-    return { payload, signature: readFileSync(`${file}.sig`, "utf-8") };
-  };
-  const draft = (to: string, ...more: string[]) => run([...PROGRAMS["gmail-draft.ts"]!, "--from", "other@example.net", "--to", to, ...more]);
-  const request = async (): Promise<Request> => {
-    const file = join(dir, "request.json");
-    const r = await draft("pat@club.example", "--dry-run", "--request-exception", file);
-    expect([r.code, writes()]).toEqual([0, []]);
-    return JSON.parse(readFileSync(file, "utf-8"));
-  };
-  const use = (signed: unknown, to = "pat@club.example", ...more: string[]) => {
-    const file = join(dir, `signed-${++n}.json`);
-    writeFileSync(file, JSON.stringify(signed));
-    return draft(to, "--sender-exception", file, ...more);
-  };
-  beforeEach(() => {
-    g.sendAs = ["me@example.net", "other@example.net"];
-    put(`${RULES}exception-key ${mine}\n`);
-  });
-
-  test("goes once, and not a second time", async () => {
-    const signed = sign(payloadFor(await request()));
-    expect((await use(signed, "pat@club.example", "--dry-run")).code).toBe(0);
-    const first = await use(signed);
-    expect([first.code, first.stderr.includes("From:     other@example.net")]).toEqual([0, true]);
-    const second = await use(signed);
-    expect([second.code, second.stderr.includes("used already"), g.drafts.length]).toEqual([SENDER_EXIT, true, 1]);
-  });
-  test("refuses another recipient, text, key, namespace, time or sender", async () => {
-    const r = await request();
-    const good = payloadFor(r);
-    const all = await Promise.all([
-      use(sign(good), "pat@club.example, bob@example.org"),
-      use(sign(good), "pat@club.example", "--cc", "x@example.com"),
-      use(sign(payloadFor({ ...r, subject: "other" }))),
-      use(sign(payloadFor({ ...r, texts: [{ type: "text/plain", text: "other" }] }))),
-      use(sign(payloadFor({ ...r, from: "me@example.net" }))),
-      use(sign(good, "strange")),
-      use(sign(good, "owner", "git")),
-      use(sign(payloadFor(r, 15, Date.now() - 16 * 60_000))),
-      use({ ...sign(good), payload: payloadFor({ ...r, subject: "s" }) }),
-      use({}),
-    ]);
-    expect(all.map((x) => x.code)).toEqual(all.map(() => SENDER_EXIT));
-    expect(writes()).toEqual([]);
-  });
-  test("is off without a key, and only for a sender that the file names", async () => {
-    const signed = sign(payloadFor(await request()));
-    put(RULES);
-    expect((await use(signed)).stderr).toContain("switched off");
-    put(`${RULES.replace("exception-sender other@example.net\n", "")}exception-key ${mine}\n`);
-    expect((await use(signed)).code).toBe(SENDER_EXIT);
-    put(RULES);
-    expect((await draft("pat@club.example", "--dry-run", "--request-exception", join(dir, "no.json"))).code).toBe(SENDER_EXIT);
-    expect(writes()).toEqual([]);
-  });
-  test("the owner's step does not run without a terminal", async () => {
-    await request();
-    const r = await run(["sender-exception.ts", "approve", join(dir, "request.json"), "--out", join(dir, "x.json")]);
-    expect([r.code, r.stderr.includes("in a terminal")]).toEqual([SENDER_EXIT, true]);
-  });
-  test("a longer life than 15 minutes is refused, and the hash covers files", async () => {
-    const p = JSON.parse(payloadFor(await request()));
-    await expect(verified(sign(JSON.stringify({ ...p, expires: p.issued + 3_600_000 })), [mine])).rejects.toThrow("not a valid one");
-    await expect(verified(sign(JSON.stringify(p)), [strange])).rejects.toThrow("not signed");
-    const raw = (file: string) => Buffer.from(`From: other@example.net\r\nTo: pat@club.example\r\nSubject: s\r\nContent-Type: multipart/mixed; boundary="b"\r\n\r\n--b\r\nContent-Type: text/plain\r\n\r\nhi\r\n--b\r\nContent-Type: text/plain; name="a.txt"\r\nContent-Disposition: attachment; filename="a.txt"\r\n\r\n${file}\r\n--b--\r\n`).toString("base64url");
-    const of = (file: string) => digestOf(contentOfMail(readMime(raw(file))));
-    expect(of("one")).not.toBe(of("two"));
-    expect(requestFor(readMime(raw("one")), { recipients: ["B@x.example", "a@x.example"], senders: ["O@example.net"] }, "club").recipients).toEqual(["a@x.example", "b@x.example"]);
   });
 });

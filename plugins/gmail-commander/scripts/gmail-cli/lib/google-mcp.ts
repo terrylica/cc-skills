@@ -58,7 +58,8 @@
  *   Without the setting the check is not done, and the programs say so.
  */
 import type { gmail_v1 } from "@googleapis/gmail";
-import { SenderError, envelopeOf, envelopeToShow, judgeSenders, loadSenderRules, peopleIn, rememberEnvelope, type ShownEnvelope } from "./sender-rules.ts";
+import { SenderError, envelopeOf, envelopeToShow, judgeSenders, loadSenderRules, peopleIn, rememberEnvelope, compare, confirmedFields, type SenderRules, type ShownEnvelope } from "./sender-rules.ts";
+import type { Confirmation, Fields } from "./draft-confirmation.ts";
 import { DayCount, McpClient, ToolRefusedError, type Tool } from "./google-mcp-client.ts";
 import { addressesAsked, mailboxes, standsIn } from "./addresses.ts";
 import { ClosedLabels } from "./closed-labels.ts";
@@ -1037,7 +1038,8 @@ export class McpMailbox {
     const header = (name: string) => decodeEncodedWords(headerOf(mime.headers, name));
     const answered = message.threadId ? (await this.#shown(message.threadId)).find((m) => m.id === this.#answering) : undefined;
     if (message.threadId && !answered) throw new Error("the message this reply answers was not read in this run; no draft was made");
-    await this.#judgeSender(mime, message.threadId);
+    const confirmed = await this.#judgeSender(mime, message.threadId);
+    if (confirmed && !confirmed.confirmation.use()) throw new SenderError("REFUSED: the owner's confirmation was used already, or it cannot be marked as used. No draft was made.");
 
     const body = mime.texts.find((t) => t.type === "text/plain")?.text;
     const htmlBody = mime.texts.find((t) => t.type === "text/html")?.text;
@@ -1060,8 +1062,15 @@ export class McpMailbox {
     const stored = await this.#content(draftId, true).catch(() => undefined);
     this.notes.push(...draftNotes(stored, text(made.threadId), mime, answered));
     // The ids are those of the answer that made the draft. Of what was read back only sender and recipients are passed on.
+    if (confirmed) {
+      const wrong = compare(confirmed.rules, { recipients: [], senders: [] }, confirmed.fields, stored?.headers);
+      if (wrong) throw new SenderError(`FAILED: ${wrong}. Google's connection can neither choose the sender nor delete the draft ${draftId}: NOBODY MAY SEND IT as it is. The owner deletes it, or opens it and chooses the sender.`);
+    }
     const result = { id: draftId, message: { id: "", threadId: text(made.threadId) } };
-    rememberEnvelope(result, envelopeToShow(stored?.headers ?? mime.headers, stored !== undefined));
+    // A stored subject that differs could be from private mail, so it is never repeated.
+    const shown = envelopeToShow(stored?.headers ?? mime.headers, stored !== undefined);
+    const asked = header("Subject");
+    rememberEnvelope(result, { ...shown, subject: shown.subject === asked ? asked : "(Gmail stored another one: look at the draft)" });
     return result;
   }
 
@@ -1069,12 +1078,13 @@ export class McpMailbox {
    * The sender rules (sender-rules.ts). Google's connection takes no sender and does not say which one the draft will have,
    * so for whoever a rule covers the sender counts as not readable and the draft is refused.
    */
-  async #judgeSender(mime: MimeMessage, threadId: string | null | undefined): Promise<void> {
+  async #judgeSender(mime: MimeMessage, threadId: string | null | undefined): Promise<{ rules: SenderRules; fields: Fields; confirmation: Confirmation } | undefined> {
     const rules = loadSenderRules();
-    if (!rules) return;
+    if (!rules) return undefined;
     const conversation = threadId ? peopleIn((await this.#shown(threadId)).map((m) => ({ headers: m.headers, hidden: !m.whole }))) : [];
     const refused = judgeSenders(rules, { recipients: envelopeOf(mime.headers).recipients, senders: [], conversation });
     if (refused) throw new SenderError(`${refused.why} This account uses Google's connection, which cannot name the sender of a draft.`);
+    return rules.confirm ? confirmedFields(rules, mime.headers) : undefined;
   }
   /** What `writeDraft` would check, without making the draft. */
   async tryDraft(message: { raw?: string | null; threadId?: string | null }): Promise<ShownEnvelope> {

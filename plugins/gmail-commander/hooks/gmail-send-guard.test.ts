@@ -1,6 +1,6 @@
 // GMAIL-SEND-OK: test fixtures spell the send endpoint on purpose, to prove the guard denies it.
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { classify, SANCTIONED_SCRIPT_RE } from "./gmail-send-guard.ts";
@@ -136,16 +136,26 @@ describe("Bash: send calls", () => {
     expect(bash(`cd ${dir} && bun sender.ts`)).toBe(true));
   test("python client-library script", () =>
     expect(bash(`uv run python ${join(dir, "client.py")}`)).toBe(true));
-  test("escape token in the command", () =>
-    expect(bash(`curl -X POST ${SEND_URL} -d @m.json # ${ESC}`)).toBe(false));
+  test("the marker in a command opens nothing", () =>
+    expect(bash(`curl -X POST ${SEND_URL} -d @m.json # ${ESC}`)).toBe(true));
   test("escape token too short is ignored", () =>
     expect(
       bash(
         `curl -X POST ${SEND_URL} -d @m.json # ${["GMAIL", "SEND", "OK"].join("-")}: short`,
       ),
     ).toBe(true));
-  test("escape token in the executed script", () =>
-    expect(bash(`bun ${join(dir, "escaped.ts")}`)).toBe(false));
+  test("the marker in a one-off script opens nothing; in a committed, unchanged one it does", () => {
+    const script = join(dir, "escaped.ts");
+    const git = (...a: string[]) => Bun.spawnSync(["git", "-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "core.hooksPath=/dev/null", ...a]);
+    expect(bash(`bun ${script}`)).toBe(true);
+    git("init", "-q");
+    git("add", "escaped.ts");
+    expect(bash(`bun ${script}`)).toBe(true);
+    git("commit", "-qm", "x");
+    expect(bash(`bun ${script}`)).toBe(false);
+    writeFileSync(script, `${readFileSync(script, "utf8")}\n// changed`);
+    expect(bash(`bun ${script}`)).toBe(true);
+  });
   test("read-only script", () =>
     expect(bash(`bun ${join(dir, "reader.ts")}`)).toBe(false));
   test("grep for the endpoint is a mention, not a call", () =>

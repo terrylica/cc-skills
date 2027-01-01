@@ -194,8 +194,11 @@ OPTIONS:
   --message-id      RFC 822 Message-ID (for exists); local@domain, <> optional
 
 SENDER RULES:
-  ~/.claude/tools/mail-sender-rules.txt can say that mail to certain people may
-  only leave from certain domains. A draft to them, or in a conversation with
+  ~/.claude/tools/mail-sender-rules.txt can say that every draft needs the owner's
+  confirmation of its sender. Then a draft without one ends with exit 9 and prints
+  the card to put to the owner; after the yes the same command makes the draft,
+  once. What Gmail stored is compared with it. The file can also say that mail to
+  certain people may only leave from certain domains. A draft to them, or in a conversation with
   them, from another sender or from none ends with exit 9, and nothing is made.
   Through Google's connection, which takes no sender, it always does. A file that
   cannot be read refuses every draft. After a draft, From, To and Reply-To are

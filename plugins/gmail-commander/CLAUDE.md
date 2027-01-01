@@ -63,7 +63,7 @@ SSoT: `BOT_COMMANDS` in [`scripts/lib/commands.ts`](./scripts/lib/commands.ts).
 
 ## Canonical Gmail draft builder + guard
 
-**Every Gmail draft create/replace goes through `scripts/gmail-draft.ts`** — enforced by the PreToolUse(Bash) hook `hooks/gmail-draft-guard.sh`, which BLOCKS ad-hoc drafts-API writes (escape hatch: prefix the command with `GMAIL_DRAFT_ADHOC_OK=1`; read-only GET fetches pass).
+**Every Gmail draft create/replace goes through `scripts/gmail-draft.ts`** — enforced by the PreToolUse(Bash) hook `hooks/gmail-draft-guard.sh`, which BLOCKS ad-hoc drafts-API writes (no escape for a raw write; read-only GET fetches pass).
 
 → **Six layers now stand between a composed message and a draft** (builder enforcement, mojibake detection, a builder test gate, a post-write read-back, one draft per thread, and no earlier version lingering). What each is _observed_ to do, how two of them were caught silently not working, and the both-directions checks to re-run after touching any of them: [`docs/draft-integrity-guards.md`](./docs/draft-integrity-guards.md).
 
@@ -99,13 +99,15 @@ bun $HOME/.claude/plugins/marketplaces/cc-skills/plugins/gmail-commander/scripts
 
 ## Sender rules: who may write to certain people
 
-`~/.claude/tools/mail-sender-rules.txt` (private) can say that mail to certain people may only leave from certain domains. The mail tool refuses any other sender with **exit 9**, also one that is missing, and also in a conversation with such a person; the hook `mail-sender-guard.ts` refuses the other ways to write to them, in every agent program that starts it.
+`~/.claude/tools/mail-sender-rules.txt` (private) can say three things. **Nothing sends** (`no-sending`): no agent, tool or script sends mail to anybody; the owner presses Send. **Every draft needs the owner's confirmation of its sender** (`confirm-drafts`). **Mail to certain people leaves only from certain domains.** The mail tool refuses with **exit 9**; the hook `mail-sender-guard.ts` refuses the other ways, in every agent program that starts it.
 
-- **A refusal is final:** never use another mailbox, sender, tool or wording to get round it. If no allowed address can send the mail, ask the owner. Only the owner can allow one single mail from another sender.
-- **Before Send:** every card or message that asks the owner to press Send names From, To and Reply-To in full, as the tool prints them after the draft.
+- **The card:** a draft without confirmation is refused, and the refusal prints a card. Put it to the owner with AskUserQuestion, unchanged and in full, then run the same command again. It is good for one draft and 30 minutes. Never write a record, never fill in the answer, never take another yes for it.
+
+- **A refusal is final:** never use another mailbox, sender, tool or wording to get round it. If no allowed address can send the mail, ask the owner. For one single mail the owner can confirm another sender, on the card, but none of the never list.
+- **Before Send:** every card or message that asks the owner to press Send names From, To and Reply-To in full, as the tool prints them after the draft. The tool compares what Gmail stored with what was confirmed; a difference is a failure, never a detail.
 - **About these people, but to somebody else:** no program can see that. Use an allowed sender there too.
 
-The file, the table of programs, what is not covered, exceptions: [`docs/sender-rules.md`](./docs/sender-rules.md).
+The file, the table of programs, how strong the confirmation is, what is not covered: [`docs/sender-rules.md`](./docs/sender-rules.md).
 
 ## Private addresses: mail only the owner reads
 
@@ -171,7 +173,8 @@ Gotcha the builder also absorbs: Gmail's `drafts.update` rejects with `400 Messa
 | `gmail-draft-guard.sh`       | PreToolUse (Bash)                                     | Blocks ad-hoc drafts-API writes; drafts go through `gmail-draft.ts` |
 | `gmail-mojibake-detector.sh` | PreToolUse (Bash)                                     | Blocks drafts whose Subject or body carries UTF-8-as-Latin-1 bytes  |
 | `gmail-send-guard.ts`        | PreToolUse (Bash, Write, Edit, MultiEdit, Read, Grep) | Denies direct Gmail sends and raw reads of the cached OAuth tokens  |
-| `mail-sender-guard.ts`       | PreToolUse (Bash, Write, Edit, MCP tools)             | Refuses mail, invitations and compose links against the sender rules |
+| `mail-sender-guard.ts`       | PreToolUse (Bash, Write, Edit, AskUserQuestion, MCP)  | Refuses all sending, drafts outside the mail tool, and senders against the rules |
+| `draft-confirmation-card.ts` | PostToolUse (AskUserQuestion)                         | Turns the owner's yes on a draft card into a single-use record       |
 
 ## Conventions
 

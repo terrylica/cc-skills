@@ -382,7 +382,7 @@ These markers are honored by PreToolUse/PostToolUse hooks at runtime — they su
 | **Window-semantics mode** | `FILE_WIDE` |
 | **Reason policy** | Reason required after colon — minimum 10 characters |
 
-**What it does**: Allow a direct call to the Gmail send endpoints (REST `messages/send` / `drafts/send`, or client-library `messages.send` / `drafts.send`) in a Bash command, in a script that command executes, or in a code file written with Write/Edit, and allow a Bash command that reads the cached OAuth tokens in `~/.claude/tools/gmail-tokens/`. The guard exists because a raw send without a From line goes out under the account's DEFAULT send-as identity (incident 2026-10-08). Place `GMAIL-SEND-OK: <reason of 10+ characters>` in the command, the written content, or the executed script. There is no escape for the Read and Grep tools on the token directory.
+**What it does**: Mark source code that holds a direct call to the Gmail send endpoints, such as a test or a mail program: the file may then be written with Write/Edit, and the program may run when it is committed to git and unchanged. It is no way to send: in a Bash command it does nothing, and a script written for one occasion does not run with it (owner, 2026-12-31). Place `GMAIL-SEND-OK: <reason of 10+ characters>` in a comment in the file. Spoke: plugins/gmail-commander/docs/gmail-send-guard.md.
 
 **Example usage**:
 

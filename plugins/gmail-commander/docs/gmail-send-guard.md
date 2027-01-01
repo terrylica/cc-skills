@@ -41,11 +41,11 @@ bun $HOME/.claude/plugins/marketplaces/cc-skills/plugins/gmail-commander/scripts
 
 For each cached token it prints the mailbox the token actually owns, the access-token expiry, the granted scopes, and every send-as alias with its verification status, marking the one Gmail uses when no From line is set. It never prints a token. `--json` gives the same report for scripts, and `--account <tokenbase>` limits it to one account.
 
-## Escape
+## The marker, and why it is no escape
 
-Write the marker `GMAIL-SEND` followed by `-OK`, then a colon and a reason of at least ten characters, in the Bash command, in the content being written, or as a comment in the executed script. A shorter reason is ignored, and so is a documentation placeholder: a reason that starts with `<`, or the generic example sentence the marketplace marker reference prints for every marker. Copying an example out of a doc therefore never pastes a working escape. There is no escape for Read and Grep on the token directory: if a token file must be inspected, a person does it.
+The marker `GMAIL-SEND` followed by `-OK`, a colon and a reason of at least ten characters says that a file holds such a call, as a test or a mail program does. With it in a comment the file may be written, and a program may run when it is committed to git and unchanged. In a command it does nothing, and a script written for one occasion does not run with it. Until 2026-12-31 it did both, and an agent passed by writing it itself. A shorter reason is ignored, and so is a documentation placeholder. There is none for Read and Grep on the token directory.
 
-The marker is written in two parts on this page so that copying a sentence from it does not paste a working escape.
+The marker is written in two parts on this page so that copying a sentence from it does not paste a working one.
 
 Whom a mail may go to from which sender is another check, without an escape: [sender-rules.md](./sender-rules.md).
 
