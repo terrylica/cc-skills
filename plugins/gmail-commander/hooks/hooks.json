@@ -8,7 +8,7 @@
             "type": "command",
             "command": "bash $HOME/.claude/plugins/marketplaces/cc-skills/plugins/gmail-commander/hooks/gmail-draft-guard.sh",
             "timeout": 10,
-            "description": "Block ad-hoc Gmail drafts-API writes — Gmail hard-folds ingested text/plain at ~72 cols (regression 2026-07-23), so every draft create/replace must go through scripts/gmail-draft.ts (multipart/alternative + text/html, wrap-immune, unwraps formatter-wrapped sources). Escape hatch: GMAIL_DRAFT_ADHOC_OK=1"
+            "description": "Block ad-hoc Gmail drafts-API writes — Gmail hard-folds ingested text/plain at ~72 cols (regression 2026-07-23), so every draft create/replace must go through scripts/gmail-draft.ts (multipart/alternative + text/html, wrap-immune, unwraps formatter-wrapped sources). No escape for a raw write; GMAIL_DRAFT_ADHOC_OK=1 opens a local build of the builder, and without a file of sender rules also a committed, unchanged program."
           },
           {
             "type": "command",
@@ -25,7 +25,31 @@
             "type": "command",
             "command": "bun $HOME/.claude/plugins/marketplaces/cc-skills/plugins/gmail-commander/hooks/gmail-send-guard.ts",
             "timeout": 10,
-            "description": "Deny direct Gmail SENDS and raw reads of the cached OAuth tokens (incident 2026-10-08: a script read a token file and POSTed to the send endpoint with no From line, so Gmail used each account's default send-as identity, which was the wrong one). Send: REST messages/send or drafts/send, or client messages.send / drafts.send, with a Gmail context marker, in the Bash command, in a script the command executes, or in a code file written by Write/Edit/MultiEdit (prose files exempt). Tokens: Read/Grep inside gmail-tokens/, and Bash content readers (cat, jq, python, bun -e, cp, ...) aimed at it directly or via cd / a for loop; metadata ops (ls, stat, test -f, mv, rm) pass, and the plugin's own scripts are the sanctioned readers (scripts/gmail-accounts.ts shows mailbox, send-as aliases and DEFAULT). Escape: GMAIL-SEND-OK: <10+ char reason> in the command, written content, or executed script; none for Read/Grep. Fail-open. Spoke: docs/gmail-send-guard.md."
+            "description": "Deny direct Gmail SENDS and raw reads of the cached OAuth tokens (incident 2026-10-08: a script read a token file and POSTed to the send endpoint with no From line, so Gmail used each account's default send-as identity, which was the wrong one). Send: REST messages/send or drafts/send, or client messages.send / drafts.send, with a Gmail context marker, in the Bash command, in a script the command executes, or in a code file written by Write/Edit/MultiEdit (prose files exempt). Tokens: Read/Grep inside gmail-tokens/, and Bash content readers (cat, jq, python, bun -e, cp, ...) aimed at it directly or via cd / a for loop; metadata ops (ls, stat, test -f, mv, rm) pass, and the plugin's own scripts are the sanctioned readers (scripts/gmail-accounts.ts shows mailbox, send-as aliases and DEFAULT). The marker GMAIL-SEND-OK lets source code be written; to run, a program has to be named by the owner in a send-program line of the private rules file; on a computer without that file a committed, unchanged program with the marker runs as before. Fail-open. Spoke: docs/gmail-send-guard.md."
+          }
+        ]
+      },
+      {
+        "matcher": "Bash|Write|Edit|MultiEdit|AskUserQuestion|mcp__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun $HOME/.claude/plugins/marketplaces/cc-skills/plugins/gmail-commander/hooks/mail-sender-guard.ts --program claude",
+            "timeout": 10,
+            "description": "Sender rules from the private ~/.claude/tools/mail-sender-rules.txt: refuses the ways to send mail that it knows (no-sending) and drafts past the mail tool (confirm-drafts), and for covered people mail, invitations, sharing notices and compose links from a sender outside the allowed domains. It reads one call and the scripts that it runs; what it cannot see is listed in the spoke. Without the file there is no rule. One checker for every agent program (--program). No escape token. Spoke: docs/sender-rules.md."
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "AskUserQuestion",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun $HOME/.claude/plugins/marketplaces/cc-skills/plugins/gmail-commander/hooks/draft-confirmation-card.ts",
+            "timeout": 10,
+            "description": "Turns the owner's answer on an unchanged draft card into the single-use record that the mail tool asks for. Silent for every other question, and without a confirm-drafts line in the rules file."
           }
         ]
       }

@@ -1,15 +1,17 @@
 // GMAIL-SEND-OK: test fixtures spell the send endpoint on purpose, to prove the guard denies it.
 import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { classify, SANCTIONED_SCRIPT_RE } from "./gmail-send-guard.ts";
 
 setDefaultTimeout(60_000); // a test here starts programs, and this computer can be busy
 
 const HOOK = join(import.meta.dir, "gmail-send-guard.ts");
 const SEND_URL = "https://gmail.googleapis.com/gmail/v1/users/me/messages/send";
-const TOKEN_FILE = "~/.claude/tools/gmail-tokens/abc123.json";
+/** A program that writes a draft itself: a fixture, never run. */
+const DRAFTING = 'await fetch("https://gmail.googleapis.com/gmail/v1/users/me/drafts", { method: "POST", body });\n';
+const TOKEN_FILE ="~/.claude/tools/gmail-tokens/abc123.json";
 const ESC = `${["GMAIL", "SEND", "OK"].join("-")}: operator asked for a raw send test`;
 const CANON_DRAFT =
   "~/.claude/plugins/marketplaces/cc-skills/plugins/gmail-commander/scripts/gmail-draft.ts";
@@ -136,16 +138,58 @@ describe("Bash: send calls", () => {
     expect(bash(`cd ${dir} && bun sender.ts`)).toBe(true));
   test("python client-library script", () =>
     expect(bash(`uv run python ${join(dir, "client.py")}`)).toBe(true));
-  test("escape token in the command", () =>
-    expect(bash(`curl -X POST ${SEND_URL} -d @m.json # ${ESC}`)).toBe(false));
+  test("the marker in a command opens nothing", () =>
+    expect(bash(`curl -X POST ${SEND_URL} -d @m.json # ${ESC}`)).toBe(true));
   test("escape token too short is ignored", () =>
     expect(
       bash(
         `curl -X POST ${SEND_URL} -d @m.json # ${["GMAIL", "SEND", "OK"].join("-")}: short`,
       ),
     ).toBe(true));
-  test("escape token in the executed script", () =>
-    expect(bash(`bun ${join(dir, "escaped.ts")}`)).toBe(false));
+  test("which program may run: without a rules file a committed one with the marker, as before; with one only what the owner names", () => {
+    const home = mkdtempSync(join(tmpdir(), "send-guard-home-"));
+    const repo = mkdtempSync(join(tmpdir(), "send-guard-repo-"));
+    try {
+      const git = (...a: string[]) => Bun.spawnSync(["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "core.hooksPath=/dev/null", ...a]);
+      const marked = join(repo, "marked.ts");
+      const plain = join(repo, "plain.ts");
+      writeFileSync(marked, readFileSync(join(dir, "escaped.ts"), "utf8"));
+      writeFileSync(plain, readFileSync(join(dir, "sender.ts"), "utf8"));
+      const draft = join(repo, "draft.ts");
+      writeFileSync(draft, DRAFTING);
+      /** Whether the two older guards let a command go, as the agent program starts them. */
+      const goes = (command: string) => {
+        const input = Buffer.from(JSON.stringify({ tool_name: "Bash", tool_input: { command }, cwd: repo }));
+        const env = { HOME: home, PATH: process.env.PATH ?? "" };
+        const one = Bun.spawnSync(["bun", join(import.meta.dir, "gmail-send-guard.ts")], { env, stdin: input });
+        const two = Bun.spawnSync(["bash", join(import.meta.dir, "gmail-draft-guard.sh")], { env, stdin: input });
+        return !one.stdout.toString().includes('"deny"') && two.exitCode === 0;
+      };
+      git("init", "-q");
+      expect(goes(`bun ${marked}`)).toBe(false);
+      git("add", ".");
+      git("commit", "-qm", "x");
+      const adhoc = `GMAIL_DRAFT_ADHOC_OK=1 bun ${draft}`;
+      expect([goes(`bun ${marked}`), goes(`bun ${plain}`), goes(adhoc), goes(`bun ${draft}`)]).toEqual([true, false, true, false]);
+      const rules = join(home, ".claude/tools/mail-sender-rules.txt");
+      mkdirSync(dirname(rules), { recursive: true });
+      const sha = new Bun.CryptoHasher("sha256").update(readFileSync(marked)).digest("hex");
+      const other = `send-program ${join(repo, "other.ts")}\n`;
+      for (const [text, may] of [["no-sending\n", false], [other, false], [`send-program ${marked}\n`, true], [`no-sending\nsend-program ${marked} sha256:${sha}\n`, true], [`no-sending\nsend-program ${marked} sha256:${"0".repeat(64)}\n`, false], ["nonsense\n", false]] as const) {
+        writeFileSync(rules, text);
+        expect([text, goes(`bun ${marked}`)]).toEqual([text, may]);
+      }
+      writeFileSync(rules, other);
+      expect(goes(adhoc)).toBe(false);
+      rmSync(rules);
+      writeFileSync(marked, `${readFileSync(marked, "utf8")}// changed\n`);
+      expect(goes(`bun ${marked}`)).toBe(false);
+      // A file that is only checked is no program.
+      for (const c of [`node --check ${plain}`, `npx tsc --noEmit ${draft}`, `bun cap.ts && rg x ${draft} ${plain}`]) expect([c, goes(c)]).toEqual([c, true]);
+    } finally {
+      for (const d of [home, repo]) rmSync(d, { recursive: true, force: true });
+    }
+  });
   test("read-only script", () =>
     expect(bash(`bun ${join(dir, "reader.ts")}`)).toBe(false));
   test("grep for the endpoint is a mention, not a call", () =>

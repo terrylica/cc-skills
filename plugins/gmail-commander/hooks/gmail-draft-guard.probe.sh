@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # shellcheck disable=SC2016,SC2088  # the samples are text: nothing in them may expand here
-# Both-directions proof for gmail-draft-guard. Run with GMAIL_DRAFT_ADHOC_OK=1 so the probe strings
+# Both-directions proof for gmail-draft-guard. Run through gmail-draft-guard.test.ts, because the probe strings
 # in this script do not trip the guard that is invoking it.
 G="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/gmail-draft-guard.sh"
 export GMAIL_DRAFT_TEST_GATE_SKIP=1

@@ -42,7 +42,7 @@ unwraps paragraphs and emits `multipart/alternative` with a `text/html` part.
 - Detection is deliberately **coarse** — any `POST|PUT|PATCH` token in a drafts-API command
   blocks. A precise regex was defeated by quote-escaping variants; a rare false positive is a
   loud pointer to the right tool, not damage.
-- Read-only `GET` passes. Escape hatch: prefix with `GMAIL_DRAFT_ADHOC_OK=1`.
+- Read-only `GET` passes. There is no escape for a raw write (since 2026-12-31); `GMAIL_DRAFT_ADHOC_OK=1` only opens a local build of the builder. A program of yours that writes drafts itself runs only when the owner named it in a `send-program` line ([sender-rules](./sender-rules.md)); on a computer without that file a committed, unchanged one still runs with the variable.
 - **Fails open** on parse errors — advisory infrastructure must never wedge a session.
 
 A copy of the builder other than the installed marketplace one is refused when its path and one of `--account`, `--body` or `--from` stand anywhere in one call, also when both are only text. For text, use the Edit or Write tool or leave the options out. Known limits, not refused: an option in quotes, and the bare script name after a change into its folder.
@@ -189,7 +189,7 @@ fingers when the guard is right. Then the fix itself rejected `~/.claude/...`, t
 guard's own error message prints, and blocked `bun test` on the builder. Both were caught by
 dogfooding within minutes, and both are now in the probe.
 
-`hooks/gmail-draft-guard.probe.sh` asserts its cases in both directions, and `gmail-draft-guard.test.ts` runs it in the unit suite. Run it after ANY change to the guard: `GMAIL_DRAFT_ADHOC_OK=1 bash hooks/gmail-draft-guard.probe.sh` (the hatch is required because the probe's own argument strings would otherwise trip the guard that runs it).
+`hooks/gmail-draft-guard.probe.sh` asserts its cases in both directions, and `gmail-draft-guard.test.ts` runs it in the unit suite. Run it after ANY change to the guard, through the unit test: `bun test hooks/gmail-draft-guard.test.ts` (the probe's own argument strings would trip the guard if the script were started by itself).
 
 **`drafts.update` was tried and rejected on evidence.** Replacing a draft in place would avoid the
 window in which two drafts exist and would keep the id stable. Measured against the live account:

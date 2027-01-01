@@ -31,9 +31,11 @@
  *      the path on their command line: scripts/gmail-cli, scripts/gmail-draft.ts, and
  *      scripts/gmail-accounts.ts (which mailbox each token owns, its send-as aliases, its expiry).
  *
- * Escape: the marker shown at the top of this header comment, followed by a colon and a reason of at
- * least 10 characters, placed in the Bash command, the written content, or the executed script.
- * There is no escape for the Read and Grep tools: if a token file must be inspected, a human does it.
+ * The marker shown at the top of this header comment, with a colon and a reason of at least 10 characters, is no way to
+ * send. It only says that a file holds such a call, as tests and mail programs do: the file may then be written. To run, a
+ * program has to be named by the owner in a `send-program` line of the private rules file (docs/sender-rules.md); neither
+ * the marker nor a commit does that (owner, 2026-12-31: an agent could do both itself). Only on a computer without that file
+ * a committed, unchanged program with the marker runs as before.
  *
  * Not a containment boundary. It catches the shapes agents actually write; obfuscated code (split
  * strings, base64) passes. Fails open on unparseable input, because a wedged session costs more than
@@ -43,6 +45,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, resolve } from "node:path";
+import { mayRun } from "./lib/named-program.ts";
 
 // ── Detection patterns ────────────────────────────────────────────────────────
 
@@ -333,7 +336,7 @@ const SEND_ADVICE = [
   "  bun ~/.claude/plugins/marketplaces/cc-skills/plugins/gmail-commander/scripts/gmail-draft.ts --account <tokenbase> --from 'Name <addr>' --body <file.md> ...",
   "Why: a raw send without a From line goes out under the account's DEFAULT send-as identity, which is often not the identity you meant (incident 2026-10-08).",
   "To check which alias is the default: bun ~/.claude/plugins/marketplaces/cc-skills/plugins/gmail-commander/scripts/gmail-accounts.ts",
-  `Deliberate exception: add "${ESCAPE_MARKER}: <reason, 10+ chars>" to the command, or as a comment in the script.`,
+  `There is no exception for a command or a one-off script. Source code of a test or program that holds such a call may be WRITTEN with "${ESCAPE_MARKER}: <reason, 10+ chars>" as a comment in the file.`,
 ].join("\n");
 
 const TOKEN_ADVICE = [
@@ -362,8 +365,8 @@ function carriesProse(cmd: string): boolean {
 const TOKEN_FILE_ARG_RE =
   /(?:^|\s)["']?(?:~|\$HOME|\$\{HOME\}|\/)[^\s"']*gmail-tokens\/[^\s"'<>]*\.json\b/;
 
-export function classifyBash(cmd: string, cwd: string): Verdict {
-  if (ESCAPE_RE.test(cmd)) return ALLOW;
+/** `ran`: the files that the command runs, when the caller found them out; others in it are only read, checked or copied. */
+export function classifyBash(cmd: string, cwd: string, ran?: ReadonlySet<string>): Verdict {
   const prose = carriesProse(cmd);
 
   if (prose) {
@@ -412,15 +415,18 @@ export function classifyBash(cmd: string, cwd: string): Verdict {
   }
 
   for (const script of executedScripts(cmd, cwd)) {
+    if (ran && !ran.has(script)) continue;
     const src = readSmallFile(script);
-    if (src === undefined || ESCAPE_RE.test(src)) continue;
-    if (textSendsGmail(src)) {
+    if (src === undefined || !(textSendsGmail(src) || TOKEN_DIR_RE.test(src))) continue;
+    // Neither the marker nor a commit lets a script run: an agent could do both itself (owner, 2026-12-31).
+    const { named, why } = mayRun(script, ESCAPE_RE.test(src));
+    if (!named && textSendsGmail(src)) {
       return {
         deny: true,
-        reason: `BLOCKED (gmail-send-guard): ${script} calls the Gmail send API directly (found by reading the script; the command line names no endpoint).\n\n${SEND_ADVICE}`,
+        reason: `BLOCKED (gmail-send-guard): ${script} calls the Gmail send API directly (found by reading the script; the command line names no endpoint).\n\n${why ? `${why}\n\n` : ""}${SEND_ADVICE}`,
       };
     }
-    if (TOKEN_DIR_RE.test(src) && !SANCTIONED_SCRIPT_RE.test(script)) {
+    if (TOKEN_DIR_RE.test(src) && !named && !SANCTIONED_SCRIPT_RE.test(script)) {
       return {
         deny: true,
         reason: `BLOCKED (gmail-send-guard): ${script} reads the cached Gmail OAuth tokens and is not one of this plugin's own scripts.\n\n${TOKEN_ADVICE}`,
@@ -537,7 +543,16 @@ if (import.meta.main) {
   let verdict: Verdict = ALLOW;
   try {
     const raw = await Bun.stdin.text();
-    verdict = classify(JSON.parse(raw) as HookInput);
+    const input = JSON.parse(raw) as HookInput;
+    verdict = classify(input);
+    const command = input.tool_input?.command;
+    if (verdict.deny && input.tool_name === "Bash" && command) {
+      // Only now, because it is rare: a file that the command names and does not run is no reason.
+      const cwd = input.cwd ?? process.cwd();
+      const { filesRun } = await import("./mail-sender-guard.ts");
+      const ran = await filesRun(command, cwd).catch(() => undefined);
+      if (ran) verdict = classifyBash(command, cwd, ran);
+    }
   } catch {
     verdict = ALLOW; // fail open
   }

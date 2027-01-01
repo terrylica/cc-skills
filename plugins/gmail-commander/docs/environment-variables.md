@@ -15,6 +15,8 @@ Every variable that the CLI, the scripts and the bot read.
 | `GMAIL_ALLOW_BROWSER_CONSENT`  | CLI                              | No       | `1` lets a non-interactive process open the consent page                                                           |
 | `GMAIL_LAUNCHER_TRACE`         | `scripts/gmail-cli/gmail`        | No       | `1` prints which route the launcher took (binary or source) to stderr                                              |
 | `GMAIL_PRIVATE_ADDRESSES_FILE` | every read path                  | No       | A second private-address list; it counts beside `~/.claude/tools/gmail-private-addresses.txt`, never instead of it |
+| `GMAIL_SENDER_RULES_FILE`      | every program that makes a draft | No       | A second file of [sender rules](./sender-rules.md) that counts beside `~/.claude/tools/mail-sender-rules.txt`; it has to exist |
+| `DRAFT_CONFIRMATION_AGENT`     | `confirm-draft.ts`               | No       | Socket of the SSH agent with the owner's key, when it is not `SSH_AUTH_SOCK` |
 | `GMAIL_ROUTES_FILE`            | every program                    | No       | A second routes file, for a deployment; it can choose the route and the daily limit, and what `~/.claude/tools/gmail-routes.json` closes stays closed |
 | `TELEGRAM_BOT_TOKEN`           | `lib/bot-factory.ts`, formatting | Bot      | Telegram bot token                                                                                                 |
 | `TELEGRAM_CHAT_ID`             | `lib/bot-factory.ts`, formatting | Bot      | The one authorized chat ID                                                                                         |

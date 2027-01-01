@@ -24,6 +24,7 @@
  *     [--github-reader LOGIN]...              # repeatable; GitHub login of everyone who will open the links
  *     [--github-access-ok '<reason>']         # make the draft although a reader cannot open a private repo
  *     [--no-github-access-note]               # never add the access paragraph
+ *     [--dry-run]                             # every check, no draft
  *     [--google-authuser EMAIL]               # Google file links open in this signed-in account (see GOOGLE ACCOUNT LINKS)
  *
  * Every word has to be known (`gmail-cli/lib/arguments.ts`): an extra word, an unknown flag, a flag without its value and
@@ -140,7 +141,8 @@
  * EXIT: 0 done and clean · 1 failed (nothing to rely on) · 3 draft made and verified, but earlier
  * versions still linger (listed in `superseded`) · 4 draft made and verified, but the lingering
  * check could not read or check the Drafts folder · 5 --reply-to a private thread, no draft made ·
- * 6 private-address list unreadable · 7 --reply-to a thread that could not be checked, no draft made.
+ * 6 private-address list unreadable · 7 --reply-to a thread that could not be checked, no draft made ·
+ * 9 refused by the sender rules (gmail-cli/lib/sender-rules.ts), no draft made.
  */
 
 import { describe as describeDraft, droppedLine, findLingering, listDraftMeta, withoutPrivateThreads } from "./lingering-drafts.ts";
@@ -174,6 +176,7 @@ import { ClosedLabels } from "./gmail-cli/lib/closed-labels.ts";
 import { AddressError, addressesAsked, entriesOf } from "./gmail-cli/lib/addresses.ts";
 import { ArgumentError, atMost, readArguments, type Arguments, type Flag } from "./gmail-cli/lib/arguments.ts";
 import { DropRules, withDropHeaders } from "./gmail-cli/lib/drop-rules.ts";
+import { SenderError, checkOutgoing, envelopeLines, envelopeOfDraft, guardedGmail, judgeAsked, shownOf } from "./gmail-cli/lib/sender-rules.ts";
 import { RouteConfigError, closedLabelsOf, dropsOf, readsOf, routeOf, signInOf } from "./gmail-cli/lib/route.ts";
 import { SignInError } from "./gmail-cli/lib/sign-in-error.ts";
 import { assertSafeStart } from "./gmail-cli/lib/start-program.ts";
@@ -218,10 +221,12 @@ interface Args {
   noGithubAccessNote: boolean;
   /** `--google-authuser EMAIL`: Google web-app links open in this signed-in account. */
   googleAuthuser?: string | undefined;
+  /** `--dry-run`: every check, no draft. */
+  dryRun: boolean;
 }
 
 export const USAGE =
-  "usage: gmail-draft.ts --account <tokenbase> --body <file> --from '<Name <addr>>' [--reply-to <msgId>] [--to …]... [--cc …]... [--subject …] [--replace <draftId>] [--prune-superseded] [--html <file.html>] [--attach <file>]... [--github-repo <owner/repo>] [--github-reader <login>]... [--github-access-ok '<reason>'] [--no-github-access-note] [--google-authuser <email>]";
+  "usage: gmail-draft.ts --account <tokenbase> --body <file> --from '<Name <addr>>' [--reply-to <msgId>] [--to …]... [--cc …]... [--subject …] [--replace <draftId>] [--prune-superseded] [--html <file.html>] [--attach <file>]... [--github-repo <owner/repo>] [--github-reader <login>]... [--github-access-ok '<reason>'] [--no-github-access-note] [--google-authuser <email>] [--dry-run]";
 
 const FLAGS: Record<string, Flag> = {
   account: { value: "a token base name" },
@@ -240,6 +245,7 @@ const FLAGS: Record<string, Flag> = {
   "github-access-ok": { value: "a reason" },
   "no-github-access-note": {},
   "google-authuser": { value: "an email address", many: true },
+  "dry-run": {},
 };
 
 /** Parse the command line. Throws with USAGE when a word is not known or a required flag is missing (main prints it and exits 1). */
@@ -282,6 +288,7 @@ export function parseArgs(argv: string[] = process.argv): Args {
     githubAccessOk: given.one("github-access-ok"),
     noGithubAccessNote: given.has("no-github-access-note"),
     googleAuthuser,
+    dryRun: given.has("dry-run"),
   };
 }
 
@@ -412,7 +419,12 @@ export async function accessToken(account: string, waitMs = 15_000): Promise<str
   return ((await res.json()) as { access_token: string }).access_token;
 }
 
-export async function api(at: string, path: string, method = "GET", body?: unknown): Promise<Record<string, unknown>> {
+/** A request with the sender rules in it (gmail-cli/lib/sender-rules.ts): it makes drafts, and sends or overwrites nothing. */
+export const api = (at: string, path: string, method = "GET", body?: unknown): Promise<Record<string, unknown>> =>
+  guardedGmail((p, m, b) => request(at, p, m, b))(path, method, body);
+
+/** The bare request. Only for the two guarded ways above and below. */
+async function request(at: string, path: string, method = "GET", body?: unknown): Promise<Record<string, unknown>> {
   const init: RequestInit = { method, headers: { Authorization: `Bearer ${at}`, "content-type": "application/json" } };
   if (body !== undefined) init.body = JSON.stringify(body);
   const res = await fetch(`https://gmail.googleapis.com/gmail/v1/users/me/${path}`, init);
@@ -453,7 +465,7 @@ export async function connect(account: string, list: PrivateAddresses | null): P
     const mailbox = openMcpMailbox(account, async () => at, list);
     return { call: (path, method, body) => mailbox.rest(path, method, body), source: mailbox.source, mailbox };
   }
-  const call: Call = (path, method, body) => api(at, path, method, body);
+  const call: Call = guardedGmail((path, method, body) => request(at, path, method, body));
   const names = closedLabelsOf(account);
   const drops = dropsOf(account);
   return { call, source: restThreadSource(call, names.length > 0 ? new ClosedLabels(names, labelAnswers(call)) : undefined, drops && new DropRules(drops), reads) };
@@ -1557,10 +1569,10 @@ const brief = (d: { id: string; subject: string }) => ({ id: d.id, subject: d.su
 if (import.meta.main) {
   // A fault of the route (its setting, the day's limit, something Google cannot do) is one sentence, not a trace.
   process.on("uncaughtException", (e) => {
-    const plain = e instanceof RunStoppedError || e instanceof RouteCannotError || e instanceof RouteConfigError || e instanceof AddressError;
+    const plain = e instanceof RunStoppedError || e instanceof RouteCannotError || e instanceof RouteConfigError || e instanceof AddressError || e instanceof SenderError;
     const refused = e instanceof PrivateMessageError || e instanceof UncheckedThreadError || e instanceof ClosedLabelsError || e instanceof ApprovalNeededError; // --replace of a draft that may not be read
     console.error(plain || refused ? e.message : e);
-    process.exit(refused || e instanceof SignInError ? e.exitCode : 1);
+    process.exit(refused || e instanceof SignInError || e instanceof SenderError ? e.exitCode : 1);
   });
 
 
@@ -1573,6 +1585,8 @@ if (import.meta.main) {
     args = parseArgs();
     // Before anything is asked or made: a recipient that is not certain ends it here.
     for (const { flag, value } of [...args.recipients, { flag: "--from", value: args.from }]) addressesAsked(flag, value, formatAddressHeader);
+    // The sender rules on what was typed. What counts is the same check at the last step before Gmail.
+    judgeAsked(args.recipients.flatMap((r) => addressesAsked(r.flag, r.value)), addressesAsked("--from", args.from));
     let rawBody = await Bun.file(args.body).text();
     // Google account step: Google web-app links open in the --google-authuser account (not with --html, which is verbatim).
     if (args.googleAuthuser !== undefined) {
@@ -1599,7 +1613,7 @@ if (import.meta.main) {
     attachments = await loadAttachments(args.attach);
   } catch (e) {
     console.error(e instanceof Error ? e.message : String(e));
-    process.exit(1);
+    process.exit(e instanceof SenderError ? e.exitCode : 1);
   }
   const { plain, html, authoredHtml, blocks } = parts;
   // Private addresses (see gmail-cli/lib/private-addresses.ts): an unreadable list refuses the run.
@@ -1679,6 +1693,13 @@ if (import.meta.main) {
 
   const message = { raw: b64url(mime), ...(threadId ? { threadId } : {}) };
 
+  if (args.dryRun) {
+    const shown = mailbox ? await mailbox.tryDraft(message) : shownOf(await checkOutgoing(call, message));
+    for (const line of ["Dry run: every check passed, and no draft was made.", ...envelopeLines(shown)]) console.error(line);
+    console.log(JSON.stringify({ dryRun: true, draftId: null, envelope: shown }));
+    process.exit(0);
+  }
+
   // REPLACING A DRAFT: create the new one, delete the old one, then PROVE only one is left.
   //
   // The old path did the first two and swallowed a delete failure with `.catch()`, so a failed
@@ -1703,6 +1724,8 @@ if (import.meta.main) {
   const draft = await call("drafts", "POST", { message });
   if (leaves) mailbox?.notes.push(oldDraftStays(leaves));
   for (const note of mailbox?.notes ?? []) console.error(`NOTE: ${note}`);
+  const envelope = envelopeOfDraft(draft);
+  for (const line of envelope ? envelopeLines(envelope) : []) console.error(line);
 
   // ── LAYER 1: Verify the draft round-trips correctly ──
   const createdDraftId = draft.id as string;
@@ -1828,6 +1851,7 @@ if (import.meta.main) {
     githubAccess: github.githubAccess,
     accessNote: github.accessNote,
     googleAuthuser,
+    ...(envelope ? { envelope } : {}),
     ...(mailbox ? { notes: mailbox.notes } : {}),
   };
   console.log(JSON.stringify(out));

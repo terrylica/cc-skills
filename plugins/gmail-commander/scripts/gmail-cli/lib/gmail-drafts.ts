@@ -28,7 +28,8 @@ import {
   screening,
 } from "./private-addresses.ts";
 import { mailboxOf, oldDraftStays } from "./google-mcp.ts";
-import { lastingOf, noteGaps, passingOf, threadSourceOf, reportWithheld, stillOpen } from "./gmail.ts";
+import { lastingOf, noteGaps, passingOf, threadSourceOf, reportWithheld, stillOpen, tryDraft } from "./gmail.ts";
+import { envelopeOfDraft, type ShownEnvelope } from "./sender-rules.ts";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // MIME builder (private helpers used by createDraft / updateDraft)
@@ -341,6 +342,8 @@ export interface DraftOptions {
    * application/octet-stream.
    */
   attachments?: string[];
+  /** Check everything and make no draft; `draftId` is then empty. */
+  dryRun?: boolean;
 }
 
 export interface DraftResult {
@@ -351,6 +354,8 @@ export interface DraftResult {
   fromAutoDetected?: boolean;
   /** What the owner has to know before sending; only the google-mcp route says anything here. */
   notes?: string[];
+  /** Sender and recipients as Gmail stored them, for the owner who presses Send. */
+  envelope?: ShownEnvelope;
 }
 
 export interface DraftSummary {
@@ -460,6 +465,7 @@ export async function updateDraft(
 ): Promise<DraftResult> {
   await assertMayGo(client, draftId);
   const created = await createDraft(client, options);
+  if (options.dryRun) return created;
   if (mailboxOf(client)) return { ...created, notes: [...(created.notes ?? []), oldDraftStays(draftId)] };
   if (!created.draftId || created.draftId === draftId) throw new Error(`Gmail did not name a new draft; the old draft ${draftId} was kept`);
   try {
@@ -580,6 +586,9 @@ export async function createDraft(
     message: messagePayload,
   };
 
+  if (options.dryRun) return { draftId: "", messageId: "", fromAddress: fromAddress || "", fromAutoDetected: !options.from && !!detectedFrom, envelope: await tryDraft(client, messagePayload) };
+
+  // The sender rules stand in this call (sender-rules.ts), on both routes.
   const res = await client.users.drafts.create({
     userId: "me",
     requestBody: requestPayload,
@@ -597,6 +606,8 @@ export async function createDraft(
     result.threadId = resultThreadId;
   }
   if (mailbox) result.notes = [...mailbox.notes];
+  const envelope = res.data ? envelopeOfDraft(res.data) : undefined;
+  if (envelope) result.envelope = envelope;
 
   return result;
 }

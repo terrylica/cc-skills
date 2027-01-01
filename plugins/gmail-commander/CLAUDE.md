@@ -62,7 +62,7 @@ SSoT: `BOT_COMMANDS` in [`scripts/lib/commands.ts`](./scripts/lib/commands.ts).
 
 ## Canonical Gmail draft builder + guard
 
-**Every Gmail draft create/replace goes through `scripts/gmail-draft.ts`** — enforced by the PreToolUse(Bash) hook `hooks/gmail-draft-guard.sh`, which BLOCKS ad-hoc drafts-API writes (escape hatch: prefix the command with `GMAIL_DRAFT_ADHOC_OK=1`; read-only GET fetches pass).
+**Every Gmail draft create/replace goes through `scripts/gmail-draft.ts`** — enforced by the PreToolUse(Bash) hook `hooks/gmail-draft-guard.sh`, which BLOCKS ad-hoc drafts-API writes (no escape for a raw write; read-only GET fetches pass).
 
 → **Six layers now stand between a composed message and a draft** (builder enforcement, mojibake detection, a builder test gate, a post-write read-back, one draft per thread, and no earlier version lingering). What each is _observed_ to do, how two of them were caught silently not working, and the both-directions checks to re-run after touching any of them: [`docs/draft-integrity-guards.md`](./docs/draft-integrity-guards.md).
 
@@ -86,14 +86,28 @@ bun $HOME/.claude/plugins/marketplaces/cc-skills/plugins/gmail-commander/scripts
   [--github-repo owner/repo]       # bare #N links to this repo; its links read #N
   [--github-reader <login>]...     # everyone who will open GitHub links; private repos are checked with gh
   [--github-access-ok '<reason>'] [--no-github-access-note]
+  [--dry-run]                      # every check, no draft
   [--google-authuser <work address>]  # Google file links open in this signed-in account
 # stdout: {"draftId":"…","threadId":"…","account":"…","replaced":…,"attachments":[…],"pruned":[…],"superseded":[…],"related":[…],"lingeringCheck":"ok","githubAccess":{…},"accessNote":"…","googleAuthuser":{"email":"…","links":N}|null}
-# exit: 0 clean · 1 failed · 3 earlier versions still linger · 4 the lingering check could not read the folder · 5 --reply-to a private thread · 6 private-address list unreadable · 7 --reply-to a thread that could not be checked
+# exit: 0 clean · 1 failed · 3 earlier versions still linger · 4 the lingering check could not read the folder · 5 --reply-to a private thread · 6 private-address list unreadable · 7 --reply-to a thread that could not be checked · 9 refused by the sender rules
 ```
 
 **GitHub issue links (2026-11-25).** Issue references become short links (`#12`, `acme/handbook#12`), every private repository linked is checked with `gh` for each `--github-reader` (the run refuses when one cannot open it), and the email gets a note that the links need access. Logic in `scripts/github-links.ts`; the rules: [`skills/gmail-access/SKILL.md`](./skills/gmail-access/SKILL.md) § "GitHub issue links".
 
 **No earlier version may linger (2026-11-21).** Every run compares the new draft with every other draft in the account (`scripts/lingering-drafts.ts`): the same sender, a shared recipient and the same subject, once Braille Tally cells and `Re:` are ignored, is an earlier version; another subject to the same people is reported as `related`. For a batch whose drafts in play are listed in a manifest, `scripts/gmail-drafts-audit.ts --account <tokenbase> --keep-file <manifest> [--prune]` flags everything else from the same sender to the same people. Procedure: [`skills/gmail-access/SKILL.md`](./skills/gmail-access/SKILL.md) § "No earlier version may linger".
+
+## Sender rules: who may write to certain people
+
+`~/.claude/tools/mail-sender-rules.txt` (private) can say three things. **Agents do not send** (`no-sending`): the owner presses Send. **Every draft needs the owner's confirmation of its sender** (`confirm-drafts`). **Mail to certain people leaves only from certain domains.** The mail tool refuses with **exit 9**; the hook `mail-sender-guard.ts` refuses the other ways that it knows, in every agent program that starts it. It is a guard against mistakes, not a lock.
+
+- **The card:** a draft without confirmation is refused, and the refusal prints a card. Put it to the owner with AskUserQuestion, unchanged and in full, then run the same command again. It is good for one draft and 30 minutes. Never write a record, never fill in the answer, never change a word or the order of the answers, never take another yes for it.
+- **WRONG SENDER** on the card or in the refusal: take the allowed sender that it names. Only the owner makes an exception, by its own answer, which stands last.
+- **Programs that may send** stand in `send-program` lines of that file, written by the owner. In another worktree the same program runs when it is a version from `origin/main`; run the copy of your own worktree, because it writes its data beside itself. That a script is committed, or has a marker, opens nothing where that file exists. Checking, formatting and testing a file with mail code is no run of it and goes on.
+- **A refusal is final:** never use another mailbox, sender, tool or wording to get round it. If no allowed address can send the mail, ask the owner. For one single mail the owner can confirm another sender, on the card, but none of the never list.
+- **Before Send:** every card or message that asks the owner to press Send names From, To and Reply-To in full, as the tool prints them after the draft. The tool compares what Gmail stored with what was confirmed; a difference is a failure, never a detail.
+- **About these people, but to somebody else:** no program can see that. Use an allowed sender there too.
+
+The file, the table of programs, how strong the confirmation is, what is not covered: [`docs/sender-rules.md`](./docs/sender-rules.md).
 
 ## Private addresses: mail only the owner reads
 
@@ -159,6 +173,8 @@ Gotcha the builder also absorbs: Gmail's `drafts.update` rejects with `400 Messa
 | `gmail-draft-guard.sh`       | PreToolUse (Bash)                                     | Blocks ad-hoc drafts-API writes; drafts go through `gmail-draft.ts` |
 | `gmail-mojibake-detector.sh` | PreToolUse (Bash)                                     | Blocks drafts whose Subject or body carries UTF-8-as-Latin-1 bytes  |
 | `gmail-send-guard.ts`        | PreToolUse (Bash, Write, Edit, MultiEdit, Read, Grep) | Denies direct Gmail sends and raw reads of the cached OAuth tokens  |
+| `mail-sender-guard.ts`       | PreToolUse (Bash, Write, Edit, AskUserQuestion, MCP)  | Refuses the ways to send that it knows, drafts past the mail tool, and senders against the rules |
+| `draft-confirmation-card.ts` | PostToolUse (AskUserQuestion)                         | Turns the owner's answer on a draft card into a single-use record    |
 
 ## Conventions
 

@@ -575,7 +575,7 @@ export const MARKETPLACE_WIDE_ESCAPE_HATCH_PRODUCER_MARKER_CANONICAL_REGISTRY: R
       windowSemanticsModeDeclaredAtConsumerCallSite: "FILE_WIDE",
       minimumReasonCharacterCountRequiredAfterColonOrZeroForOptional: 10,
       humanReadableEscapeHatchDescriptionForOperatorDocumentation:
-        "Allow a direct call to the Gmail send endpoints (REST `messages/send` / `drafts/send`, or client-library `messages.send` / `drafts.send`) in a Bash command, in a script that command executes, or in a code file written with Write/Edit, and allow a Bash command that reads the cached OAuth tokens in `~/.claude/tools/gmail-tokens/`. The guard exists because a raw send without a From line goes out under the account's DEFAULT send-as identity (incident 2026-10-08). Place `GMAIL-SEND-OK: <reason of 10+ characters>` in the command, the written content, or the executed script. There is no escape for the Read and Grep tools on the token directory.",
+        "Mark source code that holds a direct call to the Gmail send endpoints, such as a test or a mail program: the file may then be written with Write/Edit. It is no way to send: in a Bash command it does nothing, and where the owner has a file of sender rules a script does not run with it, committed or not; there a program has to be named in a `send-program` line (owner, 2026-12-31). On a computer without that file a committed, unchanged program with it runs. Place `GMAIL-SEND-OK: <reason of 10+ characters>` in a comment in the file. Spoke: plugins/gmail-commander/docs/gmail-send-guard.md.",
     },
     {
       markerNameTokenIncludingSuffix: "CLAUDE-MD-SIZE-OK",

@@ -33,6 +33,8 @@ import {
 } from "./lib/index.ts";
 import { vaultOf } from "./lib/route.ts";
 import { SignInError } from "./lib/sign-in-error.ts";
+import { addressesAsked } from "./lib/addresses.ts";
+import { SENDER_EXIT, SenderError, checkSenderRules, envelopeLines, judgeAsked } from "./lib/sender-rules.ts";
 import { ArgumentError, atMost, readArguments, type Flag } from "./lib/arguments.ts";
 import { approve } from "./lib/approval.ts";
 import type { SavedImage, SavedAttachment } from "./lib/types.ts";
@@ -153,6 +155,11 @@ COMMANDS:
                     and the lines that the .required file beside the standard list
                     names. Needs no account and asks nothing. It names lines by their
                     number, never an address. Exit 0 when it is good, else 1
+  check-sender --to <addresses> [--cc ...] [--bcc ...] [--from <address>]
+                    What the sender rules say about such a mail. No sign-in, no request
+  check-sender-rules <file>
+                    Check a file that is to become the sender rules. Faults are named
+                    by line number only
   exists --message-id <id> [--label <name>]...
                     Delivery probe for tests: how many messages carry this
                     Message-ID header, and which of INBOX, SPAM, TRASH, SENT and
@@ -183,7 +190,19 @@ OPTIONS:
   --attach          File path to attach (for draft/draft-update). Repeatable for
                     multiple attachments. MIME type guessed from extension.
   --reply-to        Message ID to reply to (for draft/draft-update)
+  --dry-run         Check everything and make no draft (for draft/draft-update)
   --message-id      RFC 822 Message-ID (for exists); local@domain, <> optional
+
+SENDER RULES:
+  ~/.claude/tools/mail-sender-rules.txt can say that every draft needs the owner's
+  confirmation of its sender. Then a draft without one ends with exit 9 and prints
+  the card to put to the owner; after the yes the same command makes the draft,
+  once. What Gmail stored is compared with it. The file can also say that mail to
+  certain people may only leave from certain domains. A draft to them, or in a conversation with
+  them, from another sender or from none ends with exit 9, and nothing is made.
+  Through Google's connection, which takes no sender, it always does. A file that
+  cannot be read refuses every draft. After a draft, From, To and Reply-To are
+  printed as Gmail stored them: name all three to whoever presses Send.
 
 PRIVATE ADDRESSES:
   A conversation that involves an address listed in
@@ -294,6 +313,7 @@ EXIT CODES:
     of a Workspace account, or of one that does not say it, end this way. For a
     Workspace account a person can write "lists_complete_until": "YYYY-MM-DD", once
     a test has shown that nothing is missing; it counts for at most 90 days.
+  9 refused by the sender rules, or the rules cannot be read: no draft was made
 
 ENVIRONMENT:
   GMAIL_OP_UUID     1Password item UUID for OAuth credentials (required)
@@ -359,8 +379,11 @@ const FLAGS: Record<string, Flag> = {
   attach: { value: "a file path", many: true },
   "reply-to": { value: "a message ID" },
   "message-id": { value: "a Message-ID" },
+  cc: { value: "the recipients in copy" },
+  bcc: { value: "the hidden recipients" },
+  "dry-run": {},
 };
-const DRAFT = ["to", "from", "subject", "body", "body-file", "attach", "reply-to"];
+const DRAFT = ["to", "from", "subject", "body", "body-file", "attach", "reply-to", "dry-run"];
 /** How many words follow a command, and which flags it uses beside --json and --help. Anything else would be ignored, so it is refused. */
 const COMMANDS: Record<string, { words: number; flags: string[] }> = {
   auth: { words: 0, flags: [] },
@@ -375,8 +398,22 @@ const COMMANDS: Record<string, { words: number; flags: string[] }> = {
   "draft-delete": { words: 1, flags: [] },
   "draft-update": { words: 1, flags: DRAFT },
   "check-list": { words: 1, flags: [] },
+  "check-sender-rules": { words: 1, flags: [] },
+  "check-sender": { words: 0, flags: ["from", "to", "cc", "bcc", "reply-to"] },
   exists: { words: 0, flags: ["message-id", "label"] },
 };
+
+const TRIED = "Dry run: every check passed, and no draft was made.";
+
+/** `check-sender`: what the sender rules say about a mail from and to these addresses. */
+function checkSender(values: ReturnType<typeof readArguments>): { good: boolean; says: string[] } {
+  const asked = (...names: string[]) => names.flatMap((n) => values.all(n).flatMap((v) => addressesAsked(`--${n}`, v)));
+  const recipients = asked("to", "cc", "bcc");
+  if (recipients.length === 0) throw new ArgumentError("check-sender needs --to, --cc or --bcc");
+  const said = judgeAsked(recipients, values.one("from") ? asked("from", "reply-to") : []);
+  if (said === "exception") return { good: false, says: ["Not allowed: a sender rule covers these recipients, and the sender is not at one of its domains. Only the owner can make an exception, on the card of the draft."] };
+  return { good: true, says: [said === "fits" ? "Allowed: a sender rule covers these recipients, and the sender is at one of its domains." : "No sender rule covers these recipients."] };
+}
 
 /** The command line, or an ArgumentError before anything is read or asked. */
 function commandLine(argv: string[]) {
@@ -409,6 +446,18 @@ async function main() {
   }
   const { command, args, values, maxResults, asJson } = line;
 
+  if (command === "check-sender-rules" || command === "check-sender") {
+    // Neither a sign-in nor the network: for the owner's file before it is put in place, and for agents before they write.
+    try {
+      const { good, says } = command === "check-sender-rules" ? checkSenderRules(args[0] ?? "") : checkSender(values);
+      if (asJson) printJson({ good, says });
+      else for (const line of says) (good ? console.log : console.error)(line);
+      process.exit(good ? 0 : command === "check-sender" ? SENDER_EXIT : 1);
+    } catch (e) {
+      console.error(e instanceof Error ? e.message : String(e));
+      process.exit(e instanceof SenderError ? e.exitCode : 1);
+    }
+  }
   if (command === "check-list") {
     // Before the list in place, the routes and the sign-in are looked at: it has to work when one of them is broken.
     if (!args[0]) {
@@ -435,6 +484,13 @@ async function main() {
     if (command === "exists" && !probeMessageId(values.one("message-id") ?? "")) {
       console.error("Error: exists needs --message-id <local@domain> (angle brackets optional)");
       process.exit(2);
+    }
+    // The sender rules on what was typed, before the sign-in. What counts is the same check at the last step before Gmail.
+    if (command === "draft" || command === "draft-update") {
+      const [to, from] = [values.one("to"), values.one("from")];
+      const recipients = to ? addressesAsked("--to", to) : [];
+      // The sender of a reply is found from the answered message; createDraft judges it then.
+      if (from || !values.has("reply-to")) judgeAsked(recipients, from ? addressesAsked("--from", from) : []);
     }
     const client = await createGmailClient();
 
@@ -560,13 +616,14 @@ async function main() {
           body,
           ...(replyTo ? { replyToMessageId: replyTo } : {}),
           ...(attachments && attachments.length > 0 ? { attachments } : {}),
+          ...(values.has("dry-run") ? { dryRun: true } : {}),
         });
 
         if (asJson) {
           printJson(result);
         } else {
-          console.log("Draft created successfully!");
-          console.log(`Draft ID: ${result.draftId}`);
+          console.log(values.has("dry-run") ? TRIED : "Draft created successfully!");
+          if (result.draftId) console.log(`Draft ID: ${result.draftId}`);
           if (result.threadId) {
             console.log(`Thread ID: ${result.threadId}`);
           }
@@ -574,7 +631,8 @@ async function main() {
             console.log(`From: ${result.fromAddress}${result.fromAutoDetected ? " (auto-detected from original email)" : ""}`);
           }
           for (const note of result.notes ?? []) console.log(note);
-          console.log(`\nOpen Gmail to review: https://mail.google.com/mail/u/0/#drafts`);
+          for (const line of result.envelope ? envelopeLines(result.envelope) : []) console.log(line);
+          if (result.draftId) console.log(`\nOpen Gmail to review: https://mail.google.com/mail/u/0/#drafts`);
         }
         break;
       }
@@ -638,12 +696,13 @@ async function main() {
           body,
           ...(replyTo ? { replyToMessageId: replyTo } : {}),
           ...(attachments && attachments.length > 0 ? { attachments } : {}),
+          ...(values.has("dry-run") ? { dryRun: true } : {}),
         });
 
         if (asJson) {
           printJson(result);
         } else {
-          console.log(mailboxOf(client) ? `Made a new draft: ${result.draftId}` : `Updated draft (old: ${draftId} → new: ${result.draftId})`);
+          console.log(values.has("dry-run") ? TRIED : mailboxOf(client) ? `Made a new draft: ${result.draftId}` : `Updated draft (old: ${draftId} → new: ${result.draftId})`);
           if (result.threadId) {
             console.log(`Thread ID: ${result.threadId}`);
           }
@@ -651,7 +710,8 @@ async function main() {
             console.log(`From: ${result.fromAddress}${result.fromAutoDetected ? " (auto-detected)" : ""}`);
           }
           for (const note of result.notes ?? []) console.log(note);
-          console.log(`\nOpen Gmail to review: https://mail.google.com/mail/u/0/#drafts`);
+          for (const line of result.envelope ? envelopeLines(result.envelope) : []) console.log(line);
+          if (result.draftId) console.log(`\nOpen Gmail to review: https://mail.google.com/mail/u/0/#drafts`);
         }
         break;
       }
@@ -667,7 +727,7 @@ async function main() {
       }
     }
   } catch (error) {
-    if (error instanceof PrivateMessageError || error instanceof UncheckedThreadError || error instanceof ClosedLabelsError || error instanceof ApprovalNeededError || error instanceof PrivateListError || error instanceof ProbeUsageError || error instanceof SignInError) {
+    if (error instanceof PrivateMessageError || error instanceof UncheckedThreadError || error instanceof ClosedLabelsError || error instanceof ApprovalNeededError || error instanceof PrivateListError || error instanceof ProbeUsageError || error instanceof SignInError || error instanceof SenderError) {
       console.error(error.message);
       process.exit(error.exitCode);
     }
