@@ -10,6 +10,8 @@ import { query } from "@anthropic-ai/claude-agent-sdk";
 import { Bot, InlineKeyboard } from "grammy";
 import type { BotState } from "./state.js";
 import { listInboxEmails, searchEmails, readEmail, fetchRecentEmails, listDrafts } from "./gmail-client.js";
+import { leftOutLine } from "./mail-filter.js";
+import { READ_ONLY_MESSAGE } from "./read-only.js";
 import { escapeHtml, formatEmailList, formatDigestHtml, formatEmailReadView } from "./telegram-format.js";
 import { chunkTelegramHtml } from "./telegram-chunk.js";
 import { parseTriageResponse, formatEmailsForTriage, isSkillContaminated, TRIAGE_SYSTEM_PROMPT, ANTI_SKILL_PREFIX } from "./triage.js";
@@ -23,9 +25,6 @@ export const BOT_COMMANDS = [
   { command: "inbox", description: "Show recent inbox emails" },
   { command: "search", description: "Search emails (Gmail query syntax)" },
   { command: "read", description: "Read email by ID" },
-  { command: "compose", description: "Compose a new email" },
-  { command: "reply", description: "Reply to an email" },
-  { command: "abort", description: "Cancel current compose/reply action" },
   { command: "drafts", description: "List draft emails" },
   { command: "digest", description: "Run email digest now" },
   { command: "status", description: "Bot status and stats" },
@@ -37,12 +36,12 @@ export const BOT_COMMANDS = [
  * Telegram limits callback_data to 64 bytes, so we can't embed full IDs.
  * Keyed by chatId:index, ephemeral (cleared on each list invocation).
  */
-const callbackLookup = new Map<string, { messageId: string; from: string; subject: string }>();
+const callbackLookup = new Map<string, { messageId: string }>();
 let callbackCounter = 0;
 
-function registerCallback(chatId: number, messageId: string, from: string, subject: string): string {
+function registerCallback(chatId: number, messageId: string): string {
   const key = `${chatId}:${++callbackCounter}`;
-  callbackLookup.set(key, { messageId, from, subject });
+  callbackLookup.set(key, { messageId });
   // Evict old entries
   if (callbackLookup.size > 200) {
     const first = callbackLookup.keys().next().value;
@@ -53,6 +52,13 @@ function registerCallback(chatId: number, messageId: string, from: string, subje
 
 export function getCallbackData(chatId: number, index: string) {
   return callbackLookup.get(`${chatId}:${index}`);
+}
+
+/** A list as the chat gets it. Mail that the filter left out is counted, and then an empty list is not called empty. */
+function formatListed(emails: Parameters<typeof formatEmailList>[0], from: object = emails): string {
+  const left = leftOutLine(from);
+  if (!left) return formatEmailList(emails);
+  return [...(emails.length > 0 ? [formatEmailList(emails)] : []), `<i>${escapeHtml(left)}</i>`].join("\n\n");
 }
 
 function formatUptime(startedAt: Date): string {
@@ -79,8 +85,7 @@ export async function setCommandMenu(bot: Bot): Promise<void> {
 export function registerCommands(
   bot: Bot,
   state: BotState,
-  authorizedChatId: number,
-  sessions?: Map<number, { type: string; step: string; messageId?: string; to?: string; from?: string; subject?: string; expiresAt: number }>
+  authorizedChatId: number
 ) {
   // Auth guard — only respond to authorized chat
   bot.use(async (ctx, next) => {
@@ -97,7 +102,7 @@ export function registerCommands(
     state.incrementCommands();
     const lines = BOT_COMMANDS.map((c) => `/${c.command} — ${c.description}`);
     await ctx.reply(
-      `<b>Gmail Commander</b>\n\n${lines.join("\n")}\n\n<i>Or just type a question — AI will help!</i>`,
+      `<b>Gmail Commander</b>\n\n${lines.join("\n")}\n\n<i>Or just type a question — AI will help!</i>\n\n${READ_ONLY_MESSAGE}`,
       { parse_mode: "HTML" }
     );
   });
@@ -113,7 +118,6 @@ export function registerCommands(
       `\u2022 Agent queries: ${state.agentQueries}\n` +
       `\u2022 Agent failed: ${state.agentFailed}\n` +
       `\u2022 Digests triggered: ${state.digestsTriggered}\n` +
-      `\u2022 Drafts created: ${state.draftsCreated}\n` +
       `\u2022 Uptime: ${formatUptime(state.startedAt)}`,
       { parse_mode: "HTML" }
     );
@@ -129,14 +133,14 @@ export function registerCommands(
 
     try {
       const emails = await listInboxEmails(Math.min(count, 50));
-      const formatted = formatEmailList(emails);
+      const formatted = formatListed(emails);
 
-      // Build inline keyboard with Read/Reply buttons
+      // Build inline keyboard with Read buttons
       const keyboard = new InlineKeyboard();
       for (let i = 0; i < Math.min(emails.length, 10); i++) {
         const email = emails[i]!;
-        const cbId = registerCallback(ctx.chat.id, email.id, email.from, email.subject);
-        keyboard.text(`Read #${i + 1}`, `read:${cbId}`).text(`Reply #${i + 1}`, `reply:${cbId}`).row();
+        const cbId = registerCallback(ctx.chat.id, email.id);
+        keyboard.text(`Read #${i + 1}`, `read:${cbId}`).row();
       }
 
       const chunks = chunkTelegramHtml(`<b>Inbox</b> (${emails.length} emails)\n\n${formatted}`, 4096);
@@ -186,13 +190,13 @@ export function registerCommands(
 
     try {
       const emails = await searchEmails(query);
-      const formatted = formatEmailList(emails);
+      const formatted = formatListed(emails);
 
       const keyboard = new InlineKeyboard();
       for (let i = 0; i < Math.min(emails.length, 10); i++) {
         const email = emails[i]!;
-        const cbId = registerCallback(ctx.chat.id, email.id, email.from, email.subject);
-        keyboard.text(`Read #${i + 1}`, `read:${cbId}`).text(`Reply #${i + 1}`, `reply:${cbId}`).row();
+        const cbId = registerCallback(ctx.chat.id, email.id);
+        keyboard.text(`Read #${i + 1}`, `read:${cbId}`).row();
       }
 
       const chunks = chunkTelegramHtml(
@@ -241,7 +245,6 @@ export function registerCommands(
       const content = await readEmail(messageId);
 
       const keyboard = new InlineKeyboard()
-        .text("Reply", `reply_direct:${messageId}`)
         .url("Open in Gmail", `https://mail.google.com/mail/u/0/#inbox/${messageId}`);
 
       const formatted = formatEmailReadView(content);
@@ -296,9 +299,12 @@ export function registerCommands(
     try {
       const emails = await fetchRecentEmails(hours);
 
+      const left = leftOutLine(emails);
+      const leftHtml = left ? `\n\n<i>${escapeHtml(left)}</i>` : "";
+
       if (emails.length === 0) {
         await ctx.api.editMessageText(ctx.chat.id, thinking.message_id,
-          `<b>Digest</b> (${hours}h window)\n\n<i>No emails found. Inbox is clean.</i>`,
+          `<b>Digest</b> (${hours}h window)\n\n${left ? "<i>Nothing to show.</i>" : "<i>No emails found. Inbox is clean.</i>"}${leftHtml}`,
           { parse_mode: "HTML" });
         auditLog("bot.digest_silent", { hours, reason: "no_emails" });
         return;
@@ -352,13 +358,13 @@ export function registerCommands(
 
       if (items.length === 0) {
         await ctx.api.editMessageText(ctx.chat.id, thinking.message_id,
-          `<b>Digest</b> (${hours}h window)\n\n<i>No significant emails among ${emails.length} checked. All clear.</i>`,
+          `<b>Digest</b> (${hours}h window)\n\n<i>No significant emails among ${emails.length} checked. All clear.</i>${leftHtml}`,
           { parse_mode: "HTML" });
         auditLog("bot.digest_silent", { hours, totalEmails: emails.length, reason: "no_significant" });
         return;
       }
 
-      const digestHtml = formatDigestHtml(items, emails.length);
+      const digestHtml = formatDigestHtml(items, emails.length) + leftHtml;
       const chunks = chunkTelegramHtml(digestHtml, 4096);
 
       await ctx.api.editMessageText(ctx.chat.id, thinking.message_id, chunks[0]!, {
@@ -390,72 +396,10 @@ export function registerCommands(
     }
   });
 
-  // /compose — start compose flow
-  bot.command("compose", async (ctx) => {
+  // Commands of an earlier version, typed by hand, in any spelling: one answer, and never a question for the model.
+  bot.hears(/^\s*\/(?:compose|reply|abort)/i, async (ctx) => {
     state.incrementCommands();
-    if (!sessions) {
-      await ctx.reply("<i>Compose not available. Use the AI: just type your message.</i>", { parse_mode: "HTML" });
-      return;
-    }
-    const PENDING_TTL_MS = 5 * 60 * 1000;
-
-    sessions.set(ctx.chat.id, {
-      type: "compose",
-      step: "to",
-      expiresAt: Date.now() + PENDING_TTL_MS,
-    });
-
-    await ctx.reply(
-      `<b>Compose New Email</b>\n\n<i>To (email address):</i>`,
-      { parse_mode: "HTML" }
-    );
-    auditLog("bot.compose_start");
-  });
-
-  // /reply <message_id> — start reply flow
-  bot.command("reply", async (ctx) => {
-    state.incrementCommands();
-    const messageId = (ctx.message?.text || "").replace(/^\/reply\s*/, "").trim();
-
-    if (!messageId) {
-      await ctx.reply(
-        `<b>Usage</b>: /reply &lt;message_id&gt;\n\nGet message IDs from /inbox or /search, or use the Reply button.`,
-        { parse_mode: "HTML" }
-      );
-      return;
-    }
-
-    if (!sessions) {
-      await ctx.reply("<i>Reply not available. Use the AI: just type your message.</i>", { parse_mode: "HTML" });
-      return;
-    }
-    const PENDING_TTL_MS = 5 * 60 * 1000;
-
-    sessions.set(ctx.chat.id, {
-      type: "reply",
-      step: "body",
-      messageId,
-      expiresAt: Date.now() + PENDING_TTL_MS,
-    });
-
-    await ctx.reply(
-      `<b>Replying to</b>: <code>${escapeHtml(messageId)}</code>\n\n<i>Type your reply message:</i>`,
-      { parse_mode: "HTML" }
-    );
-    auditLog("bot.reply_start", { messageId });
-  });
-
-  // /abort — cancel current compose/reply session
-  bot.command("abort", async (ctx) => {
-    state.incrementCommands();
-    if (sessions?.has(ctx.chat.id)) {
-      sessions.delete(ctx.chat.id);
-      await ctx.reply("<i>Action cancelled.</i>", { parse_mode: "HTML" });
-      auditLog("bot.abort", { hadSession: true });
-    } else {
-      await ctx.reply("<i>Nothing to cancel.</i>", { parse_mode: "HTML" });
-      auditLog("bot.abort", { hadSession: false });
-    }
+    await ctx.reply(READ_ONLY_MESSAGE);
   });
 
   // /drafts — list draft emails
@@ -478,12 +422,12 @@ export function registerCommands(
         date: d.date,
         snippet: d.snippet,
       }));
-      const formatted = formatEmailList(asEmails);
+      const formatted = formatListed(asEmails, drafts);
 
       const keyboard = new InlineKeyboard();
       for (let i = 0; i < Math.min(asEmails.length, 10); i++) {
         const draft = asEmails[i]!;
-        const cbId = registerCallback(ctx.chat.id, draft.id, draft.from, draft.subject);
+        const cbId = registerCallback(ctx.chat.id, draft.id);
         keyboard.text(`Read #${i + 1}`, `read:${cbId}`).row();
       }
 

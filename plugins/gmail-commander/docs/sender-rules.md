@@ -136,7 +136,7 @@ What no confirmation can change is refused before the owner is asked: a sender o
 
 **The strongest form** is `confirm-key`: then only a record counts that the owner's key has signed, and `confirm-draft.ts sign <card.json>` shows the card in a terminal and asks for the touch. The touch takes the place of the card, so it is still one step; for a sender against a rule the owner also types its address. The key has to be one that asks for a touch each time, such as a Secure Enclave key in Secretive with "require authentication", and one that is used for nothing else. The code cannot see that setting. What stays open then: a touch given without reading, and a changed rules file.
 
-**Programs without this card.** Of the programs above only Claude Code hands an answer to a hook. Codex, Gemini, ZCode, Copilot, Pi and the Telegram bot can make a draft only when a record is there already, from a Claude Code session or with `confirm-key`. The answer to an item in Orca's bot list makes no record either: Orca's command line does not say who gave it.
+**Programs without this card.** Of the programs above only Claude Code hands an answer to a hook. The Telegram bot makes no drafts at all (`scripts/lib/read-only.ts`). Codex, Gemini, ZCode, Copilot and Pi can make a draft only when a record is there already, from a Claude Code session or with `confirm-key`. The answer to an item in Orca's bot list makes no record either: Orca's command line does not say who gave it.
 
 ## Tests
 

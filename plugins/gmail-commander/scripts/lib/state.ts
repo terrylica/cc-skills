@@ -17,7 +17,6 @@ export interface BotState {
   agentQueries: number;
   agentFailed: number;
   digestsTriggered: number;
-  draftsCreated: number;
 
   save(): void;
   incrementMessages(): void;
@@ -25,7 +24,6 @@ export interface BotState {
   incrementAgentQueries(): void;
   incrementAgentFailed(): void;
   incrementDigests(): void;
-  incrementDrafts(): void;
 }
 
 let stateFilePath: string | undefined;
@@ -55,7 +53,6 @@ export function loadBotState(): BotState {
     agentQueries: 0,
     agentFailed: 0,
     digestsTriggered: 0,
-    draftsCreated: 0,
   };
 
   if (existsSync(file)) {
@@ -74,7 +71,6 @@ export function loadBotState(): BotState {
     agentQueries: (data.agentQueries as number) ?? 0,
     agentFailed: (data.agentFailed as number) ?? 0,
     digestsTriggered: (data.digestsTriggered as number) ?? 0,
-    draftsCreated: (data.draftsCreated as number) ?? 0,
 
     save() {
       try {
@@ -88,7 +84,6 @@ export function loadBotState(): BotState {
             agentQueries: this.agentQueries,
             agentFailed: this.agentFailed,
             digestsTriggered: this.digestsTriggered,
-            draftsCreated: this.draftsCreated,
           },
           null,
           2
@@ -104,7 +99,6 @@ export function loadBotState(): BotState {
     incrementAgentQueries() { this.agentQueries++; },
     incrementAgentFailed() { this.agentFailed++; },
     incrementDigests() { this.digestsTriggered++; },
-    incrementDrafts() { this.draftsCreated++; },
   };
 
   return state;
