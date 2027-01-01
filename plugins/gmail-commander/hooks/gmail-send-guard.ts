@@ -32,9 +32,9 @@
  *      scripts/gmail-accounts.ts (which mailbox each token owns, its send-as aliases, its expiry).
  *
  * The marker shown at the top of this header comment, with a colon and a reason of at least 10 characters, is no way to
- * send. It only says that a file holds such a call, as tests and mail programs do: the file may then be written, and a
- * program may run when it is committed and unchanged. In a command it does nothing, and a script written for one occasion
- * does not run with it (owner, 2026-12-31: an agent could pass by writing the marker itself).
+ * send. It only says that a file holds such a call, as tests and mail programs do: the file may then be written. To run, a
+ * program has to be named by the owner in a `send-program` line of the private rules file (docs/sender-rules.md); neither
+ * the marker nor a commit does that (owner, 2026-12-31: an agent could do both itself).
  *
  * Not a containment boundary. It catches the shapes agents actually write; obfuscated code (split
  * strings, base64) passes. Fails open on unparseable input, because a wedged session costs more than
@@ -44,7 +44,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, resolve } from "node:path";
-import { isCommitted } from "./lib/committed-program.ts";
+import { isNamedHere } from "./lib/named-program.ts";
 
 // ── Detection patterns ────────────────────────────────────────────────────────
 
@@ -415,15 +415,15 @@ export function classifyBash(cmd: string, cwd: string): Verdict {
   for (const script of executedScripts(cmd, cwd)) {
     const src = readSmallFile(script);
     if (src === undefined) continue;
-    // The marker never lets a one-off script run: an agent could write it itself (owner, 2026-12-31).
-    if (ESCAPE_RE.test(src) && isCommitted(script)) continue;
-    if (textSendsGmail(src)) {
+    // Neither the marker nor a commit lets a script run: an agent could do both itself (owner, 2026-12-31).
+    const named = isNamedHere(script);
+    if (!named && textSendsGmail(src)) {
       return {
         deny: true,
         reason: `BLOCKED (gmail-send-guard): ${script} calls the Gmail send API directly (found by reading the script; the command line names no endpoint).\n\n${SEND_ADVICE}`,
       };
     }
-    if (TOKEN_DIR_RE.test(src) && !SANCTIONED_SCRIPT_RE.test(script)) {
+    if (TOKEN_DIR_RE.test(src) && !named && !SANCTIONED_SCRIPT_RE.test(script)) {
       return {
         deny: true,
         reason: `BLOCKED (gmail-send-guard): ${script} reads the cached Gmail OAuth tokens and is not one of this plugin's own scripts.\n\n${TOKEN_ADVICE}`,

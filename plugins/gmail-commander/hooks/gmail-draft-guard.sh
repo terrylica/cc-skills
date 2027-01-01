@@ -148,8 +148,8 @@ try: print(json.load(sys.stdin).get("tool_input",{}).get("command",""))
 except Exception: print("")' 2>/dev/null || true)
 
 [ -z "$CMD" ] && exit 0
-# GMAIL_DRAFT_ADHOC_OK=1 is for a local build of the builder (LAYER 4) and for a program that is committed and unchanged
-# (LAYER 5). It opens no raw write to the drafts API: an agent could write it itself (owner, 2026-12-31).
+# GMAIL_DRAFT_ADHOC_OK=1 is for a local build of the builder (LAYER 4) alone. It opens no raw write to the drafts API: an
+# agent could write it itself (owner, 2026-12-31).
 ADHOC=""
 case "$CMD" in *GMAIL_DRAFT_ADHOC_OK=1*) ADHOC=1 ;; esac
 case "$CMD" in
@@ -257,14 +257,14 @@ if grep -qE "$INTERPRETER_RE" <<<"$CMD" || grep -qE "$DIRECT_EXEC_RE" <<<"$CMD";
         *) continue ;;
       esac
       [ -f "$tok" ] || continue
-      if [[ -n "$ADHOC" ]] && git -C "$(dirname "$tok")" ls-files --error-unmatch -- "$(basename "$tok")" >/dev/null 2>&1 \
-        && git -C "$(dirname "$tok")" diff --quiet HEAD -- "$(basename "$tok")" 2>/dev/null; then
-        continue
-      fi
       # Endpoint AND a write verb in the same file. Inside a script a bare "POST" is a method, not
       # prose, so the looser test that was wrong for one-liners is right here.
       if grep -qE "$ENDPOINT_RE" "$tok" 2>/dev/null \
          && { grep -qiE "$METHOD_RE" "$tok" 2>/dev/null || grep -qE "$IMPLICIT_POST_RE" "$tok" 2>/dev/null; }; then
+        # A program that the owner named in a send-program line of the private rules file may run; a commit opens nothing.
+        if command -v bun >/dev/null 2>&1 && bun "$(dirname "${BASH_SOURCE[0]}")/lib/named-program.ts" "$tok" >/dev/null 2>&1; then
+          continue
+        fi
         printf 'BLOCKED: %s writes to the Gmail drafts API directly.\n\n' "$tok" >&2
         emit_adhoc_block_message
         cat >&2 <<'MSG'

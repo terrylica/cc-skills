@@ -21,6 +21,8 @@ async function sign(path: string): Promise<void> {
   if (!fields) throw new SenderError("REFUSED: this is not the card of a draft.");
   if (!process.stdin.isTTY || !process.stdout.isTTY) throw new SenderError("This step is the owner's, in a terminal. Nothing was signed.");
   console.log(`${cardText(fields).replace(/[^\P{C}\n]/gu, "\uFFFD")}\n\nThe touch confirms exactly this draft, once, for ${VALID_MINUTES} minutes. Ctrl-C stops it.`);
+  // A touch can be a habit, like a yes. For a sender against a rule the owner writes the address as well.
+  if (fields.outside.length > 0 && prompt(`\nTHE SENDER IS NOT ALLOWED FOR THIS MAIL. To make an exception, type its address:`)?.trim().toLowerCase() !== fields.from.address) throw new SenderError("Nothing was signed.");
   const dir = mkdtempSync(join(tmpdir(), "confirm-draft-"));
   try {
     const payload = payloadFor(fields);

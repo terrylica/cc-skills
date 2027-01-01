@@ -144,17 +144,27 @@ describe("Bash: send calls", () => {
         `curl -X POST ${SEND_URL} -d @m.json # ${["GMAIL", "SEND", "OK"].join("-")}: short`,
       ),
     ).toBe(true));
-  test("the marker in a one-off script opens nothing; in a committed, unchanged one it does", () => {
+  test("neither the marker nor a commit lets a script run; a send-program line of the owner does", () => {
     const script = join(dir, "escaped.ts");
     const git = (...a: string[]) => Bun.spawnSync(["git", "-C", dir, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "core.hooksPath=/dev/null", ...a]);
     expect(bash(`bun ${script}`)).toBe(true);
     git("init", "-q");
     git("add", "escaped.ts");
-    expect(bash(`bun ${script}`)).toBe(true);
     git("commit", "-qm", "x");
-    expect(bash(`bun ${script}`)).toBe(false);
-    writeFileSync(script, `${readFileSync(script, "utf8")}\n// changed`);
     expect(bash(`bun ${script}`)).toBe(true);
+    const rules = join(dir, "sender-rules.txt");
+    const before = process.env.GMAIL_SENDER_RULES_FILE;
+    process.env.GMAIL_SENDER_RULES_FILE = rules;
+    try {
+      const sha = new Bun.CryptoHasher("sha256").update(readFileSync(script)).digest("hex");
+      for (const [line, refused] of [["no-sending", true], [`no-sending\nsend-program ${join(dir, "other.ts")}`, true], [`no-sending\nsend-program ${script}`, false], [`no-sending\nsend-program ${script} sha256:${sha}`, false], [`no-sending\nsend-program ${script} sha256:${"0".repeat(64)}`, true], ["nonsense", true]] as const) {
+        writeFileSync(rules, `${line}\n`);
+        expect([line, bash(`bun ${script}`)]).toEqual([line, refused]);
+      }
+    } finally {
+      if (before === undefined) delete process.env.GMAIL_SENDER_RULES_FILE;
+      else process.env.GMAIL_SENDER_RULES_FILE = before;
+    }
   });
   test("read-only script", () =>
     expect(bash(`bun ${join(dir, "reader.ts")}`)).toBe(false));

@@ -575,7 +575,7 @@ export const MARKETPLACE_WIDE_ESCAPE_HATCH_PRODUCER_MARKER_CANONICAL_REGISTRY: R
       windowSemanticsModeDeclaredAtConsumerCallSite: "FILE_WIDE",
       minimumReasonCharacterCountRequiredAfterColonOrZeroForOptional: 10,
       humanReadableEscapeHatchDescriptionForOperatorDocumentation:
-        "Mark source code that holds a direct call to the Gmail send endpoints, such as a test or a mail program: the file may then be written with Write/Edit, and the program may run when it is committed to git and unchanged. It is no way to send: in a Bash command it does nothing, and a script written for one occasion does not run with it (owner, 2026-12-31). Place `GMAIL-SEND-OK: <reason of 10+ characters>` in a comment in the file. Spoke: plugins/gmail-commander/docs/gmail-send-guard.md.",
+        "Mark source code that holds a direct call to the Gmail send endpoints, such as a test or a mail program: the file may then be written with Write/Edit. It is no way to send: in a Bash command it does nothing, and a script does not run with it, committed or not. To run, a program has to be named by the owner in a `send-program` line of the private sender rules (owner, 2026-12-31). Place `GMAIL-SEND-OK: <reason of 10+ characters>` in a comment in the file. Spoke: plugins/gmail-commander/docs/gmail-send-guard.md.",
     },
     {
       markerNameTokenIncludingSuffix: "CLAUDE-MD-SIZE-OK",

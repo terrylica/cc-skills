@@ -23,6 +23,11 @@ const bash = async (command: string) => (await check({ tool: "Bash", input: { co
 const tool = async (name: string, input: Record<string, unknown>) => (await check({ tool: name, input, cwd: dir }, rules)).deny;
 const raw = (head: string) => Buffer.from(`${head}\r\nSubject: s\r\n\r\nhello there`).toString("base64url");
 
+// What `$(cc-plugin-root gmail-commander)` means is read from Claude Code's record of installed plugins: here this checkout.
+const CONFIG = mkdtempSync(join(tmpdir(), "sender-guard-config-"));
+mkdirSync(join(CONFIG, "plugins"));
+writeFileSync(join(CONFIG, "plugins/installed_plugins.json"), JSON.stringify({ plugins: { "gmail-commander@cc-skills": [{ installPath: join(import.meta.dir, "..") }] } }));
+process.env.CLAUDE_CONFIG_DIR = CONFIG;
 const DRAFT = 'bun "$(cc-plugin-root gmail-commander)/scripts/gmail-draft.ts" --account a --body b.md';
 const CLI = '"$(cc-plugin-root gmail-commander)/scripts/gmail-cli/gmail"';
 const PY = (from: string, to: string) => `import smtplib\nfrom email.mime.text import MIMEText\nm = MIMEText("hi")\nm["From"] = "${from}"\nm["To"] = "${to}"\nsmtplib.SMTP("localhost").send_message(m)\n`;

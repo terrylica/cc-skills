@@ -99,10 +99,11 @@ bun $HOME/.claude/plugins/marketplaces/cc-skills/plugins/gmail-commander/scripts
 
 ## Sender rules: who may write to certain people
 
-`~/.claude/tools/mail-sender-rules.txt` (private) can say three things. **Nothing sends** (`no-sending`): no agent, tool or script sends mail to anybody; the owner presses Send. **Every draft needs the owner's confirmation of its sender** (`confirm-drafts`). **Mail to certain people leaves only from certain domains.** The mail tool refuses with **exit 9**; the hook `mail-sender-guard.ts` refuses the other ways, in every agent program that starts it.
+`~/.claude/tools/mail-sender-rules.txt` (private) can say three things. **Agents do not send** (`no-sending`): the owner presses Send. **Every draft needs the owner's confirmation of its sender** (`confirm-drafts`). **Mail to certain people leaves only from certain domains.** The mail tool refuses with **exit 9**; the hook `mail-sender-guard.ts` refuses the other ways that it knows, in every agent program that starts it. It is a guard against mistakes, not a lock.
 
-- **The card:** a draft without confirmation is refused, and the refusal prints a card. Put it to the owner with AskUserQuestion, unchanged and in full, then run the same command again. It is good for one draft and 30 minutes. Never write a record, never fill in the answer, never take another yes for it.
-
+- **The card:** a draft without confirmation is refused, and the refusal prints a card. Put it to the owner with AskUserQuestion, unchanged and in full, then run the same command again. It is good for one draft and 30 minutes. Never write a record, never fill in the answer, never change a word or the order of the answers, never take another yes for it.
+- **WRONG SENDER** on the card or in the refusal: take the allowed sender that it names. Only the owner makes an exception, by its own answer, which stands last.
+- **Programs that may send** stand in `send-program` lines of that file, written by the owner. That a script is committed, or has a marker, opens nothing.
 - **A refusal is final:** never use another mailbox, sender, tool or wording to get round it. If no allowed address can send the mail, ask the owner. For one single mail the owner can confirm another sender, on the card, but none of the never list.
 - **Before Send:** every card or message that asks the owner to press Send names From, To and Reply-To in full, as the tool prints them after the draft. The tool compares what Gmail stored with what was confirmed; a difference is a failure, never a detail.
 - **About these people, but to somebody else:** no program can see that. Use an allowed sender there too.
@@ -173,8 +174,8 @@ Gotcha the builder also absorbs: Gmail's `drafts.update` rejects with `400 Messa
 | `gmail-draft-guard.sh`       | PreToolUse (Bash)                                     | Blocks ad-hoc drafts-API writes; drafts go through `gmail-draft.ts` |
 | `gmail-mojibake-detector.sh` | PreToolUse (Bash)                                     | Blocks drafts whose Subject or body carries UTF-8-as-Latin-1 bytes  |
 | `gmail-send-guard.ts`        | PreToolUse (Bash, Write, Edit, MultiEdit, Read, Grep) | Denies direct Gmail sends and raw reads of the cached OAuth tokens  |
-| `mail-sender-guard.ts`       | PreToolUse (Bash, Write, Edit, AskUserQuestion, MCP)  | Refuses all sending, drafts outside the mail tool, and senders against the rules |
-| `draft-confirmation-card.ts` | PostToolUse (AskUserQuestion)                         | Turns the owner's yes on a draft card into a single-use record       |
+| `mail-sender-guard.ts`       | PreToolUse (Bash, Write, Edit, AskUserQuestion, MCP)  | Refuses the ways to send that it knows, drafts past the mail tool, and senders against the rules |
+| `draft-confirmation-card.ts` | PostToolUse (AskUserQuestion)                         | Turns the owner's answer on a draft card into a single-use record    |
 
 ## Conventions
 

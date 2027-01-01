@@ -34,7 +34,7 @@ import {
 import { vaultOf } from "./lib/route.ts";
 import { SignInError } from "./lib/sign-in-error.ts";
 import { addressesAsked } from "./lib/addresses.ts";
-import { SenderError, checkSenderRules, envelopeLines, judgeAsked } from "./lib/sender-rules.ts";
+import { SENDER_EXIT, SenderError, checkSenderRules, envelopeLines, judgeAsked } from "./lib/sender-rules.ts";
 import { ArgumentError, atMost, readArguments, type Flag } from "./lib/arguments.ts";
 import { approve } from "./lib/approval.ts";
 import type { SavedImage, SavedAttachment } from "./lib/types.ts";
@@ -410,8 +410,9 @@ function checkSender(values: ReturnType<typeof readArguments>): { good: boolean;
   const asked = (...names: string[]) => names.flatMap((n) => values.all(n).flatMap((v) => addressesAsked(`--${n}`, v)));
   const recipients = asked("to", "cc", "bcc");
   if (recipients.length === 0) throw new ArgumentError("check-sender needs --to, --cc or --bcc");
-  const covered = judgeAsked(recipients, values.one("from") ? asked("from", "reply-to") : []);
-  return { good: true, says: [covered ? "Allowed: a sender rule covers these recipients, and the sender is at one of its domains." : "No sender rule covers these recipients."] };
+  const said = judgeAsked(recipients, values.one("from") ? asked("from", "reply-to") : []);
+  if (said === "exception") return { good: false, says: ["Not allowed: a sender rule covers these recipients, and the sender is not at one of its domains. Only the owner can make an exception, on the card of the draft."] };
+  return { good: true, says: [said === "fits" ? "Allowed: a sender rule covers these recipients, and the sender is at one of its domains." : "No sender rule covers these recipients."] };
 }
 
 /** The command line, or an ArgumentError before anything is read or asked. */
@@ -451,7 +452,7 @@ async function main() {
       const { good, says } = command === "check-sender-rules" ? checkSenderRules(args[0] ?? "") : checkSender(values);
       if (asJson) printJson({ good, says });
       else for (const line of says) (good ? console.log : console.error)(line);
-      process.exit(good ? 0 : 1);
+      process.exit(good ? 0 : command === "check-sender" ? SENDER_EXIT : 1);
     } catch (e) {
       console.error(e instanceof Error ? e.message : String(e));
       process.exit(e instanceof SenderError ? e.exitCode : 1);

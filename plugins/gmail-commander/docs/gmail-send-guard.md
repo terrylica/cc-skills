@@ -43,7 +43,7 @@ For each cached token it prints the mailbox the token actually owns, the access-
 
 ## The marker, and why it is no escape
 
-The marker `GMAIL-SEND` followed by `-OK`, a colon and a reason of at least ten characters says that a file holds such a call, as a test or a mail program does. With it in a comment the file may be written, and a program may run when it is committed to git and unchanged. In a command it does nothing, and a script written for one occasion does not run with it. Until 2026-12-31 it did both, and an agent passed by writing it itself. A shorter reason is ignored, and so is a documentation placeholder. There is none for Read and Grep on the token directory.
+The marker `GMAIL-SEND` followed by `-OK`, a colon and a reason of at least ten characters says that a file holds such a call, as a test or a mail program does. With it in a comment the file may be written, and that is all. In a command it does nothing, and a script does not run with it, committed to git or not. Until 2026-12-31 it did both, and an agent passed by writing it itself. To run, a program has to stand in a `send-program` line of the owner's private file ([sender-rules.md](./sender-rules.md)). A shorter reason is ignored, and so is a documentation placeholder. There is none for Read and Grep on the token directory.
 
 The marker is written in two parts on this page so that copying a sentence from it does not paste a working one.
 
@@ -55,7 +55,7 @@ This is a guard against the shapes agents actually write, not a containment boun
 
 - Obfuscated code passes: an endpoint assembled from string fragments, base64, or a URL read from a config file.
 - A token path that reaches a reader through a variable set in an earlier Bash call is invisible.
-- A script that is executed indirectly (sourced by another script, run by a task runner) is not read.
+- A script that is executed indirectly (sourced by another script, run by a task runner) is not read. `mail-sender-guard.ts` reads scripts that start others, not task runners.
 - It fails open on input it cannot parse.
 
 The real backstop is the account itself: set each mailbox's default send-as alias to the identity that should appear when nothing else is specified.

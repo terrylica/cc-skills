@@ -3,8 +3,12 @@
 # While a line below still says REPLACE-ME, every draft is refused. Check a copy first:
 #   gmail check-sender-rules <file>
 
-# No agent, tool or script sends mail to anybody. Only the owner presses Send.
+# Agents do not send: the guard refuses the ways to send that it knows, to anybody. Only the owner presses Send.
 no-sending
+
+# Programs of yours that may send or draft by themselves, each by its full path. Empty by default. With the hash only this
+# very content counts (shasum -a 256 <file>); without it also what somebody changes in the file later.
+# send-program /path/to/program.ts sha256:<64 digits>
 
 # Every draft needs the owner's confirmation of its sender, to whomever it goes.
 confirm-drafts

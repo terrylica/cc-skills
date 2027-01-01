@@ -6,8 +6,9 @@
  * everything else is refused, a sender that is missing or cannot be read included. Nothing falls back to a default.
  *
  * WHERE IT HOLDS. `judgeSenders` is the one decision. It is asked at the last step before Google on every way that this
- * plugin has (`guardedGmail` for the CLI and the scripts, `McpMailbox.writeDraft` for Google's connection), and by
- * `hooks/mail-sender-guard.ts` for what agents start in other ways. Never decide it anywhere else.
+ * plugin has (`guardedGmail` for the CLI and the scripts, `McpMailbox.writeDraft` for Google's connection). For what agents
+ * start in other ways `hooks/mail-sender-guard.ts` asks it, as far as that guard can read the call. Never decide it
+ * anywhere else.
  *
  * THE FILE: ~/.claude/tools/mail-sender-rules.txt (docs/sender-rules.md, with a template). Lines:
  *   rule <name>                     begins a rule; the lines below belong to it
@@ -17,8 +18,9 @@
  *   never-sender me@example.org     never sends to the people of this rule, also not with the owner's confirmation; an
  *                                   address or a whole domain
  * and for the whole file, wherever they stand:
- *   no-sending                      no agent sends any mail to anybody; the owner sends drafts (the guard)
- *   confirm-drafts                  every draft needs the owner's confirmation of its sender (draft-confirmation.ts)
+ *   no-sending                      the guard refuses every way to send that it knows, to anybody
+ *   confirm-drafts                  the mail tool makes no draft without the owner's confirmation (draft-confirmation.ts)
+ *   send-program /path/to/program [sha256:<64 digits>]   the guard lets this one program run although it can send or draft
  *   confirm-key ecdsa-sha2-nistp256 AAAA...   only confirmations signed by this key count
  * GMAIL_SENDER_RULES_FILE names a second file that counts beside it, for a deployment. No variable switches the first off.
  *
@@ -33,7 +35,7 @@
  */
 import { readFileSync } from "node:fs";
 import { mailboxes } from "./addresses.ts";
-import { cardFor, confirmationFor, differences, fieldsOf, type Confirmation, type Fields } from "./draft-confirmation.ts";
+import { cardFor, confirmationFor, contentOf, fieldsOf, headerDifferences, type Confirmation, type Fields, type HeaderFields, type Outside } from "./draft-confirmation.ts";
 import { headerOf, readMime, type MimeMessage } from "./mime.ts";
 import { BARE_ADDRESS, decodeEncodedWords, isListed, listOf, type Header, type PrivateAddresses } from "./private-addresses.ts";
 import { nothingAt, standardFile } from "./standard-folder.ts";
@@ -63,8 +65,10 @@ export interface SenderRules {
   noSending: boolean;
   confirm: boolean;
   confirmKeys: string[];
+  /** Programs that the owner allows to send, by path and, when given, by content. */
+  programs: Array<{ path: string; sha256?: string | undefined }>;
 }
-export const NO_RULES: SenderRules = { rules: [], noSending: false, confirm: false, confirmKeys: [] };
+export const NO_RULES: SenderRules = { rules: [], noSending: false, confirm: false, confirmKeys: [], programs: [] };
 
 const DOMAIN = /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9][a-z0-9-]{0,61}[a-z0-9]$/;
 const KEY = /^(?:ecdsa-sha2-nistp(?:256|384|521)|ssh-ed25519|sk-[a-z0-9@.-]+) [A-Za-z0-9+/]+=*$/;
@@ -74,7 +78,7 @@ const comparable = (text: string) => linesOf(text).map((l) => l.trim().replace(/
 
 /** What is wrong with the text of a rules file, by line number, and the rules it gives. */
 export function parseSenderRules(text: string): { rules: SenderRules; faults: string[] } {
-  const rules: SenderRules = { ...NO_RULES, rules: [], confirmKeys: [] };
+  const rules: SenderRules = { ...NO_RULES, rules: [], confirmKeys: [], programs: [] };
   const faults: string[] = [];
   const addresses = new Map<SenderRule, string[]>();
   linesOf(text).forEach((raw, i) => {
@@ -85,6 +89,10 @@ export function parseSenderRules(text: string): { rules: SenderRules; faults: st
     const lower = value.toLowerCase();
     if (word === "no-sending" || word === "confirm-drafts") return value ? fault("has something behind a word that stands alone") : void (rules[word === "no-sending" ? "noSending" : "confirm"] = true);
     if (word === "confirm-key") return KEY.test(value) ? void rules.confirmKeys.push(value) : fault("is not one public key (type and key, no comment)");
+    if (word === "send-program") {
+      const [, path = "", sha256] = /^((?:\/|~\/).*?)(?:\s+sha256:([0-9a-f]{64}))?$/.exec(value) ?? [];
+      return path && !/[*?]|\/\.\.?(?:\/|$)|\/$|\ssha256:/.test(path) ? void rules.programs.push({ path, sha256 }) : fault("is not one program by its full path, with at most sha256:<64 digits> behind it");
+    }
     if (word === "rule") {
       if (!/^[a-z0-9][a-z0-9-]*$/.test(lower) || rules.rules.some((r) => r.name === lower)) return fault("does not begin a rule with a name of its own (small letters, digits, dashes)");
       const rule: SenderRule = { name: lower, senders: [], domains: [], addresses: listOf([]), never: [] };
@@ -143,7 +151,7 @@ function loadOne(path: string, mustExist: boolean): SenderRules | null {
 export function loadSenderRules({ mustExist = false } = {}): SenderRules | null {
   const named = process.env[SENDER_RULES_ENV];
   const files = [loadOne(standardFile(SENDER_RULES_FILE), mustExist && !named), named ? loadOne(named, true) : null].filter((r) => r !== null);
-  return files.length === 0 ? null : { rules: files.flatMap((r) => r.rules), noSending: files.some((r) => r.noSending), confirm: files.some((r) => r.confirm), confirmKeys: files.flatMap((r) => r.confirmKeys) };
+  return files.length === 0 ? null : { rules: files.flatMap((r) => r.rules), noSending: files.some((r) => r.noSending), confirm: files.some((r) => r.confirm), confirmKeys: files.flatMap((r) => r.confirmKeys), programs: files.flatMap((r) => r.programs) };
 }
 
 /** Checks a file before it is put in place. Names lines by their number only. */
@@ -161,8 +169,9 @@ export function checkSenderRules(path: string): { good: boolean; says: string[] 
     good: true,
     says: [
       ...rules.rules.map((r) => `Rule ${r.name}: ${count(r.senders.length, "sender domain")}, ${count(r.domains.length, "recipient domain")}, ${count(r.addresses.entries.length, "recipient address").replace("addresss", "addresses")}, ${r.never.length} on the never list.`),
-      rules.noSending ? "Sending: refused, for everybody." : "Sending: not refused (no no-sending line).",
+      rules.noSending ? "Sending: the guard refuses it, to everybody." : "Sending: not refused (no no-sending line).",
       rules.confirm ? `Drafts: each needs the owner's confirmation${rules.confirmKeys.length > 0 ? ", signed by a key of this file" : ", by the card"}.` : "Drafts: no confirmation needed (no confirm-drafts line).",
+      `Programs that may send: ${rules.programs.length}.`,
     ],
   };
 }
@@ -204,6 +213,12 @@ export function judgeSenders(rules: SenderRules, { recipients, senders, conversa
   return undefined;
 }
 
+/** The rules that this sender does not fit, with the covered people because of whom they count. */
+export const outsideOf = (rules: SenderRules, sender: string, recipients: readonly string[], conversation: readonly string[]): Outside[] =>
+  rules.rules
+    .map((rule) => ({ rule: rule.name, who: [...new Set([...recipients, ...conversation].filter((a) => coveredBy(rule, a)).map((a) => a.toLowerCase()))].sort(), allowed: rule.senders }))
+    .filter((o) => o.who.length > 0 && !o.allowed.includes(domainOf(sender)));
+
 // ── a MIME message ────────────────────────────────────────────────────────────
 
 const RECIPIENTS = ["to", "cc", "bcc", "resent-to", "resent-cc", "resent-bcc"];
@@ -236,10 +251,22 @@ export function peopleIn(messages: ReadonlyArray<{ headers: readonly Header[]; h
     if (!named("From") || (hidden && !named("To", "Cc", "Bcc"))) throw new SenderError("REFUSED: it cannot be read who takes part in the conversation, so the sender rules cannot be applied. No draft was made.");
     // What cannot be read as an address is searched as text, so that a strange old header hides nobody and stops nothing.
     const all = headers.filter((h) => [...RECIPIENTS, ...SENDERS, "delivered-to"].includes((h.name ?? "").toLowerCase()));
-    return all.flatMap((h) => [...mailboxes(h.value ?? "").addresses, ...(decodeEncodedWords(h.value ?? "").match(/[^\s<>(),;:"']+@[^\s<>(),;:"']+/g) ?? [])]);
+    return all.flatMap((h) => [...mailboxes(h.value ?? "").addresses, ...(decodeEncodedWords(h.value ?? "").match(/[^\s<>(),;:"']{1,64}@[^\s<>(),;:"']+/g) ?? [])]);
   });
 }
 export const CONVERSATION_HEADERS = ["From", "Sender", "Reply-To", "To", "Cc", "Bcc", "Delivered-To"];
+
+const FORWARD_SUBJECT = /^\W*(?:fwd?|wg|tr|rv)\s*:/i;
+const FORWARD_MARK = /^[>\s]{0,20}(?:-{3,20}\s*(?:forwarded|original) message|begin forwarded message:)/im;
+/** The part before the sign has at most 64 characters (RFC 5321). Without that limit a long text takes time by its square. */
+const ADDRESS_IN_TEXT = /[^\s<>(),;:"'[\]]{1,64}@[a-z0-9](?:[a-z0-9.-]{0,252}[a-z0-9])?/gi;
+/** What kind of mail this is, and for a forward the addresses in its text: those who took part in what it passes on. */
+export function kindOf(mime: MimeMessage, threadId: string | null | undefined): { kind: Fields["kind"]; people: string[] } {
+  const answers = !!threadId || ["In-Reply-To", "References"].some((n) => headerOf(mime.headers, n).trim() !== "");
+  const forward = FORWARD_SUBJECT.test(decodeEncodedWords(headerOf(mime.headers, "Subject"))) || (!answers && mime.texts.some((t) => FORWARD_MARK.test(t.text)));
+  if (!forward) return { kind: answers ? "reply" : "new", people: [] };
+  return { kind: "forward", people: [...new Set([...mime.texts, ...mime.files].flatMap((t) => t.text?.match(ADDRESS_IN_TEXT) ?? []))] };
+}
 
 /** What the owner has to see before pressing Send. */
 export interface ShownEnvelope {
@@ -249,6 +276,8 @@ export interface ShownEnvelope {
   bcc?: string;
   replyTo: string;
   subject: string;
+  /** The text is not the one that the owner's card stood for. */
+  textChanged?: true;
   /** True when Gmail was asked what it stored; false when this is only what was sent to it. */
   stored: boolean;
 }
@@ -265,6 +294,7 @@ export const envelopeLines = (e: ShownEnvelope): string[] => [
   ...(e.bcc ? [`  Bcc:      ${e.bcc}`] : []),
   `  Reply-To: ${e.replyTo}`,
   `  Subject:  ${e.subject}`,
+  ...(e.textChanged ? ["  Text:     CHANGED since the owner confirmed this draft. Tell the owner that the text is another one."] : []),
 ];
 
 // ── the last step before Gmail, direct route ──────────────────────────────────
@@ -276,12 +306,28 @@ export interface Checked {
   rules: SenderRules | null;
   mime: MimeMessage;
   envelope: Envelope;
-  fields?: Fields;
+  fields?: HeaderFields;
   confirmation?: Confirmation;
 }
+const changed = (c: Confirmation | undefined) => (c?.textChanged ? { textChanged: true as const } : {});
+/** What a run without a draft shows. */
+export const shownOf = (c: Checked): ShownEnvelope => ({ ...envelopeToShow(c.mime.headers, false), ...changed(c.confirmation) });
 
 const asCard = (fields: Fields, keys: readonly string[]) =>
   `${keys.length > 0 ? "The owner confirms it with a touch: save the card below to a file and run confirm-draft.ts sign <file> in a terminal of theirs." : "Put this card to the owner with AskUserQuestion, unchanged and in full, then run the same command again. Write no record yourself and take no other answer for a yes."}\n${JSON.stringify(cardFor(fields))}`;
+
+export const coveredIn = (rules: SenderRules, people: readonly string[]): string[] => [...new Set(people.filter((a) => isCovered(rules, a)).map((a) => a.toLowerCase()))].sort();
+export function assertSenderNamed(fields: HeaderFields): void {
+  if (!fields.from.address) throw new SenderError("REFUSED: this draft names no sender. Nothing is taken from a default: name the sender with --from, and the owner confirms it.");
+}
+/** The confirmation of this draft; throws with the card when there is none. */
+export async function confirmed(rules: SenderRules, fields: Fields): Promise<Confirmation> {
+  const found = await confirmationFor(fields, rules.confirmKeys);
+  if (typeof found !== "string") return found;
+  const wrong = fields.outside.map((o) => `"${o.rule}" allows only ${o.allowed.join(", ")}`).join("; ");
+  const note = wrong ? ` WRONG SENDER: the sender rule ${wrong}. ${fields.choices.length > 0 ? `Run it again with --from ${fields.choices[0]}` : "Use the mailbox that owns such an address"}, unless the owner asked for this very sender.` : "";
+  throw new SenderError(`REFUSED: every draft needs the owner's confirmation of its sender, and ${found}. No draft was made.${note}\n${asCard(fields, rules.confirmKeys)}`);
+}
 
 /** Judges a message about to be made from it. Everything that only reads. Throws SenderError. */
 export async function checkOutgoing(rest: Rest, message: { raw?: unknown; threadId?: string | null }): Promise<Checked> {
@@ -290,37 +336,31 @@ export async function checkOutgoing(rest: Rest, message: { raw?: unknown; thread
   if (!rules) return { rules, mime, envelope: { recipients: [], senders: [] } };
   const envelope: Envelope = envelopeOf(mime.headers);
   const fields = fieldsOf(mime.headers);
-  if (rules.confirm && !fields.from.address) throw new SenderError("REFUSED: this draft names no sender. Nothing is taken from a default: name the sender with --from, and the owner confirms it.");
+  const sender = fields.from.address;
+  if (rules.confirm) assertSenderNamed(fields);
+  const { kind, people } = kindOf(mime, message.threadId);
+  envelope.conversation = people;
   if (message.threadId && rules.rules.length > 0) {
     const thread = await rest(`threads/${message.threadId}?format=metadata&${CONVERSATION_HEADERS.map((h) => `metadataHeaders=${h}`).join("&")}`);
     const messages = (Array.isArray(thread.messages) ? thread.messages : []) as Json[];
     if (messages.length === 0) throw new SenderError("REFUSED: the conversation that this mail answers could not be read, so the sender rules cannot be applied. No draft was made.");
-    envelope.conversation = peopleIn(messages.map((m) => ({ headers: (m.payload?.headers ?? []) as Header[] })));
+    envelope.conversation = [...people, ...peopleIn(messages.map((m) => ({ headers: (m.payload?.headers ?? []) as Header[] })))];
   }
-  const confirmation = rules.confirm ? await confirmationFor(fields, rules.confirmKeys) : undefined;
-  if (confirmation && typeof confirmation !== "string") envelope.confirmed = fields.from.address;
   // What no confirmation can change is said first, so that the owner is never asked for nothing.
-  const always = judgeSenders(rules, { ...envelope, ...(rules.confirm ? { confirmed: fields.from.address } : {}) });
+  if (rules.confirm) envelope.confirmed = sender;
+  const always = judgeSenders(rules, envelope);
   if (always) throw new SenderError(always.why);
+  if (!rules.confirm && !touches(rules, envelope)) return { rules, mime, envelope, fields };
   // Gmail replaces a From that is none of the account's own addresses by the default one, and says nothing (measured 2026-11-21).
-  if (rules.confirm || touches(rules, envelope)) {
-    const known = ((await rest("settings/sendAs")).sendAs ?? []) as Array<{ sendAsEmail?: string; isPrimary?: boolean; verificationStatus?: string }>;
-    const mine = known.filter((s) => s.isPrimary || s.verificationStatus === "accepted").map((s) => s.sendAsEmail?.toLowerCase());
-    if (!mine.includes(fields.from.address)) throw new SenderError("REFUSED by the sender rules: this mailbox cannot send from the named sender, and Gmail would put its default sender in its place. No draft was made. Use the mailbox that owns the address.");
-  }
-  if (typeof confirmation === "string") {
-    const outside = judgeSenders(rules, envelope);
-    throw new SenderError(`REFUSED: every draft needs the owner's confirmation of its sender, and ${confirmation}. No draft was made.${outside ? ` NOTE: the recipients are covered by the rule "${outside.rule.name}", whose senders are at ${outside.rule.senders.join(", ")}. This sender is another one: say so to the owner, and say why.` : ""}\n${asCard(fields, rules.confirmKeys)}`);
-  }
-  return { rules, mime, envelope, fields, ...(confirmation ? { confirmation } : {}) };
-}
-/** The confirmation of these headers; throws with the card when there is none. */
-export async function confirmedFields(rules: SenderRules, headers: readonly Header[]): Promise<{ rules: SenderRules; fields: Fields; confirmation: Confirmation }> {
-  const fields = fieldsOf(headers);
-  if (!fields.from.address) throw new SenderError("REFUSED: this draft names no sender. Nothing is taken from a default: name the sender with --from, and the owner confirms it.");
-  const confirmation = await confirmationFor(fields, rules.confirmKeys);
-  if (typeof confirmation === "string") throw new SenderError(`REFUSED: every draft needs the owner's confirmation of its sender, and ${confirmation}. No draft was made.\n${asCard(fields, rules.confirmKeys)}`);
-  return { rules, fields, confirmation };
+  const known = ((await rest("settings/sendAs")).sendAs ?? []) as Array<{ sendAsEmail?: string; isPrimary?: boolean; verificationStatus?: string }>;
+  const mine = known.filter((s) => s.isPrimary || s.verificationStatus === "accepted").flatMap((s) => (s.sendAsEmail ? [s.sendAsEmail.toLowerCase()] : []));
+  if (!mine.includes(sender)) throw new SenderError("REFUSED by the sender rules: this mailbox cannot send from the named sender, and Gmail would put its default sender in its place. No draft was made. Use the mailbox that owns the address.");
+  if (!rules.confirm) return { rules, mime, envelope, fields };
+  const { recipients, conversation = [] } = envelope;
+  const outside = outsideOf(rules, sender, recipients, conversation);
+  const choices = outside.length > 0 ? mine.filter((a) => !judgeSenders(rules, { recipients, conversation, senders: [a] })).sort().slice(0, 2) : [];
+  const confirmation = await confirmed(rules, { ...fields, ...contentOf(mime), kind, people: coveredIn(rules, conversation), outside, choices });
+  return { rules, mime, envelope, fields, confirmation };
 }
 const touches = (rules: SenderRules, e: Envelope) => [...e.recipients, ...(e.conversation ?? [])].some((a) => isCovered(rules, a));
 
@@ -341,14 +381,14 @@ async function makeDraft(rest: Rest, body: Json): Promise<Json> {
       throw new SenderError(`FAILED: ${wrong}. ${gone ? "The draft was deleted again." : `The draft ${id || "(Gmail did not name it)"} may still be in the Drafts folder: NOBODY MAY SEND IT, and the owner has to delete it.`}`);
     }
   }
-  ENVELOPES.set(made, envelopeToShow(headers?.length ? headers : mime.headers, !!headers?.length));
+  ENVELOPES.set(made, { ...envelopeToShow(headers?.length ? headers : mime.headers, !!headers?.length), ...changed(confirmation) });
   return made;
 }
 /** What is wrong with a stored draft, or undefined. */
-export function compare(rules: SenderRules, envelope: Envelope, wanted: Fields, headers: readonly Header[] | undefined): string | undefined {
+export function compare(rules: SenderRules, envelope: Envelope, wanted: HeaderFields, headers: readonly Header[] | undefined): string | undefined {
   if (!headers?.length) return "the draft could not be read back, so nobody knows its sender";
   try {
-    const other = differences(wanted, fieldsOf(headers));
+    const other = headerDifferences(wanted, fieldsOf(headers));
     if (other.length > 0) return `Gmail stored the draft with another ${other.join(" and ")} than was asked for`;
     return judgeSenders(rules, { ...envelope, ...envelopeOf(headers) }) ? "Gmail stored the draft with a sender that is not allowed" : undefined;
   } catch {
@@ -374,10 +414,11 @@ export function guardedGmail(rest: Rest): Rest {
 }
 
 /** The same decision on what a person or agent typed, before any sign-in. Loads the rules, so a broken file stops here too. */
-export function judgeAsked(recipients: readonly string[], senders: readonly string[], options: { mustExist?: boolean } = {}): boolean {
+export function judgeAsked(recipients: readonly string[], senders: readonly string[], options: { mustExist?: boolean } = {}): "not covered" | "fits" | "exception" {
   const rules = loadSenderRules(options);
   // With confirmations another sender can be right, when the owner names it; the last step judges that.
   const refused = rules && judgeSenders(rules, { recipients, senders, ...(rules.confirm && senders[0] ? { confirmed: senders[0].toLowerCase() } : {}) });
   if (refused) throw new SenderError(refused.why);
-  return !!rules && recipients.some((a) => isCovered(rules, a));
+  if (!rules || !recipients.some((a) => isCovered(rules, a))) return "not covered";
+  return judgeSenders(rules, { recipients, senders }) ? "exception" : "fits";
 }

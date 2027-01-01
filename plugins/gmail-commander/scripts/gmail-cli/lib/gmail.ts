@@ -19,7 +19,7 @@ import { writeFile } from "node:fs/promises";
 import { gmail } from "../vendor/googleapis-gmail.js";
 import type { gmail_v1 } from "@googleapis/gmail";
 import { ClosedLabels } from "./closed-labels.ts";
-import { checkOutgoing, envelopeToShow, guardedGmail, type Rest, type ShownEnvelope } from "./sender-rules.ts";
+import { checkOutgoing, guardedGmail, shownOf, type Rest, type ShownEnvelope } from "./sender-rules.ts";
 import { DropRules, withDropHeaders } from "./drop-rules.ts";
 import { getAuthClient } from "./auth.ts";
 import { getOpUuid, useSignIn } from "./config.ts";
@@ -223,7 +223,7 @@ function withSenderRules(client: gmail_v1.Gmail, rest: Rest): gmail_v1.Gmail {
   drafts.create = async (p: { requestBody?: unknown }) => ({ data: await guarded("drafts", "POST", p.requestBody), status: 200 });
   for (const name of ["update", "send"]) drafts[name] = closed(`drafts/${name}`);
   for (const name of ["send", "insert", "import"]) messages[name] = closed(`messages/${name}`);
-  CHECKS.set(client, async (message) => envelopeToShow((await checkOutgoing(rest, message)).mime.headers, false));
+  CHECKS.set(client, async (message) => shownOf(await checkOutgoing(rest, message)));
   return client;
 }
 type Check = (message: { raw?: string | null; threadId?: string | null }) => Promise<ShownEnvelope>;

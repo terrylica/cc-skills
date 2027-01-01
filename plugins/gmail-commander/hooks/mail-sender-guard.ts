@@ -21,17 +21,18 @@
  * For Gmail the sender in a one-off command proves nothing, because Gmail replaces an address that is none of the mailbox's
  * own by the default one (measured 2026-11-21). There is one way for a covered recipient: this plugin's own mail tool.
  *
- * With `no-sending` in the rules file nothing that sends goes on, to anybody and from any mailbox. With `confirm-drafts` only
- * the mail tool makes drafts, and the record of the owner's yes is made by the card alone (draft-confirmation-card.ts).
+ * With `no-sending` in the rules file it refuses every way to send that it knows, to anybody and from any mailbox, but for
+ * the programs that the owner named there (`send-program`). With `confirm-drafts` it refuses drafts past the mail tool, and
+ * the plain ways to make the owner's record without the card.
  *
- * NOT A LOCK. It reads what stands in the call. What it cannot see is listed in docs/sender-rules.md. There is no escape
- * token, on purpose: the owner asked for a block without one.
+ * NOT A LOCK. It reads what stands in the call and in the files that it runs. What it cannot see is listed in
+ * docs/sender-rules.md. There is no escape token, on purpose: the owner asked for a block without one.
  */
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, resolve } from "node:path";
 import { RECORDS, readCard } from "../scripts/gmail-cli/lib/draft-confirmation.ts";
-import { isCommitted, runIsForSending } from "./lib/committed-program.ts";
+import { isNamed } from "./lib/named-program.ts";
 import { NO_RULES, SenderError, isCovered, judgeSenders, loadSenderRules, type SenderRules } from "../scripts/gmail-cli/lib/sender-rules.ts";
 
 type Json = Record<string, unknown>;
@@ -52,7 +53,8 @@ const readable = (text: string): string =>
     .replace(/%2C/gi, ",")
     .replace(/%3C/gi, "<")
     .replace(/%3E/gi, ">");
-const ADDRESS = /[\p{L}\p{N}!#$%&'*+/=?^_`{|}~.-]*@[\p{L}\p{N}](?:[\p{L}\p{N}.-]*[\p{L}\p{N}])?/gu;
+/** At most 64 characters before the sign and 253 behind it (RFC 5321). Without the limit a long text takes time by its square. */
+const ADDRESS = /[\p{L}\p{N}!#$%&'*+/=?^_`{|}~.-]{0,64}@[\p{L}\p{N}](?:[\p{L}\p{N}.-]{0,252}[\p{L}\p{N}])?/gu;
 /** What can stand at either end of an address by the syntax and hardly ever belongs to it: quotes, and the sign of a flag or field. */
 const clean = (address: string) => address.replace(/^(?:[^@]*[=/'`{}|])(?=[^@]+@)/, "").replace(/^['`]+/, "");
 export const addressesIn = (text: string): string[] => [...new Set((readable(text).match(ADDRESS) ?? []).map(clean))];
@@ -91,7 +93,7 @@ interface Mail {
   does?: "send" | "draft" | undefined;
 }
 function judge(rules: SenderRules, { to, from, hidden, what, does }: Mail): Finding {
-  if (does === "send" && rules.noSending) return { deny: true, reason: `REFUSED: no agent, tool or script sends mail from here, to anybody. Found: ${what}. Only the owner sends, by hand. Make a draft with the mail tool and ask the owner to send it, naming From, To and Reply-To. There is no option, word or other way that allows it. If this is only text or an edit of source code, use the Write or Edit tool.` };
+  if (does === "send" && rules.noSending) return { deny: true, reason: `REFUSED: agents do not send mail, to anybody. Found: ${what}. Only the owner sends, by hand. Make a draft with the mail tool and ask the owner to send it, naming From, To and Reply-To. No option or word in the call allows it. If this is only text or an edit of source code, use the Write or Edit tool.` };
   if (does === "draft" && rules.confirm) return { deny: true, reason: `REFUSED: every draft needs the owner's confirmation of its sender, and only this plugin's mail tool checks that. Found: ${what}. Use gmail-draft.ts or \`gmail draft\`; it prints the card for the owner.` };
   const recipients = addressesIn(to).map((a) => (a.startsWith("@") ? `x${a}` : a));
   const senders = from && !from.unread ? from.senders : [];
@@ -122,7 +124,7 @@ function links(rules: SenderRules, text: string): Finding {
 
 // ── code ──────────────────────────────────────────────────────────────────────
 
-const GMAIL_CODE = /gmail\.googleapis\.com|googleapis\.com\/(?:upload\/)?gmail|gmail_v1|build\(\s*["']gmail["']|google\.gmail\s*\(|users\/me\/(?:messages|drafts)|gmailmcp\.googleapis\.com/i;
+const GMAIL_CODE = /gmail\.googleapis\.com|googleapis\.com\/(?:upload\/)?gmail|gmail_v1|build\(\s*["']gmail["']|google\.gmail\s*\(|@googleapis\/gmail|gmail\.users\b|\bgmail\(\s*\{|\bgmail_?(?:base|api|url|endpoint|root)\b|users\/me\/(?:messages|drafts)|gmailmcp\.googleapis\.com/i;
 const GMAIL_WRITE = /(?:messages|drafts)(?:\/send\b|\s*(?:\(\s*\))?\s*\.\s*(?:send|create|insert|update|import_?)\s*\()|create_draft|(?:drafts|messages\/(?:import|insert))\b[\s\S]{0,400}(?:POST|PUT)|(?:POST|PUT)\b[\s\S]{0,400}\b(?:drafts|messages\/(?:import|insert))\b/i;
 const OTHER_SEND = new RegExp(
   [
@@ -142,7 +144,14 @@ const SENDS_NOW = (code: string) =>
   (/smtplib|aiosmtplib|yagmail|nodemailer|Net::SMTP/i.test(code) && /\.\s*(?:send_message|sendmail|sendMail|send|send_mail)\s*\(/.test(code)) ||
   (/graph\.microsoft\.com/i.test(code) && /\/sendMail\b|\/send\b|\/reply\b|\/forward\b/.test(code)) ||
   (/api\.(?:resend|sendgrid|mailgun|postmarkapp|brevo|mailersend)\.(?:com|net)|@sendgrid\/mail|from ["']resend["']|client-ses/i.test(code) && /\bPOST\b|\.send\s*\(|urlopen\(|requests\.post/.test(code));
-const DRAFTS_NOW = (code: string) => GMAIL_CODE.test(code) && /drafts\s*(?:\(\s*\))?\s*\.\s*(?:create|update)\s*\(|create_draft/i.test(code);
+/** Mail programs that code starts: the words of a list, a template or a string, read as one command. */
+const asCommands = (code: string) => code.replace(/^[ \t]*(?:\/\/|\*[ \t]|#(?!!)).*$/gm, "").replace(/["'`][ \t\r\n]{0,80},[ \t\r\n]{0,80}["'`]/g, " ");
+const STARTS_SEND = /\bgmail["'`]?\s+(?:\+(?:send|reply|reply-all|forward)\b|(?:users\s+)?(?:messages|drafts)\s+send\b)|\bgam\b[^\n]{0,200}\bsendemail\b|\borca\s+google\s+g?mail\s+(?:send|reply|forward)\b|(?:^|["'`|;&(])[ \t]{0,8}(?:\/usr\/s?bin\/)?(?:mail|mailx|mutt|sendmail|msmtp|ssmtp|swaks)[ \t]+(?:-[A-Za-z]|[^\s"'`]{1,64}@)|application\s*\(?\s*\\?["'](?:Mail|Microsoft Outlook)\\?["'][\s\S]{0,2000}\bsend\b/im;
+const STARTS_DRAFT = /\bgmail["'`]?\s+(?:users\s+)?drafts\s+(?:create|update)\b|\borca\s+google\s+g?mail\s+draft\b/i;
+/** A request that writes a draft: the path, and the method or the function that posts, near each other. */
+const DRAFT_REQUEST = /\bdrafts["'`)\s,?}][^;]{0,300}(?:\bPOST\b|\bPUT\b|\.\s*(?:post|put)\s*\()|(?:\.\s*(?:post|put)\s*\(|["'`](?:POST|PUT)["'`]\s*,)[^;\n]{0,200}\bdrafts\b/;
+const DRAFTS_NOW = (code: string) => GMAIL_CODE.test(code) && (/drafts\s*(?:\(\s*\))?\s*\.\s*(?:create|update)\s*\(|create_draft/i.test(code) || DRAFT_REQUEST.test(code));
+const PHP_MAIL = /(?<![\w>$:])mail\s*\(/;
 /** A click on Send, or its key, where the same call says that the page is a mailbox. */
 const SEND_BUTTON = /(?:^|["'`=:>\s(])(?:Send|Send now|Schedule send|Senden|Enviar|\u53d1\u9001|\u50b3\u9001)(?:$|["'`<\s)\u202a])|(?:Meta|Control|ControlOrMeta|Cmd|Command|Ctrl)\s*\+\s*Enter/im;
 const clicksSend = (text: string) => /mail\.google\.com|\bgmail\b|outlook/i.test(text) && SEND_BUTTON.test(text) && /click|press|keystroke|tap\b|send button/i.test(text);
@@ -155,11 +164,12 @@ function code(rules: SenderRules, text: string, what: string, written = false, t
   const link = written ? ALLOW : links(rules, text);
   if (link.deny) return link;
   if (!written) {
-    if (SENDS_NOW(text) || (MAIL_PAGE.test(text) && clicksSend(text))) {
+    const commands = asCommands(text);
+    if (SENDS_NOW(text) || STARTS_SEND.test(commands) || (/php/.test(what) && PHP_MAIL.test(text)) || (MAIL_PAGE.test(text) && clicksSend(text))) {
       const r = judge(rules, { to: "", what: `${what}, which sends mail`, does: "send" });
       if (r.deny && !trusted()) return r;
     }
-    if (DRAFTS_NOW(text)) {
+    if (DRAFTS_NOW(text) || STARTS_DRAFT.test(commands)) {
       const r = judge(rules, { to: "", what: `${what}, which makes a draft`, does: "draft" });
       if (r.deny && !trusted()) return r;
     }
@@ -193,7 +203,8 @@ export interface Segment {
 }
 
 /** Splits a command into simple commands, with quotes, comments, substitutions and here-documents understood. */
-export function segmentsOf(command: string): Segment[] {
+export function segmentsOf(command: string, level = 0): Segment[] {
+  if (level > 20) throw new Error("commands stand in each other too deep to be read");
   const out: Segment[] = [];
   const nested: string[] = [];
   const waiting: Array<{ end: string; of: Segment; strip: boolean }> = [];
@@ -248,7 +259,15 @@ export function segmentsOf(command: string): Segment[] {
       put(command.slice(i, stop + 1), true);
       return stop;
     }
-    const name = /^\$(?:\{[^}]*\}|[A-Za-z_]\w*|[0-9@*#?$!-])/.exec(command.slice(i, i + 200))?.[0];
+    if (command[i + 1] === "{") {
+      // Braces and quotes can stand in it again: ${A[@]+"${A[@]}"}, ${x:-$(command)}.
+      const stop = inside(i + 2, "}", "{");
+      const text = command.slice(i + 2, stop);
+      if (/\$\(|`/.test(text)) nested.push(`echo ${text}`);
+      put(command.slice(i, stop + 1), true);
+      return stop;
+    }
+    const name = /^\$(?:[A-Za-z_]\w*|[0-9@*#?$!-])/.exec(command.slice(i, i + 200))?.[0];
     put(name ?? "$", !!name);
     return i + (name?.length ?? 1) - 1;
   };
@@ -290,12 +309,23 @@ export function segmentsOf(command: string): Segment[] {
     } else if (c === "\n") {
       end();
       for (const w of waiting.splice(0)) {
-        const lines = command.slice(i + 1).split("\n");
-        const at = lines.findIndex((l) => (w.strip ? l.replace(/^\t+/, "") : l) === w.end);
-        const body = lines.slice(0, at < 0 ? lines.length : at).join("\n");
-        w.of.input += body;
-        i += body.length + (at < 0 ? 0 : lines[at]!.length + (at > 0 ? 1 : 0)) + (at < 0 ? 0 : 0);
-        if (at >= 0 && command[i + 1] === "\n") i++;
+        // Line by line up to the end mark; without one it takes the rest.
+        let to = i + 1;
+        let found = false;
+        while (to < command.length && !found) {
+          const stop = command.indexOf("\n", to);
+          const line = command.slice(to, stop < 0 ? command.length : stop);
+          found = (w.strip ? line.replace(/^\t+/, "") : line) === w.end;
+          if (!found) to = stop < 0 ? command.length : stop + 1;
+          else {
+            w.of.input += command.slice(i + 1, Math.max(i + 1, to - 1));
+            i = stop < 0 ? command.length : stop;
+          }
+        }
+        if (!found) {
+          w.of.input += command.slice(i + 1);
+          i = command.length;
+        }
       }
     } else if (c === "|") {
       const or = command[i + 1] === "|";
@@ -308,19 +338,30 @@ export function segmentsOf(command: string): Segment[] {
     else put(c);
   }
   end();
-  return [...out, ...nested.flatMap(segmentsOf)];
+  return [...out, ...nested.flatMap((n) => segmentsOf(n, level + 1))];
 }
 
 const WRAPPERS = new Set(["sudo", "env", "command", "exec", "nohup", "time", "do", "then", "else", "if", "while", "until", "{", "!", "nice", "caffeinate", "builtin", "uv", "run", "npx", "xargs", "tool"]);
 const baseName = (path: string) => path.split("/").pop() ?? path;
 
+const PLUGIN_ROOT = /\$\(\s*(?:\S{0,200}\/)?cc-plugin-root\s+["']?gmail-commander["']?(?:\s+["']?cc-skills["']?)?\s*(?:2>\s*\/dev\/null\s*)?\)/g;
+/** What `$(cc-plugin-root gmail-commander)` gives: the place in Claude Code's own record of installed plugins. */
+function pluginRoot(asWritten: string): string {
+  try {
+    const record = JSON.parse(readFileSync(resolve(process.env.CLAUDE_CONFIG_DIR ?? resolve(homedir(), ".claude"), "plugins/installed_plugins.json"), "utf8")) as Json;
+    const found = (record.plugins as Record<string, Array<{ installPath?: string }>>)["gmail-commander@cc-skills"];
+    return found?.[0]?.installPath ?? asWritten;
+  } catch {
+    return asWritten;
+  }
+}
 /** Values that the command itself gives to variables. */
 function withVariables(all: Segment[]): Segment[] {
   const known = new Map<string, string>();
   const fill = (w: Word): Word => {
     if (!w.open) return w;
     const text = w.text.replace(/\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))/g, (whole, a: string | undefined, b: string | undefined) => known.get((a ?? b)!) ?? whole);
-    return { text, open: /\$[({\w@*]|`/.test(text) };
+    return { text: text.replace(PLUGIN_ROOT, pluginRoot), open: /\$[({\w@*]|`/.test(text.replace(PLUGIN_ROOT, pluginRoot)) };
   };
   return all.map((s) => {
     const words = s.words.map(fill);
@@ -375,19 +416,30 @@ function fileText(path: string, cwd: string): string | undefined {
   }
 }
 
+/** The first word that names a file, but for the one that the output goes to. */
+const firstFile = (args: Word[], cwd: string) => args.find((w, i) => !/^\d?>{1,2}$|^&>{1,2}$/.test(args[i - 1]?.text ?? "") && fileText(w.text, cwd) !== undefined);
+
 const SHELLS = new Set(["bash", "sh", "zsh", "dash", "fish", "ksh"]);
 const INTERPRETERS = new Set([...SHELLS, "bun", "bunx", "node", "deno", "tsx", "ts-node", "python", "ruby", "perl", "php", "swift", "osascript", "playwright"]);
 const SCRIPT = /\.(?:[cm]?[jt]sx?|py|sh|bash|zsh|rb|pl|php|swift|scpt|applescript)$/i;
 const SENDMAILS = new Set(["sendmail", "msmtp", "ssmtp", "mail", "mailx", "mutt", "neomutt", "swaks", "himalaya", "s-nail", "aerc"]);
 const OPENERS = new Set(["open", "xdg-open", "orca", "agent-browser", "chrome-profile.sh", "google-chrome", "chromium", "bigarrow", "peekaboo", "browser"]);
 const WRITES = /^\+?(?:send|draft|drafts|create|reply|reply-all|forward|invite|share|insert|import|add|update|patch|quickadd|compose)(?:[-.:].*)?$/i;
+const INSTALLED = "Use the installed one, by its path: $(cc-plugin-root gmail-commander)/scripts.";
 const OWN = /(?:^|\/)(?:gmail-draft\.ts|gmail-cli\/(?:gmail|gmail-bin|cli\.ts))$/;
 
-async function segment(rules: SenderRules, s: Segment, all: Segment[], cwd: string, depth: number): Promise<Finding> {
+/** The agent programs wait ten seconds for an answer and then go on without one. So a call that takes longer is not read to its end. */
+const MOST_MS = 5000;
+let stopAt = Number.POSITIVE_INFINITY;
+/** So many programs in one simple command are no command that somebody meant. */
+const MOST_STARTS = 40;
+
+async function segment(rules: SenderRules, s: Segment, all: Segment[], cwd: string, depth: number, tail = false): Promise<Finding> {
+  if (Date.now() > stopAt) throw new Error("this call takes too long to read");
   const words = programOf(s.words);
   const called = words[0]?.text.replace(/^(?:\$\(|`)\s*(?:which|command -v|type -p)\s+([\w.-]+)\s*(?:\)|`)$/, "$1") ?? "";
   const program = baseName(called).replace(/^python[\d.]+$/, "python");
-  if (!program || (/^(?:gws|gwscli|orca|m365|lark-cli)$/.test(program) && words.at(-1)?.text === "--help")) return ALLOW;
+  if (!program || (/^(?:gws|gwscli|orca|m365|lark-cli)$/.test(program) && words.at(-1)?.text === "--help" && words.slice(1, -1).every((w) => !w.text.startsWith("-")))) return ALLOW;
   const args = words.slice(1);
   const text = args.map((w) => w.text).join("\n");
   const byHand = meddles(rules, LOOKS.test(program) && words.some((w) => /^\d?>/.test(w.text)) ? "redirect" : program, `${words.map((w) => w.text).join("\n")}\n${s.input}`);
@@ -397,18 +449,19 @@ async function segment(rules: SenderRules, s: Segment, all: Segment[], cwd: stri
 
   // This plugin's own mail tool judges again itself, with what only Gmail knows.
   const own = words.findIndex((w, i) => OWN.test(w.text) || (i === 0 && w.text === "gmail"));
-  if (own >= 0 && own <= 2 && !/^(?:cat|head|tail|less|grep|rg|sed|ls|wc|git|bat|stat|cp|open|code)$/.test(program)) {
+  if (own >= 0 && own <= (INTERPRETERS.has(program) ? 8 : 2) && !/^(?:cat|head|tail|less|grep|rg|sed|ls|wc|git|bat|stat|cp|open|code)$/.test(program)) {
     const rest = words.slice(own + 1);
     if (!/gmail-draft\.ts$/.test(words[own]!.text) && !/^(?:draft|draft-update)$/.test(rest.find((w) => !w.text.startsWith("-"))?.text ?? "")) return ALLOW;
+    const written = words[own]!;
+    const inDir = flag(words.slice(0, own), "--cwd")[0]?.text;
+    const at = written.text === "gmail" ? undefined : resolve(inDir ? resolve(cwd, home(inDir)) : cwd, home(written.text));
+    if (written.open && /[$`]/.test(home(written.text))) return { deny: true, reason: `REFUSED: it cannot be read here which copy of the mail tool this starts, and an old one does not check the sender. ${INSTALLED}` };
     // An older copy does not know these checks.
-    const at = isAbsolute(home(words[own]!.text)) ? home(words[own]!.text) : resolve(cwd, words[own]!.text);
-    if (!words[own]!.open && words[own]!.text.includes("/") && existsSync(at) && !existsSync(resolve(dirname(at), at.endsWith("gmail-draft.ts") ? "gmail-cli/lib" : "lib", "draft-confirmation.ts"))) {
-      return { deny: true, reason: "REFUSED: this is an old copy of the mail tool, which does not check the sender. Use the installed one: $(cc-plugin-root gmail-commander)/scripts." };
-    }
+    if (at && existsSync(at) && !existsSync(resolve(dirname(at), at.endsWith("gmail-draft.ts") ? "gmail-cli/lib" : "lib", "draft-confirmation.ts"))) return { deny: true, reason: `REFUSED: this is an old copy of the mail tool, which does not check the sender. ${INSTALLED}` };
     const [to, from] = [flag(rest, "--to", "--cc", "--bcc"), flag(rest, "--from")];
     const envelope = { recipients: addressesIn(to.map((w) => w.text).join(" , ")), senders: from.flatMap((w) => addressesIn(w.text)) };
     // With confirmations another sender can be right, when the owner named it. The tool knows; the never list is judged here.
-    if (rules.confirm) {
+    if (rules.confirm && !rules.rules.some((rule) => rule.everybody)) {
       const never = envelope.senders[0] ? judgeSenders(rules, { ...envelope, confirmed: envelope.senders[0].toLowerCase() }) : undefined;
       return never ? deny(never.why) : ALLOW;
     }
@@ -445,9 +498,14 @@ async function segment(rules: SenderRules, s: Segment, all: Segment[], cwd: stri
   }
 
   if (/^(?:curl|wget|http|https|xh|grpcurl)$/.test(program)) {
-    const files = args.flatMap((w) => (/^(?:data=)?@(.+)$/.exec(w.text)?.[1] ? [fileText(/@(.+)$/.exec(w.text)![1]!, cwd) ?? ""] : []));
+    const asTyped = args.map((w) => w.text).join("\n");
+    const short = program === "curl" ? shortFlags(args) : [];
+    const given = (names: string) => short.filter((f) => names.includes(f.name)).map((f) => f.value);
+    const config = [...given("K"), ...flag(args, "--config").map((w) => w.text)].map((f) => fileText(f, cwd) ?? "").join("\n");
+    const text = `${asTyped}\n${config}`;
+    const files = [...given("dF").flatMap((v) => (/@(.+)$/.exec(v) ? [fileText(/@(.+)$/.exec(v)![1]!, cwd) ?? ""] : [])), ...given("T").map((f) => fileText(f, cwd) ?? "")].concat(args.flatMap((w) => (/^(?:data=)?@(.+)$/.exec(w.text)?.[1] ? [fileText(/@(.+)$/.exec(w.text)![1]!, cwd) ?? ""] : [])));
     const sent = [text, s.input, s.piped?.words.map((w) => w.text).join(" ") ?? "", s.piped?.input ?? "", ...files].join("\n");
-    const write = has(/^(?:-d|--data.*|-F|--form.*|-T|--upload-file|--json|--post-.*|POST|PUT|PATCH|-XPOST|-XPUT|-XPATCH|--request=(?:POST|PUT|PATCH))$/) || has(/^--(?:data|json|form|post)[\w-]*=/);
+    const write = has(/^(?:-d|--data.*|-F|--form.*|-T|--upload-file|--json|--post-.*|POST|PUT|PATCH|-XPOST|-XPUT|-XPATCH|--request=(?:POST|PUT|PATCH))$/) || has(/^--(?:data|json|form|post|body)[\w-]*=|^--method=(?:POST|PUT|PATCH)$/i) || given("dFT").length > 0 || given("X").some((m) => /^(?:POST|PUT|PATCH)$/i.test(m)) || /^\s*-{0,2}(?:data|form|json|upload-file|request\s*[=:\s]\s*"?(?:POST|PUT|PATCH))/im.test(config);
     if (/smtps?:\/\//i.test(text)) return judge(rules, { to: sent, from: { senders: flag(args, "--mail-from").flatMap((w) => addressesIn(w.text)), unread: false }, hidden: open(flag(args, "--mail-rcpt")), what: "curl to a mail server", does: "send" });
     if (!write) return ALLOW;
     if (GMAIL_CODE.test(text) && /\/(?:messages|drafts)\b|mcp/i.test(text) && !/\/(?:modify|batchModify|trash|untrash|batchDelete|import)\b|\/messages(?:\?[^\s]*)?$/m.test(text)) {
@@ -478,30 +536,38 @@ async function segment(rules: SenderRules, s: Segment, all: Segment[], cwd: stri
   // A command that is given to another shell, here or on another computer.
   if (SHELLS.has(program) || /^(?:ssh|mosh|eval|orca-float|script|su|watch|tmux|pueue|doas|at|batch|crontab)$/.test(program)) {
     const inner = program === "eval" || program === "orca-float" || program === "watch" || program === "pueue" ? args.filter((w) => w.text !== "--").map((w) => w.text) : args.map((w) => w.text).filter((w) => /\s/.test(w));
-    const scripts = SHELLS.has(program) ? args.filter((w) => !w.text.startsWith("-")).map((w) => fileText(w.text, cwd) ?? "") : [];
+    // `bash -c word`: a command although it has no space in it.
+    if (SHELLS.has(program)) inner.push(...args.slice(args.findIndex((w) => /^-[a-z]*c$/i.test(w.text)) + 1, args.findIndex((w) => /^-[a-z]*c$/i.test(w.text)) + 2).filter(() => has(/^-[a-z]*c$/i)).map((w) => w.text));
+    const script = SHELLS.has(program) && !has(/^-[a-z]*c$/i) ? firstFile(args, cwd) : undefined;
     const separate = program === "orca-float" || program === "pueue" || program === "ssh" ? [args.slice(Math.max(0, args.findIndex((w) => w.text === "--") + 1)).map((w) => (/^[\w./@:=-]+$/.test(w.text) ? w.text : `'${w.text.replace(/'/g, `'\\''`)}'`)).join(" ")] : [];
     if (program === "ssh") separate.push(args.slice(1).map((w) => (/^[\w./@:=-]+$/.test(w.text) ? w.text : `'${w.text.replace(/'/g, `'\\''`)}'`)).join(" "));
     const said = /^(?:echo|printf)$/.test(s.piped?.words[0]?.text ?? "") ? [s.piped!.words.slice(1).map((w) => w.text).join(" ")] : [];
-    for (const c of [...inner, ...separate, ...said, s.input, ...scripts]) {
+    for (const c of [...inner, ...separate, ...said, s.input]) {
       const r = depth < 4 && c.trim() ? await shell(rules, c, cwd, depth + 1) : ALLOW;
       if (r.deny) return r;
     }
-    return ALLOW;
+    return script ? runs(rules, script.text, text, cwd, depth, true) : ALLOW;
   }
 
-  if (INTERPRETERS.has(program) || /^\.{0,2}\//.test(words[0]!.text) || SCRIPT.test(words[0]!.text)) {
+  if (program === "source" || program === ".") return args[0] ? runs(rules, args[0].text, text, cwd, depth, true) : ALLOW;
+  if (INTERPRETERS.has(program) || /^(?:\.{0,2}|~)\//.test(words[0]!.text) || SCRIPT.test(words[0]!.text)) {
     // `bun test x.ts` and the like work on a file and do not run it as a mail program.
     if (/^(?:bun|bunx|deno)$/.test(program) && /^(?:test|build|install|add|pm|check|lint|fmt)$/.test(args[0]?.text ?? "")) return ALLOW;
-    const files = words.filter((w) => SCRIPT.test(w.text) && !/\/plugins\/(?:gmail-commander|cache\/[^/]+\/gmail-commander\/[^/]+)\//.test(w.text)).map((w) => ({ name: w.text, path: isAbsolute(home(w.text)) ? home(w.text) : resolve(cwd, w.text), body: fileText(w.text, cwd) ?? "" }));
-    const behind = args.map((w) => w.text).filter((a) => !SCRIPT.test(a));
     // `bunx tsc x.ts` and the like hand the file to another program.
     if (program === "bunx" && !SCRIPT.test(args[0]?.text ?? "") && !INTERPRETERS.has(args[0]?.text ?? "")) return ALLOW;
     // The arguments count with the script: they can be the recipients.
     const ran = new Set(words.filter((w) => SCRIPT.test(w.text)).map((w) => baseName(w.text)));
     const here = all.filter((x) => x.input && x.words.some((w) => ran.has(baseName(w.text.replace(/^\d?>+/, ""))))).map((x) => x.input);
+    // Every file that runs, whatever its name: the one that is called, the first that is given, and all with a script's name.
+    // Behind code in the command itself (`python3 -c ... data.txt`) a file is its data.
+    const inline = args.some((w) => /^(?:-[a-z]*[cepr]|--eval|--print)$/i.test(w.text));
+    const called = !INTERPRETERS.has(program) ? words[0]! : inline ? undefined : firstFile(args, cwd);
+    for (const f of new Set([called, ...words.filter((w) => SCRIPT.test(w.text))])) {
+      const r = f ? await runs(rules, f.text, text, cwd, depth, false) : ALLOW;
+      if (r.deny) return r;
+    }
     return first(
       () => code(rules, `${text}\n${s.input}\n${s.piped?.input ?? ""}`, `code given to ${program}`),
-      ...files.map((f) => () => code(rules, `${f.body}\n${text}`, `the script ${f.name}`, false, () => !runIsForSending(f.path, behind) && isCommitted(f.path))),
       // A script that the same command writes first.
       ...here.map((h) => () => code(rules, `${h}\n${text}`, "code in a here-document")),
     );
@@ -514,12 +580,89 @@ async function segment(rules: SenderRules, s: Segment, all: Segment[], cwd: stri
     if (MAIL_PAGE.test(text) && !SEARCH_PAGE.test(text) && covered(rules, text)) return judge(rules, { to: text, what: `${program} on a mail page` });
   }
   // Other programs with a mail command of their own: orca google gmail send, m365 outlook mail send, lark-cli mail send, ...
-  if (/^(?:orca|m365|lark-cli|resend|mgc|az|aws|composio|zapier)$/.test(program) && has(/^(?:g?mail|outlook|calendar|event|drive|emails?|sesv?2?|send-(?:raw-)?email|google)$/i) && has(WRITES)) {
+  // `orca orchestration send` is a message from agent to agent.
+  if (!(program === "orca" && args[0]?.text === "orchestration") && /^(?:orca|m365|lark-cli|resend|mgc|az|aws|composio|zapier)$/.test(program) && has(/^(?:g?mail|outlook|calendar|event|drive|emails?|sesv?2?|send-(?:raw-)?email|google)$/i) && has(WRITES)) {
     const to = flag(args, "--to", "--cc", "--bcc", "--attendee", "--attendees", "--invite", "--email", "--with", "--destination", "--message", "--data", "--json", "--params");
     const mail = has(/^(?:g?mail|emails?|sesv?2?|send-(?:raw-)?email)$/i);
     return judge(rules, { to: text, from: program === "orca" || program === "composio" ? undefined : { senders: flag(args, "--from", "--sender", "--source", "--from-email-address").flatMap((w) => addressesIn(w.text)), unread: false }, hidden: mail && (open(to) || addressesIn(text).length === 0), what: `${program} mail`, does: !mail ? undefined : has(/^(?:draft|drafts|create|update|create-draft)$/i) && !has(/^(?:send|reply|forward)/i) ? "draft" : "send" });
   }
-  return ALLOW;
+  return behind(rules, s, words, all, cwd, depth, tail);
+}
+
+/** Programs that only name others, or work on files, and do not start what stands behind them. */
+const STARTS_NOTHING = new Set("brew apt apt-get dnf man which type whereis tldr cp mv rm mkdir touch chmod chown ln sed jq sort uniq cut tr test [ [[ export set unset local read cd pushd popd kill pkill pgrep killall npm pnpm yarn pip cargo rustup launchctl tar zip unzip open code vim nano less more bat biome eslint prettier tsc shellcheck ruff mypy for case select function true false return exit wait sleep".split(" "));
+const MAILERS = new Set([...SENDMAILS, "gws", "gwscli", "gam", "curl", "orca", "m365", "gmail", "source"]);
+/**
+ * A program that this guard does not know can start another one: `vault run x --`, `setsid`, `parallel`, `find -exec`.
+ * So a known program behind it is judged as if it stood first, and also whatever stands behind `--`.
+ */
+async function behind(rules: SenderRules, s: Segment, words: Word[], all: Segment[], cwd: string, depth: number, tail: boolean): Promise<Finding> {
+  if (tail) return ALLOW;
+  const program = baseName(words[0]!.text);
+  let starts = 0;
+  const judged = (i: number) => segment(rules, { ...s, words: words.slice(i) }, all, cwd, depth, true);
+  for (let i = 1; i < words.length; i++) {
+    const before = words[i - 1]!.text;
+    const name = baseName(words[i]!.text).replace(/^python[\d.]+$/, "python");
+    const started = /^(?:find|fd|fdfind)$/.test(program) && /^-(?:exec|execdir|ok|okdir|x|X)$/.test(before);
+    if (!started && (LOOKS.test(program) || STARTS_NOTHING.has(program))) continue;
+    const command = /\s/.test(words[i]!.text) && (/^(?:-c|-e|--(?:command|cmd|exec|run))$/.test(before) || program === "parallel");
+    if (command && depth < 4) {
+      const r = await shell(rules, words[i]!.text, cwd, depth + 1);
+      if (r.deny) return r;
+    }
+    // `--subject mail`: a word of the language as the value of a flag.
+    const known = (INTERPRETERS.has(name) || (MAILERS.has(name) && i < words.length - 1)) && !(name === "mail" && /^--\w/.test(before));
+    if (!started && !known && before !== "--") continue;
+    if (++starts > MOST_STARTS) return { deny: true, reason: "REFUSED: this command names too many programs to be read. Split it." };
+    const r = await judged(i);
+    if (r.deny) return r;
+  }
+  const own = !/^[\w.+-]+$/.test(program) || LOOKS.test(program) || STARTS_NOTHING.has(program) ? undefined : scriptOf(program);
+  return own ? runs(rules, own, words.slice(1).map((w) => w.text).join("\n"), cwd, depth, false) : ALLOW;
+}
+const COMMANDS = new Map<string, string | undefined>();
+/** The file of a command that is called by its name alone, when it is a script below the home folder. */
+function scriptOf(program: string): string | undefined {
+  if (!COMMANDS.has(program)) {
+    const at = (process.env.PATH ?? "").split(":").filter((d) => d.startsWith(`${homedir()}/`)).map((d) => resolve(d, program)).find((f) => existsSync(f));
+    COMMANDS.set(program, at && !realpathSync(at).includes("/node_modules/") && fileText(at, "/")?.startsWith("#!") ? at : undefined);
+  }
+  return COMMANDS.get(program);
+}
+
+/** This plugin as it is installed. Its mail tool judges itself, and its guards hold the words that they look for. */
+const isInstalled = (path: string) => path.startsWith(`${homedir()}/.claude/plugins/`) && /\/gmail-commander\//.test(path);
+const SHELL_FILE = /\.(?:sh|bash|zsh|ksh|command)$/i;
+/** `$(dirname "$0")` and `$(cd "$(dirname "$0")/.." && pwd)` in a script: how it finds the files beside it. */
+const withOwnFolder = (script: string, folder: string) =>
+  script
+    .replace(/\$\(\s*dirname\s+(?:--\s+)?"?\$(?:0|\{0\}|BASH_SOURCE|\{BASH_SOURCE(?:\[0\])?(?::-\$0)?\})"?\s*\)|\$\{(?:0|BASH_SOURCE(?:\[0\])?)%\/\*\}/g, () => folder)
+    .replace(/\$\(\s*(?:CDPATH=\S*\s+)?cd\s+(?:-P\s+)?(?:--\s+)?"?([^"$`()\n]{1,500}?)"?\s*(?:>\s*\/dev\/null\s*)?(?:2>&1\s*)?&&\s*pwd(?:\s+-P)?\s*\)/g, (all, at: string) => (at.startsWith(folder) ? resolve(at) : all));
+/** A file that is about to run. `asShell`: a shell reads it. */
+async function runs(rules: SenderRules, name: string, args: string, cwd: string, depth: number, asShell: boolean): Promise<Finding> {
+  const path = resolve(cwd, home(name));
+  const body = isInstalled(path) ? undefined : fileText(name, cwd);
+  if (body === undefined || body.includes("\0")) return ALLOW;
+  const named = isNamed(rules.programs, path);
+  if (!named && depth < 4 && (asShell || SHELL_FILE.test(name) || /^#!.*\b(?:ba|z|k|da)?sh\b/.test(body))) {
+    const r = await shell(rules, withOwnFolder(body, dirname(path)), cwd, depth + 1);
+    if (r.deny) return r.reason.includes(name) ? r : { deny: true, reason: `${r.reason}\nIn the script ${name}.` };
+  }
+  return code(rules, `${body}\n${args}`, `the script ${name}${/^#!.*\bphp|^<\?php/.test(body) ? " (php)" : ""}`, false, () => named);
+}
+
+/** The short flags of curl that take a value: it stands in the same word, behind others, or in the next one. */
+const WITH_VALUE = "AbcCdDeEFHKmoPQrtTuUwxXyYz";
+function shortFlags(args: Word[]): Array<{ name: string; value: string }> {
+  const out: Array<{ name: string; value: string }> = [];
+  for (let i = 0; i < args.length; i++) {
+    const w = args[i]!.text;
+    if (!/^-[A-Za-z0-9#:]/.test(w)) continue;
+    const at = [...w].findIndex((c, j) => j > 0 && WITH_VALUE.includes(c));
+    if (at > 0) out.push({ name: w[at]!, value: w.slice(at + 1) || (args[++i]?.text ?? "") });
+  }
+  return out;
 }
 
 /** The mail in a `raw` field, decoded; undefined when there is none. */
@@ -552,7 +695,7 @@ export async function shell(rules: SenderRules, command: string, cwd: string, de
   let where = cwd;
   for (const s of all) {
     const words = programOf(s.words);
-    if (words[0]?.text === "cd" && words[1] && !words[1].open) where = isAbsolute(home(words[1].text)) ? home(words[1].text) : resolve(where, words[1].text);
+    if (/^(?:cd|pushd)$/.test(words[0]?.text ?? "") && words[1] && !words[1].open) where = isAbsolute(home(words[1].text)) ? home(words[1].text) : resolve(where, words[1].text);
     const r = await segment(rules, s, all, where, depth);
     if (r.deny) return r;
   }
@@ -571,13 +714,20 @@ export function toolCall(rules: SenderRules, name: string, input: Json): Finding
   const values = strings(input);
   const text = values.map(([, v]) => v).join("\n");
   // A tool that runs others names them in its arguments.
-  const names = [name.replace(/([a-z])([A-Z])/g, "$1_$2"), ...values.filter(([, v]) => /^(?:GMAIL|OUTLOOK|GOOGLE\w*|google\.\w+)[_.][\w.]+$/.test(v)).map(([, v]) => v)];
+  const plain = name.replace(/([a-z])([A-Z])/g, "$1_$2");
+  // And one tool for many things says in a field what it does: `manage_gmail` with the action `send`.
+  const verbs = values.filter(([k, v]) => /^(?:action|operation|op|method|command|mode|type)$/i.test(k) && /^[\w.\- ]{1,40}$/.test(v)).map(([, v]) => `${plain}_${v.replace(/([a-z])([A-Z])/g, "$1_$2").replace(/\s+/g, "_")}`);
+  const names = [plain, ...verbs, ...values.filter(([, v]) => /^(?:GMAIL|OUTLOOK|GOOGLE\w*|google\.\w+)[_.][\w.]+$/.test(v)).map(([, v]) => v)];
+  const toAddress = values.some(([k, v]) => /^(?:to|cc|bcc)$/i.test(k) && v.includes("@") && addressesIn(v).length > 0);
   const keyed = values.filter(([k]) => RECIPIENT_KEY.test(k)).map(([, v]) => v).join(" , ");
   const to = keyed || text;
   for (const n of names) {
     const last = n.split("__").pop()!;
-    if (READS.test(last) && !/send|draft_?create|create_?draft/i.test(last)) continue;
-    const mail = (/mail|outlook/i.test(n) && /(?:^|[_.\-])(?:send|draft|drafts|reply|forward|compose|create|update)(?:$|[_.\-])/i.test(last) && !/label|filter|event|calendar/i.test(last)) || /create_?draft|send_?e?mail/i.test(last);
+    const writes = /send|draft_?(?:create|update|modify)|(?:create|update|modify|edit)_?draft/i.test(last);
+    if (READS.test(last) && !writes) continue;
+    const mail = (/mail|outlook/i.test(n) && /(?:^|[_.\-])(?:send|draft|drafts|reply|forward|compose|create|update)(?:$|[_.\-])/i.test(last) && !/label|filter|event|calendar/i.test(last)) || /create_?draft|send_?e?mail/i.test(last) || (/draft/i.test(last) && writes) ||
+      // Its name does not say mail, but the service is one with mail, or the message goes to an address.
+      (/(?:^|[_.\-])send(?:$|[_.\-])/i.test(last) && (/gws|google|workspace|ms365|microsoft|graph|imap|smtp|resend|sendgrid|mailgun|postmark/i.test(n) || toAddress || !!rawMail(JSON.stringify(input))));
     if (mail) {
       const raw = rawMail(JSON.stringify(input));
       const answers = values.some(([k]) => /reply|thread|draft_?id|message_?id/i.test(k));
@@ -645,19 +795,20 @@ export async function check({ tool, input, cwd }: Call, rules: SenderRules): Pro
   return r.deny ? r : toolCall(rules, tool, input);
 }
 
-/** Words without which no call can be about mail: everything else is let through before anything is read. */
+/** Words without which no call can be about mail: everything else is let through before anything is read. A command is always read, because a script can have any name. */
 const ABOUT_MAIL = /mail|answers|confirmation|resend|gmail|smtp|outlook|calendar|event|drive|permission|share|resend|sendgrid|postmark|\bgam\b|gws|osascript|draft|msmtp|mutt|swaks|himalaya|aerc|composio|m365|lark|bun|node|python|\.(?:[cm]?[jt]s|py|sh|rb|pl)\b|\.\//i;
 
 export async function decide(text: string, { mustExist = false } = {}): Promise<Finding> {
-  if (!ABOUT_MAIL.test(text)) return ALLOW;
+  if (!ABOUT_MAIL.test(text) && !/"(?:command|cmd|script)\\?"\s*:/.test(text)) return ALLOW;
   const call = callFrom(JSON.parse(text) as Json);
+  stopAt = Date.now() + MOST_MS;
   let rules: SenderRules | null;
   try {
     rules = loadSenderRules({ mustExist });
   } catch (e) {
     if (!(e instanceof SenderError)) throw e;
     // Nobody knows now whom the rules cover, so every mail counts as covered. Other work goes on.
-    const everybody: SenderRules = { ...NO_RULES, rules: [{ name: "unreadable", senders: [], domains: [], addresses: { path: "", entries: [] }, never: [], everybody: true }], noSending: true, confirm: false, confirmKeys: [] };
+    const everybody: SenderRules = { ...NO_RULES, rules: [{ name: "unreadable", senders: [], domains: [], addresses: { path: "", entries: [] }, never: [], everybody: true }], noSending: true, confirm: true };
     return (await check(call, everybody)).deny ? { deny: true, reason: e.message } : ALLOW;
   }
   return rules ? check(call, rules) : ALLOW;
@@ -672,7 +823,7 @@ if (import.meta.main) {
     found = await decide(text, { mustExist: process.argv.includes("--require") });
   } catch (e) {
     // A call that this checker cannot understand is stopped only when it has to do with sending mail.
-    if (/sendmail|gmail|smtp|mailto:|send_?e?mail|create_?draft|outgoing message/i.test(text) && /@/.test(text)) found = { deny: true, reason: `REFUSED: the sender check could not read this call (${(e as Error).name}), and it looks like mail.` };
+    if (/sendmail|gmail|smtp|mailto:|send_?e?mail|create_?draft|outgoing message|\bgws\b|\bgam\b|\bmail\s+-/i.test(text)) found = { deny: true, reason: `REFUSED: the sender check could not read this call (${(e as Error).name}), and it looks like mail.` };
   }
   if (!found.deny) process.exit(0);
   const reason = `BLOCKED (mail-sender-guard): ${found.reason}`;

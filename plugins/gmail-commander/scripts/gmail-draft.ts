@@ -176,7 +176,7 @@ import { ClosedLabels } from "./gmail-cli/lib/closed-labels.ts";
 import { AddressError, addressesAsked, entriesOf } from "./gmail-cli/lib/addresses.ts";
 import { ArgumentError, atMost, readArguments, type Arguments, type Flag } from "./gmail-cli/lib/arguments.ts";
 import { DropRules, withDropHeaders } from "./gmail-cli/lib/drop-rules.ts";
-import { SenderError, checkOutgoing, envelopeLines, envelopeOfDraft, envelopeToShow, guardedGmail, judgeAsked } from "./gmail-cli/lib/sender-rules.ts";
+import { SenderError, checkOutgoing, envelopeLines, envelopeOfDraft, guardedGmail, judgeAsked, shownOf } from "./gmail-cli/lib/sender-rules.ts";
 import { RouteConfigError, closedLabelsOf, dropsOf, readsOf, routeOf, signInOf } from "./gmail-cli/lib/route.ts";
 import { SignInError } from "./gmail-cli/lib/sign-in-error.ts";
 import { assertSafeStart } from "./gmail-cli/lib/start-program.ts";
@@ -1694,7 +1694,7 @@ if (import.meta.main) {
   const message = { raw: b64url(mime), ...(threadId ? { threadId } : {}) };
 
   if (args.dryRun) {
-    const shown = mailbox ? await mailbox.tryDraft(message) : envelopeToShow((await checkOutgoing(call, message)).mime.headers, false);
+    const shown = mailbox ? await mailbox.tryDraft(message) : shownOf(await checkOutgoing(call, message));
     for (const line of ["Dry run: every check passed, and no draft was made.", ...envelopeLines(shown)]) console.error(line);
     console.log(JSON.stringify({ dryRun: true, draftId: null, envelope: shown }));
     process.exit(0);
