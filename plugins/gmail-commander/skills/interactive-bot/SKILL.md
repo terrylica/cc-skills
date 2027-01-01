@@ -1,12 +1,12 @@
 ---
 name: interactive-bot
-description: Gmail Commander Telegram bot - slash commands, inline keyboards, compose and reply flow, AI free-text routing. Built by buildBot() in this plugin and run by a private Restate deployment. TRIGGERS - telegram bot, bot commands, inbox bot
+description: Gmail Commander Telegram bot - slash commands, inline keyboards, AI free-text routing. It only reads mail. Built by buildBot() in this plugin and run by a private Restate deployment. TRIGGERS - telegram bot, bot commands, inbox bot
 allowed-tools: Read, Bash, Grep, Glob
 ---
 
 # Interactive Bot
 
-Gmail Commander Telegram bot — slash commands for email access + AI-powered free-text routing. This skill explains what the bot does and where its code lives; operating the running bot is covered by [bot-process-control](../bot-process-control/SKILL.md).
+Gmail Commander Telegram bot — slash commands for reading email + AI-powered free-text routing. It makes no drafts and sends nothing. This skill explains what the bot does and where its code lives; operating the running bot is covered by [bot-process-control](../bot-process-control/SKILL.md).
 
 > **Self-Evolving Skill**: This skill improves through use. If instructions are wrong, parameters drifted, or a workaround was needed — fix this file immediately, don't defer. Only update for real, reproducible issues.
 
@@ -33,9 +33,6 @@ grep -n "export async function buildBot" "$PLUGIN/scripts/bot.ts" || echo "build
 | /inbox   | Show recent inbox emails                |
 | /search  | Search emails (Gmail query syntax)      |
 | /read    | Read email by ID                        |
-| /compose | Compose a new email                     |
-| /reply   | Reply to an email                       |
-| /abort   | Cancel current compose/reply action     |
 | /drafts  | List draft emails                       |
 | /digest  | Triage the last N hours now (default 6) |
 | /status  | Bot status and stats                    |
@@ -45,12 +42,13 @@ grep -n "export async function buildBot" "$PLUGIN/scripts/bot.ts" || echo "build
 
 **Tier 1 — Deterministic**: Slash commands call the Gmail CLI directly (through `scripts/lib/gmail-client.ts`, which runs the binary named by `GMAIL_CLI_BIN`).
 
-**Tier 2 — Intelligent**: Free-text messages route through the Agent SDK (`HAIKU_MODEL`) with 4 Gmail MCP tools (list, search, read, draft).
+**Tier 2 — Intelligent**: Free-text messages route through the Agent SDK (`HAIKU_MODEL`) with 3 Gmail MCP tools (list, search, read). There is no tool that writes, and the model is told to say so when it is asked for a draft.
 
 ## Safety Controls
 
+- **Read only**: only the CLI commands in `READ_COMMANDS` ([`scripts/lib/read-only.ts`](../../scripts/lib/read-only.ts)) can be started; `scripts/read-only.test.ts` guards the source
 - **Mutex**: 1 agent query at a time
-- **Timeout**: `AGENT_TIMEOUT_MS` per query (2-minute default)
+- **Timeout**: `AGENT_TIMEOUT_MS` per query (2-minute default); at its end the model is stopped
 - **Circuit Breaker**: 3 failures in a row disables the agent for 10 minutes
 - **Anti-contamination**: Skill contamination detection on all agent responses
 - **Auth Guard**: Only responds to the authorized `TELEGRAM_CHAT_ID`
@@ -59,9 +57,9 @@ grep -n "export async function buildBot" "$PLUGIN/scripts/bot.ts" || echo "build
 
 | Concern                                  | File                                                                     |
 | ---------------------------------------- | ------------------------------------------------------------------------ |
-| Wiring, compose/reply session flow       | [`scripts/bot.ts`](../../scripts/bot.ts) (`buildBot()`)                  |
+| Wiring                                   | [`scripts/bot.ts`](../../scripts/bot.ts) (`buildBot()`)                  |
 | Command list and handlers                | [`scripts/lib/commands.ts`](../../scripts/lib/commands.ts)               |
-| Inline-keyboard callbacks, session store | [`scripts/lib/callbacks.ts`](../../scripts/lib/callbacks.ts)             |
+| Inline-keyboard callbacks                | [`scripts/lib/callbacks.ts`](../../scripts/lib/callbacks.ts)             |
 | Free-text routing, MCP tools             | [`scripts/lib/agent-router.ts`](../../scripts/lib/agent-router.ts)       |
 | Email rendering, HTML escaping           | [`scripts/lib/telegram-format.ts`](../../scripts/lib/telegram-format.ts) |
 | Message chunking (4096-char limit)       | [`scripts/lib/telegram-chunk.ts`](../../scripts/lib/telegram-chunk.ts)   |

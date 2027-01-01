@@ -3,17 +3,15 @@
  * Gmail Commander Bot — Telegram Bot Daemon
  *
  * Always-on daemon using grammY long polling.
- * Provides slash commands for email access and AI-powered free-text routing.
+ * Provides slash commands for reading email and AI-powered free-text routing. It writes no mail (lib/read-only.ts).
  */
 
 import { createTelegramBot, loadBotCredentials } from "./lib/bot-factory.js";
 import { registerCommands, setCommandMenu } from "./lib/commands.js";
-import { registerCallbacks, clearExpiredSessions, pendingSessions } from "./lib/callbacks.js";
+import { registerCallbacks } from "./lib/callbacks.js";
 import { loadBotState } from "./lib/state.js";
 import { auditLog } from "./lib/audit.js";
-import { createDraft } from "./lib/gmail-client.js";
 import { setMailFilter, type MailFilter } from "./lib/mail-filter.js";
-import { escapeHtml } from "./lib/telegram-format.js";
 import { handleAgentQuery } from "./lib/agent-router.js";
 import { acquireLock, releaseLock } from "./lib/session-guard.js";
 
@@ -32,9 +30,8 @@ const PID_FILE = "/tmp/gmail-commander-bot.pid";
  * Extracted so there is exactly ONE definition of "what this bot does" shared by two very different
  * runtimes: the standalone long-polling daemon below, and the Restate `GmailBot` tenant on the mca
  * mini, which owns its own durable poll chain and feeds updates in via `bot.handleUpdate()`.
- * Duplicating the wiring into the tenant was the obvious alternative and was rejected: the
- * compose/reply session flow is ~90 lines of stateful branching, and two copies of it would drift
- * silently, with the divergence only ever showing up as a user-visible misbehaviour in one of them.
+ * Duplicating the wiring into the tenant was the obvious alternative and was rejected: two copies would
+ * drift silently, with the divergence only ever showing up as a user-visible misbehaviour in one of them.
  *
  * Deliberately does NOT: acquire the PID lock, install signal handlers, start polling, or register
  * the periodic timers. Those belong to whoever owns the process lifecycle.
@@ -49,106 +46,11 @@ export async function buildBot({ mailFilter }: { mailFilter?: MailFilter } = {})
   const state = loadBotState();
 
   // Register commands and callbacks
-  registerCommands(bot, state, config.chatId, pendingSessions);
-  registerCallbacks(bot, state);
+  registerCommands(bot, state, config.chatId);
+  registerCallbacks(bot);
 
-    // Handle text messages for pending sessions (compose/reply body input)
-    bot.on("message:text", async (ctx) => {
-      const chatId = ctx.chat.id;
-      const text = ctx.message.text;
-      const session = pendingSessions.get(chatId);
-
-      if (!session) {
-        // No pending session — route to Agent SDK
-        await handleAgentQuery(ctx, text, state);
-        return;
-      }
-
-      // Clear expired sessions
-      clearExpiredSessions();
-      if (!pendingSessions.has(chatId)) {
-        await ctx.reply("<i>Session expired. Please start again.</i>", { parse_mode: "HTML" });
-        return;
-      }
-
-      // Handle compose flow steps
-      if (session.type === "compose") {
-        switch (session.step) {
-          case "to":
-            session.to = text;
-            session.step = "subject";
-            await ctx.reply("<i>Subject:</i>", { parse_mode: "HTML" });
-            return;
-          case "subject":
-            session.subject = text;
-            session.step = "body";
-            await ctx.reply("<i>Body:</i>", { parse_mode: "HTML" });
-            return;
-          case "body":
-            // Create draft
-            try {
-              await createDraft({
-                to: session.to!,
-                subject: session.subject!,
-                body: text,
-                from: session.from,
-              });
-              state.incrementDrafts();
-              state.save();
-              pendingSessions.delete(chatId);
-
-              await ctx.reply(
-                `<b>Draft created!</b>\n\n` +
-                `<b>To</b>: ${escapeHtml(session.to!)}\n` +
-                `<b>From</b>: ${escapeHtml(session.from || "(default)")}\n` +
-                `<b>Subject</b>: ${escapeHtml(session.subject!)}\n\n` +
-                `Review it here:\n` +
-                `  <a href="https://mail.google.com/mail/u/0/#drafts">Gmail Drafts</a>`,
-                { parse_mode: "HTML" }
-              );
-              auditLog("bot.compose_draft", { to: session.to, subject: session.subject });
-            } catch (error) {
-              const msg = error instanceof Error ? error.message : String(error);
-              pendingSessions.delete(chatId);
-              await ctx.reply(`<b>Draft failed</b>: ${escapeHtml(msg)}`, { parse_mode: "HTML" });
-              auditLog("bot.compose_error", { error: msg });
-            }
-            return;
-        }
-      }
-
-      // Handle reply flow
-      if (session.type === "reply" && session.step === "body") {
-        try {
-          await createDraft({
-            to: session.to || "",
-            subject: session.subject || "",
-            body: text,
-            from: session.from,
-            replyTo: session.messageId,
-          });
-          state.incrementDrafts();
-          state.save();
-          pendingSessions.delete(chatId);
-
-          await ctx.reply(
-            `<b>Reply draft created!</b>\n\n` +
-            `<b>To</b>: ${escapeHtml(session.to || "(auto-detected)")}\n` +
-            `<b>Subject</b>: ${escapeHtml(session.subject || "(threaded)")}\n\n` +
-            `Review it here:\n` +
-            `  <a href="https://mail.google.com/mail/u/0/#drafts">Gmail Drafts</a>`,
-            { parse_mode: "HTML" }
-          );
-          auditLog("bot.reply_draft", { messageId: session.messageId, to: session.to });
-        } catch (error) {
-          const msg = error instanceof Error ? error.message : String(error);
-          pendingSessions.delete(chatId);
-          await ctx.reply(`<b>Reply draft failed</b>: ${escapeHtml(msg)}`, { parse_mode: "HTML" });
-          auditLog("bot.reply_error", { error: msg });
-        }
-        return;
-      }
-    });
+  // Everything that is no command is a question for the model.
+  bot.on("message:text", (ctx) => handleAgentQuery(ctx, ctx.message.text, state));
 
   // Register native menu commands.
   //
@@ -193,9 +95,6 @@ async function main() {
     bot.start({
       onStart: () => console.error("Bot is now polling..."),
     });
-
-    // Periodic session cleanup (every 60s)
-    setInterval(clearExpiredSessions, 60_000);
 
     // Periodic state save (every 5 min)
     setInterval(() => state.save(), 5 * 60_000);

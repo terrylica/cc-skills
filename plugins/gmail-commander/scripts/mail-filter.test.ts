@@ -1,14 +1,13 @@
 /** The caller's filter (lib/mail-filter.ts) at the Gmail client of the bot, with a stand-in for the `gmail` program. */
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createDraft, fetchRecentEmails, listDrafts, listInboxEmails, readEmail, searchEmails, updateDraft } from "./lib/gmail-client.ts";
+import { fetchRecentEmails, listDrafts, listInboxEmails, readEmail, searchEmails } from "./lib/gmail-client.ts";
 import { FORWARDED_MESSAGE, HIDDEN_MESSAGE, UNJUDGED_MESSAGE, assertQuestion, assertShown, leftOutLine, setMailFilter, type MailToJudge, type MailVerdict } from "./lib/mail-filter.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "mail-filter-"));
 const cli = join(dir, "gmail");
-const ran = join(dir, "ran");
 const saved = { ...process.env };
 Object.assign(process.env, { GMAIL_CLI_BIN: cli, GMAIL_OP_UUID: "none", AUDIT_DIR: join(dir, "audit") });
 afterAll(() => {
@@ -17,7 +16,7 @@ afterAll(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 const says = (text: string) => {
-  writeFileSync(cli, `#!/bin/sh\ntouch '${ran}'\ncat <<'END'\n${text}\nEND\n`);
+  writeFileSync(cli, `#!/bin/sh\ncat <<'END'\n${text}\nEND\n`);
   chmodSync(cli, 0o755);
 };
 let asked: MailToJudge[] = [];
@@ -41,7 +40,6 @@ const lists: Array<[string, () => Promise<object[]>]> = [
 beforeEach(() => {
   setMailFilter(undefined);
   asked = [];
-  rmSync(ran, { force: true });
   says(MAIL);
 });
 
@@ -83,30 +81,20 @@ describe("one message", () => {
     answer("show");
     expect(await readEmail("a")).toContain("the text");
   });
-  test("no draft is made in answer to a hidden message", async () => {
-    answer("hide");
-    const draft = { to: "x@example.com", subject: "s", body: "b", replyTo: "a" };
-    await expect(createDraft(draft)).rejects.toThrow(HIDDEN_MESSAGE);
-    await expect(updateDraft("r1", draft)).rejects.toThrow(HIDDEN_MESSAGE);
-    expect(existsSync(ran)).toBe(false);
-    answer("show");
-    await createDraft(draft);
-    expect(existsSync(ran)).toBe(true);
-  });
-  test("a question that is over begins no draft, also when the check ended after it", async () => {
-    const stop = new AbortController();
-    let given: number | undefined;
+  test("the end of the time for the checks reaches the filter", async () => {
+    const given: Array<number | undefined> = [];
     setMailFilter({
-      judge: async (_mail, until) => {
-        given = until;
-        stop.abort();
-        return ["show"];
+      judge: async (mail, until) => {
+        given.push(until);
+        return mail.map(() => "show" as const);
       },
-      question: async () => {},
+      question: async (_text, until) => void given.push(until),
     });
-    await expect(createDraft({ to: "x@example.com", subject: "s", body: "b", replyTo: "a" }, { until: 42, signal: stop.signal })).rejects.toThrow();
-    expect(given).toBe(42);
-    expect(existsSync(ran)).toBe(false);
+    await listInboxEmails(5, 42);
+    await searchEmails("x", 5, 43);
+    await readEmail("a", 44);
+    await assertQuestion("x", false, 45);
+    expect(given).toEqual([42, 43, 44, 45]);
   });
   test("without a filter it may be shown", async () => {
     await assertShown("a", ["x"]);

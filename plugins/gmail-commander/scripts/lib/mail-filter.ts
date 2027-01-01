@@ -2,7 +2,7 @@
  * A rule of the caller about which mail this bot may show, beside the rules of the Gmail CLI, which stay as they are.
  *
  * The program that runs the bot hands the filter to buildBot(). From then on every mail on its way to Telegram or to the
- * model goes through it: lists, search, one message, the digest, the tools of the model, and what a button remembers. It is
+ * model goes through it: lists, search, one message, the digest and the tools of the model. It is
  * asked AFTER Gmail gave the text and before anything is done with it, so it judges the conversation as it is now, and
  * each time again. Without a filter nothing changes.
  *
@@ -14,7 +14,7 @@ export interface MailToJudge {
   id: string;
   /** The conversation, when the list named it. */
   threadId?: string;
-  /** Every text that would be shown; empty when only the id is known, as for a reply. */
+  /** Every text that would be shown. */
   texts: string[];
 }
 export type MailVerdict = "show" | "hide" | "unchecked";
@@ -25,11 +25,6 @@ export interface MailFilter {
   judge(mail: readonly MailToJudge[], until?: number): Promise<readonly MailVerdict[]>;
   /** Asked before a free question goes to the model. Throws, in fixed words, when it may not go there. */
   question(text: string, until?: number): Promise<void>;
-}
-/** What the tools of one free question share: the end of the time for checks, and the sign that the question is over. */
-export interface QuestionLimits {
-  until: number;
-  signal: AbortSignal;
 }
 
 export const HIDDEN_MESSAGE = "This message is not shown: its conversation is closed to this bot.";
@@ -70,8 +65,8 @@ export async function onlyShown<T extends object>(list: T[], idOf: (item: T) => 
   return shown;
 }
 
-/** Throws unless this message may be shown, or answered. */
-export async function assertShown(id: string, texts: string[] = [], until?: number): Promise<void> {
+/** Throws unless this message may be shown. */
+export async function assertShown(id: string, texts: string[], until?: number): Promise<void> {
   if (!filter) return;
   const [said] = await verdicts([{ id, texts }], until);
   if (said !== "show") throw new Error(said === "hide" ? HIDDEN_MESSAGE : UNJUDGED_MESSAGE);

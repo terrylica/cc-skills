@@ -8,7 +8,8 @@
 
 import { auditLog } from "./audit.js";
 import { join } from "path";
-import { assertShown, onlyShown, type QuestionLimits } from "./mail-filter.js";
+import { assertShown, onlyShown } from "./mail-filter.js";
+import { assertReadCommand, type ReadCommand } from "./read-only.js";
 import { PRIVATE_EXIT, PRIVATE_LIST_EXIT, UNCHECKED_EXIT } from "../gmail-cli/lib/private-addresses.ts";
 
 /**
@@ -62,15 +63,8 @@ export interface Email {
   inlineImages?: InlineImage[];
 }
 
-export interface DraftOptions {
-  to: string;
-  subject: string;
-  body: string;
-  from?: string;
-  replyTo?: string;
-}
-
-async function runGmailCli(args: string[]): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+async function runGmailCli(...args: [ReadCommand, ...string[]]): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+  assertReadCommand(args[0]);
   const opUuid = Bun.env.GMAIL_OP_UUID;
   if (!opUuid) throw new Error("GMAIL_OP_UUID not set");
 
@@ -107,9 +101,7 @@ function parseResults<T>(stdout: string): T[] {
 const parseEmailJson = (stdout: string, until?: number): Promise<Email[]> => onlyShown(parseResults<Email>(stdout), (m) => m.id, until);
 
 export async function fetchRecentEmails(hours: number): Promise<Email[]> {
-  const { stdout, stderr, exitCode } = await runGmailCli(
-    ["search", `newer_than:${hours}h`, "-n", "50", "--json"]
-  );
+  const { stdout, stderr, exitCode } = await runGmailCli("search", `newer_than:${hours}h`, "-n", "50", "--json");
   if (exitCode !== 0) {
     auditLog("gmail.error", { exitCode, stderr: stderr.slice(0, 500) });
     throw new Error(`Gmail CLI failed (exit ${exitCode}): ${stderr.slice(0, 200)}`);
@@ -117,38 +109,34 @@ export async function fetchRecentEmails(hours: number): Promise<Email[]> {
   return parseEmailJson(stdout);
 }
 
-export async function readEmail(messageId: string, limits?: QuestionLimits): Promise<string> {
-  const { stdout, exitCode } = await runGmailCli(["read", messageId]);
+export async function readEmail(messageId: string, until?: number): Promise<string> {
+  const { stdout, exitCode } = await runGmailCli("read", messageId);
   if (exitCode === PRIVATE_EXIT) {
     auditLog("gmail.read_private", { messageId });
     throw new Error(PRIVATE_READ_MESSAGE);
   }
   if (exitCode === PRIVATE_LIST_EXIT) throw new Error(PRIVATE_LIST_MESSAGE);
   if (exitCode === UNCHECKED_EXIT) throw new Error(UNCHECKED_READ_MESSAGE);
-  if (stdout.trim()) await assertShown(messageId, [stdout], limits?.until);
+  if (stdout.trim()) await assertShown(messageId, [stdout], until);
   return stdout;
 }
 
-export async function searchEmails(query: string, count: number = 10, limits?: QuestionLimits): Promise<Email[]> {
-  const { stdout, stderr, exitCode } = await runGmailCli(
-    ["search", query, "-n", String(count), "--json"]
-  );
+export async function searchEmails(query: string, count: number = 10, until?: number): Promise<Email[]> {
+  const { stdout, stderr, exitCode } = await runGmailCli("search", query, "-n", String(count), "--json");
   if (exitCode !== 0) {
     auditLog("gmail.search_error", { exitCode, stderr: stderr.slice(0, 500) });
     throw new Error(`Gmail search failed (exit ${exitCode}): ${stderr.slice(0, 200)}`);
   }
-  return parseEmailJson(stdout, limits?.until);
+  return parseEmailJson(stdout, until);
 }
 
-export async function listInboxEmails(count: number = 10, limits?: QuestionLimits): Promise<Email[]> {
-  const { stdout, stderr, exitCode } = await runGmailCli(
-    ["list", "-n", String(count), "--json"]
-  );
+export async function listInboxEmails(count: number = 10, until?: number): Promise<Email[]> {
+  const { stdout, stderr, exitCode } = await runGmailCli("list", "-n", String(count), "--json");
   if (exitCode !== 0) {
     auditLog("gmail.list_error", { exitCode, stderr: stderr.slice(0, 500) });
     throw new Error(`Gmail list failed (exit ${exitCode}): ${stderr.slice(0, 200)}`);
   }
-  return parseEmailJson(stdout, limits?.until);
+  return parseEmailJson(stdout, until);
 }
 
 export interface DraftSummary {
@@ -163,49 +151,10 @@ export interface DraftSummary {
 }
 
 export async function listDrafts(count: number = 10): Promise<DraftSummary[]> {
-  const { stdout, stderr, exitCode } = await runGmailCli(
-    ["drafts", "-n", String(count), "--json"]
-  );
+  const { stdout, stderr, exitCode } = await runGmailCli("drafts", "-n", String(count), "--json");
   if (exitCode !== 0) {
     auditLog("gmail.drafts_error", { exitCode, stderr: stderr.slice(0, 500) });
     throw new Error(`Gmail drafts failed (exit ${exitCode}): ${stderr.slice(0, 200)}`);
   }
   return onlyShown(parseResults<DraftSummary>(stdout), (d) => d.messageId);
-}
-
-export async function createDraft(opts: DraftOptions, limits?: QuestionLimits): Promise<string> {
-  if (opts.replyTo) await assertShown(opts.replyTo, [], limits?.until);
-  limits?.signal.throwIfAborted(); // the chat was told that the question is over: no draft after that
-  const args = ["draft", "--to", opts.to, "--subject", opts.subject, "--body", opts.body];
-  if (opts.from) args.push("--from", opts.from);
-  if (opts.replyTo) args.push("--reply-to", opts.replyTo);
-
-  const { stdout, stderr, exitCode } = await runGmailCli(args);
-  if (exitCode !== 0) {
-    auditLog("gmail.draft_error", { exitCode, stderr: stderr.slice(0, 500) });
-    throw new Error(`Gmail draft failed (exit ${exitCode}): ${stderr.slice(0, 200)}`);
-  }
-  return stdout;
-}
-
-export async function deleteDraft(draftId: string): Promise<void> {
-  const { stderr, exitCode } = await runGmailCli(["draft-delete", draftId]);
-  if (exitCode !== 0) {
-    auditLog("gmail.draft_delete_error", { draftId, exitCode, stderr: stderr.slice(0, 500) });
-    throw new Error(`Gmail draft-delete failed (exit ${exitCode}): ${stderr.slice(0, 200)}`);
-  }
-}
-
-export async function updateDraft(draftId: string, opts: DraftOptions): Promise<string> {
-  if (opts.replyTo) await assertShown(opts.replyTo);
-  const args = ["draft-update", draftId, "--to", opts.to, "--subject", opts.subject, "--body", opts.body];
-  if (opts.from) args.push("--from", opts.from);
-  if (opts.replyTo) args.push("--reply-to", opts.replyTo);
-
-  const { stdout, stderr, exitCode } = await runGmailCli(args);
-  if (exitCode !== 0) {
-    auditLog("gmail.draft_update_error", { draftId, exitCode, stderr: stderr.slice(0, 500) });
-    throw new Error(`Gmail draft-update failed (exit ${exitCode}): ${stderr.slice(0, 200)}`);
-  }
-  return stdout;
 }

@@ -4,6 +4,16 @@
 
 ---
 
+## 2026-12-31: The bot only reads mail
+
+**Trigger**: The bot wrote drafts without asking who the sender is, and let the model choose one.
+
+**Fix**: `/compose`, `/reply`, `/abort`, the Reply buttons, the draft tool of the model and the draft functions of the bot's Gmail client are gone. The command table, the tool count and the source map say so.
+
+**Files**: `SKILL.md`, `scripts/bot.ts`, `scripts/lib/`
+
+---
+
 ## 2026-09-26: Describe the deployed bot instead of a local daemon
 
 **Trigger**: "Running Manually" told agents to start `scripts/bot.ts` from a laptop directory, which now competes with the deployed Restate tenant for the bot token. The command table also omitted `/abort`, and the References section linked three files that never existed.

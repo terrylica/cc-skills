@@ -61,15 +61,12 @@ The standalone entry point exists for other installations of this public plugin,
 | /inbox   | Show recent inbox emails                |
 | /search  | Search emails (Gmail query syntax)      |
 | /read    | Read email by ID                        |
-| /compose | Compose a new email                     |
-| /reply   | Reply to an email                       |
-| /abort   | Cancel current compose/reply action     |
 | /drafts  | List draft emails                       |
 | /digest  | Triage the last N hours now (default 6) |
 | /status  | Bot status and stats                    |
 | /help    | Show all commands                       |
 
-> **Note**: `/abort` cancels any in-progress compose or reply session. Works at any step in the flow.
+> **Note**: The bot only reads mail. `/compose`, `/reply` and `/abort` of earlier versions answer that drafts are made in Gmail.
 
 ## OAuth failures in the deployment
 
