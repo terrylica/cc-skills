@@ -151,7 +151,7 @@ source ~/.zshrc && echo "GDRIVE_OP_UUID after reload: ${GDRIVE_OP_UUID:-NOT_SET}
 GDRIVE_OP_UUID="${GDRIVE_OP_UUID}" $HOME/.claude/plugins/marketplaces/cc-skills/plugins/productivity-tools/skills/gdrive-access/scripts/gdrive list 1wqqqvBmeUFYuwOOEQhzoChC7KzAk-mAS
 ```
 
-**If OAuth prompt appears**: This is expected on first run. Browser will open for Google consent.
+**If OAuth prompt appears**: This is expected on first run. Browser will open for Google consent; only the person presses Allow, never an agent.
 
 ---
 

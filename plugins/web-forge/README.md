@@ -4,6 +4,8 @@ Browser automation for the operations vendors give no API for: console-only sett
 
 **Why it exists:** GitHub fine-grained PATs and OAuth apps have no creation API; a Cloudflare token cannot grant itself new scopes; Google Workspace's Gmail Default routing is absent from every admin API and from GAM. The only path is the console, so drive it with a real Chrome and make everything else scripted, secrets-safe and replayable.
 
+**Exception, Google OAuth:** its consent and OAuth client pages are not for this plugin; the person opens them in their normal browser and presses the buttons (see dashboard-forge).
+
 ## Two connection modes
 
 - **extension** — a profile of your everyday Chrome, chosen by account email, through Microsoft's Playwright Extension (set up once with the [chrome-profiles](../chrome-profiles/README.md) plugin: `chrome-profile.sh setup you@example.com`). Use it when the session you need is already signed in there.
