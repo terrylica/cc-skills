@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { DayCount, dayStop, McpClient } from "./gmail-cli/lib/google-mcp-client.ts";
 import { McpMailbox } from "./gmail-cli/lib/google-mcp.ts";
 import { parsePrivateAddresses, screenThreads } from "./gmail-cli/lib/private-addresses.ts";
+import { useStandardFolder } from "./gmail-cli/lib/standard-folder.ts";
 import { limitWithoutWaiting } from "./testing/fake-google-mcp.ts";
 import { startFakeGmail, type Msg } from "./testing/fake-gmail.ts";
 
@@ -18,8 +19,12 @@ setDefaultTimeout(60_000); // a test here starts programs, and this computer can
 const BOSS = "boss@example.com";
 const g = startFakeGmail({ subject: "Lunch", date: Date.parse("2026-12-20T12:00:00Z") });
 const dir = mkdtempSync(join(tmpdir(), "google-mcp-review-"));
-beforeEach(() => g.reset());
+beforeEach(() => {
+  g.reset();
+  useStandardFolder(dir); // not the settings of the person who runs the tests
+});
 afterAll(() => {
+  useStandardFolder(undefined);
   g.stop();
   rmSync(dir, { recursive: true, force: true });
 });
