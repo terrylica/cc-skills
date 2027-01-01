@@ -19,6 +19,8 @@ Both take their browser from [`lib/forge-chrome.mjs`](../../lib/forge-chrome.mjs
 
 > **Self-Evolving Skill**: dashboards drift constantly. When a selector misses or a flow changes, fix the recipe or forge script AND append the drift note to the Vendor Quirks section below — immediately, not later. Only update for real, reproducible breakage.
 
+**Exception, Google OAuth:** never drive Google's consent pages or the Google Cloud console pages that create an OAuth client or consent screen; open them in the person's normal browser, where only the person presses Allow or Create, and let a program move the downloaded client file into the vault, because Google's [OAuth policies](https://developers.google.com/identity/protocols/oauth2/policies) forbid an authorization request in a browser that a program controls.
+
 ## The method — step-and-shoot
 
 Write the forge as small, resumable steps against a LONG-LIVED Chrome (launch once; each step connects, acts, disconnects — `browser.close()` on a CDP connection only detaches, Chrome keeps running). Never author one monolithic script against an unseen UI.
