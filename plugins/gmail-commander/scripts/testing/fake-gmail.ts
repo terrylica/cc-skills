@@ -100,6 +100,8 @@ export function startFakeGmail(defaults: { subject: string; date: number }) {
     files: {} as Record<string, string>,
     /** The labels of the mailbox. */
     labels: MAILBOX_LABELS,
+    /** The addresses this mailbox can send from, the default one first. Gmail puts that one in place of any other. */
+    sendAs: ["me@example.net"],
     failing: undefined as Failing | undefined,
     /** Change an answer before it is sent; `what` as in Failing, or the path. Nothing returned: as it is; a string or a Response is sent as such. */
     change: undefined as ((what: string, answer: Json, url: URL) => unknown) | undefined,
@@ -116,7 +118,7 @@ export function startFakeGmail(defaults: { subject: string; date: number }) {
     },
     /** Back to an empty mailbox that answers everything. */
     reset() {
-      Object.assign(g, { msgs: [], drafts: [], files: {}, labels: MAILBOX_LABELS, failing: undefined, change: undefined, mcp: {}, atOnce: Number.POSITIVE_INFINITY });
+      Object.assign(g, { msgs: [], drafts: [], files: {}, labels: MAILBOX_LABELS, sendAs: ["me@example.net"], failing: undefined, change: undefined, mcp: {}, atOnce: Number.POSITIVE_INFINITY });
       g.forget();
     },
     /** One call to Google's MCP server without the network between, for tests with thousands of calls. */
@@ -161,6 +163,8 @@ export function startFakeGmail(defaults: { subject: string; date: number }) {
     }
     const fields = query.get("fields");
     const named = query.getAll("metadataHeaders");
+    if (kind === "profile") return { emailAddress: g.sendAs[0] };
+    if (kind === "settings") return { sendAs: g.sendAs.map((sendAsEmail, i) => ({ sendAsEmail, isPrimary: i === 0, isDefault: i === 0, verificationStatus: "accepted" })) };
     if (kind === "labels") return { labels: g.labels };
     if (kind === "drafts") {
       const drafts = g.drafts.map((d) => ({ id: d.id, message: { id: d.msg.id, threadId: d.msg.thread ?? "t" } }));

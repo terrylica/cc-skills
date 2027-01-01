@@ -58,6 +58,8 @@
  *   Without the setting the check is not done, and the programs say so.
  */
 import type { gmail_v1 } from "@googleapis/gmail";
+import { SenderError, assertSenderNamed, compare, confirmed, coveredIn, envelopeOf, envelopeToShow, judgeSenders, kindOf, loadSenderRules, peopleIn, rememberEnvelope, type SenderRules, type ShownEnvelope } from "./sender-rules.ts";
+import { contentOf, fieldsOf, type Confirmation, type HeaderFields } from "./draft-confirmation.ts";
 import { DayCount, McpClient, ToolRefusedError, type Tool } from "./google-mcp-client.ts";
 import { addressesAsked, mailboxes, standsIn } from "./addresses.ts";
 import { ClosedLabels } from "./closed-labels.ts";
@@ -93,7 +95,7 @@ import {
   type ThreadVerdict,
   visiblyPrivate,
 } from "./private-addresses.ts";
-import { PERMISSION_DAYS, closedLabelsOf, completeByDate, dayLimitOf, dropsOf, mailboxKindOf, ownAddressesOf, readsOf, signInOf, type MailboxKind } from "./route.ts";
+import { PERMISSION_DAYS, closedLabelsOf, completeByDate, dayLimitOf, draftsFromOf, dropsOf, mailboxKindOf, ownAddressesOf, readsOf, signInOf, type MailboxKind } from "./route.ts";
 import { VerdictStore, type ClearEntry } from "./verdict-store.ts";
 
 /** A message that Google's search does not find counts as not in the mailbox only when its answers are at least this old and their conversation is found. Measured live on 2026-12-28: 1.3 seconds. */
@@ -198,6 +200,8 @@ export interface MailboxOptions {
   kind?: MailboxKind | undefined;
   /** What a person wrote about the lists of a Workspace account. It is about lists only: no check rests on it. */
   byDate?: ReturnType<typeof completeByDate>;
+  /** The default sender of the mailbox, as the settings name it. */
+  draftsFrom?: string | undefined;
 }
 
 export class McpMailbox {
@@ -1036,6 +1040,8 @@ export class McpMailbox {
     const header = (name: string) => decodeEncodedWords(headerOf(mime.headers, name));
     const answered = message.threadId ? (await this.#shown(message.threadId)).find((m) => m.id === this.#answering) : undefined;
     if (message.threadId && !answered) throw new Error("the message this reply answers was not read in this run; no draft was made");
+    const checked = await this.#judgeSender(mime, message.threadId);
+    if (checked && !checked.confirmation.use()) throw new SenderError("REFUSED: the owner's confirmation was used already, or it cannot be marked as used. No draft was made.");
 
     const body = mime.texts.find((t) => t.type === "text/plain")?.text;
     const htmlBody = mime.texts.find((t) => t.type === "text/html")?.text;
@@ -1057,8 +1063,46 @@ export class McpMailbox {
     this.notes.length = 0;
     const stored = await this.#content(draftId, true).catch(() => undefined);
     this.notes.push(...draftNotes(stored, text(made.threadId), mime, answered));
-    // The ids are those of the answer that made the draft. What was read back is judged and never passed on.
-    return { id: draftId, message: { id: "", threadId: text(made.threadId) } };
+    // The ids are those of the answer that made the draft. Of what was read back only sender and recipients are passed on.
+    if (checked) {
+      const wrong = compare(checked.rules, { recipients: [], senders: [] }, checked.fields, stored?.headers);
+      if (wrong) throw new SenderError(`FAILED: ${wrong}. Google's connection can neither choose the sender nor delete the draft ${draftId}: NOBODY MAY SEND IT as it is. The owner deletes it, or opens it and chooses the sender.`);
+    }
+    const result = { id: draftId, message: { id: "", threadId: text(made.threadId) } };
+    // A stored subject that differs could be from private mail, so it is never repeated.
+    const shown = envelopeToShow(stored?.headers ?? mime.headers, stored !== undefined);
+    const asked = header("Subject");
+    rememberEnvelope(result, { ...shown, subject: shown.subject === asked ? asked : "(Gmail stored another one: look at the draft)", ...(checked?.confirmation.textChanged ? { textChanged: true as const } : {}) });
+    return result;
+  }
+
+  /**
+   * The sender rules (sender-rules.ts). Google's connection takes no sender and does not say which one the draft will have,
+   * so for whoever a rule covers the sender counts as not readable and the draft is refused.
+   */
+  async #judgeSender(mime: MimeMessage, threadId: string | null | undefined): Promise<{ rules: SenderRules; fields: HeaderFields; confirmation: Confirmation } | undefined> {
+    const rules = loadSenderRules();
+    if (!rules) return undefined;
+    const { kind, people } = kindOf(mime, threadId);
+    const conversation = [...people, ...(threadId ? peopleIn((await this.#shown(threadId)).map((m) => ({ headers: m.headers, hidden: !m.whole }))) : [])];
+    const refused = judgeSenders(rules, { recipients: envelopeOf(mime.headers).recipients, senders: [], conversation });
+    if (refused) throw new SenderError(`${refused.why} This account uses Google's connection, which cannot name the sender of a draft.`);
+    if (!rules.confirm) return undefined;
+    const said = fieldsOf(mime.headers);
+    assertSenderNamed(said);
+    // A draft with another sender could not be deleted again, so the sender has to be known before it is made.
+    const known = this.#o.draftsFrom?.toLowerCase();
+    if (!known) throw new SenderError('REFUSED: this account uses Google\'s connection, which does not say from which address it makes drafts. No draft was made. The owner has to name that address, the default sender of the mailbox, as "drafts_from" in gmail-routes.json.');
+    if (known !== said.from.address) throw new SenderError("REFUSED: this account uses Google's connection, which makes every draft from the default sender of the mailbox, and that is not the one named with --from. No draft was made. Use the mailbox that owns the address.");
+    // Google writes the name of the sender itself.
+    const fields = { ...said, from: { ...said.from, name: "" } };
+    return { rules, fields, confirmation: await confirmed(rules, { ...fields, ...contentOf(mime), kind, people: coveredIn(rules, conversation), outside: [], choices: [] }) };
+  }
+  /** What `writeDraft` would check, without making the draft. */
+  async tryDraft(message: { raw?: string | null; threadId?: string | null }): Promise<ShownEnvelope> {
+    const mime = readMime(message.raw);
+    const checked = await this.#judgeSender(mime, message.threadId);
+    return { ...envelopeToShow(mime.headers, false), from: "(chosen by Google: this connection takes no sender)", ...(checked?.confirmation.textChanged ? { textChanged: true as const } : {}) };
   }
 
   /** The message a reply answers, by Gmail's id: its Message-ID can be hidden, so the MIME message cannot say it. */
@@ -1132,7 +1176,7 @@ export function openMcpMailbox(account: string, token: () => Promise<string>, ad
   const said = new Set<string>();
   const warn = (line: string) => void (said.has(line) || (said.add(line), console.error(line)));
   const drops = dropsOf(account);
-  return new McpMailbox({ reads, warn, client: new McpClient({ token, day: new DayCount(signInOf(account), undefined, undefined, dayLimitOf(account)) }), list, store: list ? new VerdictStore(account, list) : undefined, kind: mailboxKindOf(account), byDate: completeByDate(account), drops: drops && new DropRules(drops) });
+  return new McpMailbox({ reads, warn, client: new McpClient({ token, day: new DayCount(signInOf(account), undefined, undefined, dayLimitOf(account)) }), list, store: list ? new VerdictStore(account, list) : undefined, kind: mailboxKindOf(account), draftsFrom: draftsFromOf(account), byDate: completeByDate(account), drops: drops && new DropRules(drops) });
 }
 
 /** Whether messageCount says that the messages in an answer are all, and that there is no draft. */

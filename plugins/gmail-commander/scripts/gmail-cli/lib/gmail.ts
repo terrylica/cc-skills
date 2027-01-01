@@ -19,6 +19,7 @@ import { writeFile } from "node:fs/promises";
 import { gmail } from "../vendor/googleapis-gmail.js";
 import type { gmail_v1 } from "@googleapis/gmail";
 import { ClosedLabels } from "./closed-labels.ts";
+import { checkOutgoing, guardedGmail, shownOf, type Rest, type ShownEnvelope } from "./sender-rules.ts";
 import { DropRules, withDropHeaders } from "./drop-rules.ts";
 import { getAuthClient } from "./auth.ts";
 import { getOpUuid, useSignIn } from "./config.ts";
@@ -211,6 +212,30 @@ export function incompleteOf(client: object): string | undefined {
 /** The messages a list names. */
 const listed = (messages: gmail_v1.Schema$Message[] | undefined) => (messages ?? []).filter((m) => m.id);
 
+/**
+ * The client with the sender rules at its last step (sender-rules.ts): every draft it makes goes through them, and its other
+ * ways to write or send a message are closed, because nothing here uses one.
+ */
+function withSenderRules(client: gmail_v1.Gmail, rest: Rest): gmail_v1.Gmail {
+  const guarded = guardedGmail(rest);
+  const closed = (path: string) => () => guarded(path, "POST");
+  const { drafts, messages } = client.users as unknown as Record<"drafts" | "messages", Record<string, unknown>>;
+  drafts.create = async (p: { requestBody?: unknown }) => ({ data: await guarded("drafts", "POST", p.requestBody), status: 200 });
+  for (const name of ["update", "send"]) drafts[name] = closed(`drafts/${name}`);
+  for (const name of ["send", "insert", "import"]) messages[name] = closed(`messages/${name}`);
+  CHECKS.set(client, async (message) => shownOf(await checkOutgoing(rest, message)));
+  return client;
+}
+type Check = (message: { raw?: string | null; threadId?: string | null }) => Promise<ShownEnvelope>;
+const CHECKS = new WeakMap<object, Check>();
+/** What making this draft would check, without making it. */
+export const tryDraft: (client: gmail_v1.Gmail, message: Parameters<Check>[0]) => Promise<ShownEnvelope> = (client, message) => {
+  const mailbox = mailboxOf(client);
+  const check = mailbox ? async (m: typeof message) => mailbox.tryDraft(m) : CHECKS.get(client);
+  if (!check) throw new Error("this client cannot try a draft");
+  return check(message);
+};
+
 /** Create the Gmail client of the signed-in account, over the route its settings name (route.ts). */
 export async function createGmailClient(): Promise<gmail_v1.Gmail> {
   const account = getOpUuid();
@@ -223,7 +248,10 @@ export async function createGmailClient(): Promise<gmail_v1.Gmail> {
     const token = async () => (await auth.getAccessToken()).token ?? "";
     return openMcpMailbox(account, token, loadPrivateAddresses()).client();
   }
-  const client = closeLabels(gmail({ version: "v1", auth }), closedLabelsOf(account));
+  const client = withSenderRules(closeLabels(gmail({ version: "v1", auth }), closedLabelsOf(account)), async (path, method = "GET", body) => {
+    const { data } = await auth.request({ url: `https://gmail.googleapis.com/gmail/v1/users/me/${path}`, method: method as "GET", ...(body === undefined ? {} : { data: body }) });
+    return (data ?? {}) as Record<string, any>;
+  });
   const drops = dropsOf(account);
   if (drops) DROPS.set(client, new DropRules(drops));
   if (reads) READS.set(client, reads);
