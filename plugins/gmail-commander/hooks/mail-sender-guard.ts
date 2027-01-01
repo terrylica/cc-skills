@@ -34,7 +34,7 @@ import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { RECORDS, readCard } from "../scripts/gmail-cli/lib/draft-confirmation.ts";
 import { isChecker, isTest, workOf } from "./lib/file-work.ts";
-import { isNamed } from "./lib/named-program.ts";
+import { standingOf, type Standing } from "./lib/named-program.ts";
 import { NO_RULES, SenderError, isCovered, judgeSenders, loadSenderRules, type SenderRules } from "../scripts/gmail-cli/lib/sender-rules.ts";
 
 type Json = Record<string, unknown>;
@@ -383,10 +383,17 @@ function withVariables(all: Segment[]): Segment[] {
   });
 }
 
+/** The flags of wrappers that take the next word as their value. A short one means something else in each: `time -p` takes none. */
+const LONG_VALUE =
+  /^--(?:with(?:-editable|-requirements)?|(?:only-|no-)?(?:group|extra)|package|python(?:-platform)?|from|directory|project|env-file|config-file|cache-dir|(?:default-)?index(?:-url)?|extra-index-url|find-links|(?:refresh|upgrade|reinstall)-package|link-mode|resolution|prerelease|exclude-newer|color|workspace|user|unset|chdir|adjustment|max-args|max-procs)$/;
+const SHORT_VALUE: Record<string, string> = { uv: "pifPC", npx: "pw", npm: "pw", bunx: "p", sudo: "ughpCTDRrtU", env: "uCP", nice: "n", xargs: "nIPLsdaEJ", caffeinate: "tw", exec: "a" };
+const takesValue = (wrapper: string, flag: string) => LONG_VALUE.test(flag) || (/^-[A-Za-z]$/.test(flag) && !!SHORT_VALUE[wrapper]?.includes(flag[1]!));
 /** The words from the program on, without assignments, wrappers and their flags. */
 function programOf(words: Word[]): Word[] {
   let i = 0;
   let wrapped = false;
+  /** Whose flags come next. */
+  let wrapper = "";
   for (; i < words.length; i++) {
     const w = words[i]!.text;
     if (/^[A-Za-z_]\w*=/.test(w)) continue;
@@ -397,11 +404,13 @@ function programOf(words: Word[]): Word[] {
     }
     if (words[i + 1] && STARTS.test(`${baseName(w)} ${words[i + 1]!.text}`)) {
       i++;
+      wrapper = baseName(w) === "bun" ? "bunx" : "npm";
       wrapped = true;
       continue;
     }
     if (WRAPPERS.has(baseName(w)) && w !== "") {
       wrapped = true;
+      if (!/^(?:run|tool)$/.test(w)) wrapper = baseName(w) === "uvx" ? "uv" : baseName(w);
       continue;
     }
     if (/^g?timeout$/.test(baseName(w))) {
@@ -409,11 +418,17 @@ function programOf(words: Word[]): Word[] {
       wrapped = true;
       continue;
     }
-    if (wrapped && w.startsWith("-")) continue;
+    // `uv run -m a.b` is `python -m a.b`.
+    if (wrapper === "uv" && /^(?:-m|--module)$/.test(w)) return [{ text: "python", open: false }, { text: "-m", open: false }, ...words.slice(i + 1)];
+    // The value of a flag is never the program: `uv run --with ruff mailer.py` runs mailer.py.
+    if (wrapped && w.startsWith("-")) {
+      if (takesValue(wrapper, w)) i++;
+      continue;
+    }
     break;
   }
   // Behind a wrapper the first word is the program, whatever files stand behind it: `sudo cp a.sh /opt`. Only behind a flag
-  // it can be that flag's value: `uv run --with x python a.py`, `sudo -u me mail ...`. Then the first known word counts.
+  // that is not known here it can be that flag's value. Then the first known word counts.
   const program = (w: Word) => baseName(w.text).replace(/^python[\d.]+$/, "python");
   const starts = (w: Word) => INTERPRETERS.has(program(w)) || SENDMAILS.has(program(w)) || /^(?:gws|gwscli|gam|curl|osascript)$/.test(program(w));
   const known = (w: Word) => starts(w) || isChecker(program(w)) || LOOKS.test(program(w)) || STARTS_NOTHING.has(program(w));
@@ -525,6 +540,13 @@ function remember(s: Segment, cwd: string, before: Array<() => string>): void {
       if (text !== undefined) put(folder ? join(goal, basename(from)) : goal, text);
     }
     return;
+  }
+  // Edited in place: what it holds then is not known here, so it is no longer the version that stood there.
+  if ((/^g?sed$|^perl$|^ruby$/.test(program) && rest.some((w) => /^-[a-zA-Z]*i|^--in-place/.test(w.text))) || /^(?:patch|ed|ex)$/.test(program)) {
+    for (const path of args) {
+      const text = fileText(path, cwd);
+      if (text !== undefined) put(path, `${text}\n`);
+    }
   }
   // `{ echo a; echo b; } > f`, `for ...; done > f`: all that was printed before.
   const group = words.length === 0 || /^(?:done|fi|esac)$/.test(program);
@@ -790,12 +812,15 @@ async function runs(rules: SenderRules, name: string, args: string, cwd: string,
   FILES.getStore()?.ran.add(path);
   const body = isInstalled(path) ? undefined : fileText(name, cwd);
   if (body === undefined || body.includes("\0")) return ALLOW;
-  const named = isNamed(rules.programs, path);
-  if (!named && depth < 4 && (asShell || SHELL_FILE.test(name) || /^#!.*\b(?:ba|z|k|da)?sh\b/.test(body))) {
+  // Found out only when it matters, because it can ask git.
+  let found: Standing | undefined;
+  const standing = () => (found ??= standingOf(rules.programs, path, body));
+  const told = (r: Finding): Finding => (r.deny && found?.why ? { deny: true, reason: `${r.reason}\n${found.why}` } : r);
+  if (depth < 4 && (asShell || SHELL_FILE.test(name) || /^#!.*\b(?:ba|z|k|da)?sh\b/.test(body))) {
     const r = await shell(rules, withOwnFolder(body, dirname(path)), cwd, depth + 1);
-    if (r.deny) return r.reason.includes(name) ? r : { deny: true, reason: `${r.reason}\nIn the script ${name}.` };
+    if (r.deny && !standing().named) return told(r.reason.includes(name) ? r : { deny: true, reason: `${r.reason}\nIn the script ${name}.` });
   }
-  return code(rules, `${body}\n${args}`, `the script ${name}${/^#!.*\bphp|^<\?php/.test(body) ? " (php)" : ""}`, false, () => named);
+  return told(code(rules, `${body}\n${args}`, `the script ${name}${/^#!.*\bphp|^<\?php/.test(body) ? " (php)" : ""}`, false, () => standing().named));
 }
 
 /** The short flags of curl that take a value: it stands in the same word, behind others, or in the next one. */

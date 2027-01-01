@@ -266,10 +266,11 @@ if grep -qE "$INTERPRETER_RE" <<<"$CMD" || grep -qE "$DIRECT_EXEC_RE" <<<"$CMD";
         # command only reads, checks or copies is no program at all.
         if command -v bun >/dev/null 2>&1; then
           here="$(dirname "${BASH_SOURCE[0]}")"
-          if bun "$here/lib/named-program.ts" "$(realpath "$tok")" ${ADHOC:+--marked} >/dev/null 2>&1; then continue; fi
+          if why="$(bun "$here/lib/named-program.ts" "$(realpath "$tok")" ${ADHOC:+--marked} 2>/dev/null)"; then continue; fi
           if printf '%s' "$INPUT" | bun "$here/mail-sender-guard.ts" --only-names "$(realpath "$tok")" >/dev/null 2>&1; then continue; fi
         fi
         printf 'BLOCKED: %s writes to the Gmail drafts API directly.\n\n' "$tok" >&2
+        if [[ -n "${why:-}" ]]; then printf '%s\n\n' "$why" >&2; fi
         emit_adhoc_block_message
         cat >&2 <<'MSG'
 

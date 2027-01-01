@@ -419,11 +419,11 @@ export function classifyBash(cmd: string, cwd: string, ran?: ReadonlySet<string>
     const src = readSmallFile(script);
     if (src === undefined || !(textSendsGmail(src) || TOKEN_DIR_RE.test(src))) continue;
     // Neither the marker nor a commit lets a script run: an agent could do both itself (owner, 2026-12-31).
-    const named = mayRun(script, ESCAPE_RE.test(src));
+    const { named, why } = mayRun(script, ESCAPE_RE.test(src));
     if (!named && textSendsGmail(src)) {
       return {
         deny: true,
-        reason: `BLOCKED (gmail-send-guard): ${script} calls the Gmail send API directly (found by reading the script; the command line names no endpoint).\n\n${SEND_ADVICE}`,
+        reason: `BLOCKED (gmail-send-guard): ${script} calls the Gmail send API directly (found by reading the script; the command line names no endpoint).\n\n${why ? `${why}\n\n` : ""}${SEND_ADVICE}`,
       };
     }
     if (TOKEN_DIR_RE.test(src) && !named && !SANCTIONED_SCRIPT_RE.test(script)) {

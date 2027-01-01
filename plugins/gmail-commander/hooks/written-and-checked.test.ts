@@ -96,6 +96,29 @@ describe("working on a file is not running it", () => {
       `cat > test_now.py <<'E'\n${MAILER}E\npytest test_now.py`, `python3 -c 'import runpy; runpy.run_path("mailer.py")' mailer.py`,
     ]) expect(await refused(c)).toEqual([c, true]);
   });
+  test("the value of a flag is not the program", async () => {
+    for (const c of [
+      "uv run --with ruff mailer.py", "uv run --with black python3 mailer.py", "uvx --with mypy python mailer.py", "uv run --package test python mailer.py", "uv run --group test --extra lint mailer.py", "uv tool run --from ruff python mailer.py", "uv run -p 3.13 --with pytest mailer.py", "uv run -m mailer", "uv run --with ruff --module mailer",
+      "npx -p prettier tsx mailer.ts", "npx --package eslint -- tsx mailer.ts", "npm exec --package prettier -- tsx mailer.ts", "sudo -u git python3 mailer.py", "env -u test python3 mailer.py", "xargs -I cat python3 mailer.py", `sudo -u cat ${S}`, `time -p ${S}`, `env -i ${S}`,
+    ]) expect(await refused(c)).toEqual([c, true]);
+    for (const c of ["uv run --with requests ruff check mailer.py", "uvx --from ruff ruff check mailer.py", "npx -p typescript tsc --noEmit mailer.ts", "uv run -m pytest test_mailer.py", "sudo -u me cp mailer.py /opt/", "time -p wc -l mailer.py", "nice -n 5 ruff check mailer.py"]) expect(await refused(c)).toEqual([c, false]);
+  });
+  test("a test on the real thing is read like a program that runs", async () => {
+    for (const n of ["live.test.ts", "no-ai-live.test.ts", "sendLive.test.ts", "e2e.test.ts", "smoke_mail.spec.ts"]) {
+      writeFileSync(join(dir, n), TS);
+      expect(await refused(`bun test ${n}`)).toEqual([`bun test ${n}`, true]);
+    }
+    for (const n of ["test_live_mail.py", "test_prod.py"]) {
+      writeFileSync(join(dir, n), MAILER);
+      expect(await refused(`pytest ${n}`)).toEqual([`pytest ${n}`, true]);
+    }
+    for (const n of ["delivery.test.ts", "product.test.ts", "olive.test.ts"]) {
+      writeFileSync(join(dir, n), TS);
+      expect(await refused(`bun test ${n}`)).toEqual([`bun test ${n}`, false]);
+    }
+    writeFileSync(join(dir, "plain-e2e.test.ts"), 'import { expect } from "bun:test";\n');
+    expect(await refused("bun test plain-e2e.test.ts")).toEqual(["bun test plain-e2e.test.ts", false]);
+  });
   test("a package runner and launchctl start the program behind them", async () => {
     for (const c of [`npm exec -- ${S}`, `pnpm exec ${S}`, `yarn dlx ${S}`, `launchctl submit -l x -- ${S}`, `function m { ${S}; }; m`]) expect(await refused(c)).toEqual([c, true]);
   });

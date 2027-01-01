@@ -6,7 +6,8 @@
  * unread is a file that is a test by the runner's own convention (`test_x.py`, `x.test.ts`), because a test of mail code has
  * to name the mail library and talks to a stand-in. Every other file that is given to a runner is read like one that is
  * run: pytest and `bun test ./x.ts` start any file that they are given by name. So is a test that the same command writes,
- * because nobody can have looked at it. What stays open: a file with a test's name that really sends.
+ * because nobody can have looked at it, and one whose name says that it works on the real thing (`live`, `e2e`, `smoke`,
+ * `prod`). What stays open: a file with an ordinary test's name that really sends.
  */
 
 const CHECKERS = new Set(
@@ -26,8 +27,13 @@ const loaded = (args: readonly string[]) =>
     if (!LOADS.test(name)) return [];
     return value !== undefined ? [value] : args[i + 1] ? [args[i + 1]!] : [];
   });
-/** A test by its name. A node id of pytest (`x.py::test_a`) names the file before it. */
-export const isTest = (path: string): boolean => TEST_NAME.test(path.replace(/::.*$/s, "").split("/").pop()!);
+/** A word of the name that says that the test does not use a stand-in: `no-ai-live-test`, `test_e2e_mail`, `sendLive`. */
+const REAL_THING = /(?:^|[^a-z0-9])(?:live|e2e|smoke|prod|production)(?:$|[^a-z0-9])/i;
+/** A test by its name, and not one on the real thing. A node id of pytest (`x.py::test_a`) names the file before it. */
+export const isTest = (path: string): boolean => {
+  const name = path.replace(/::.*$/s, "").split("/").pop()!;
+  return TEST_NAME.test(name) && !REAL_THING.test(name.replace(/([a-z0-9])([A-Z])/g, "$1-$2"));
+};
 const tests = (args: readonly string[]): Work => ({ kind: "tests", runs: [...new Set([...args.map((a) => a.replace(/::.*$/s, "")).filter((a) => !a.startsWith("-") && !isTest(a)), ...loaded(args)])] });
 const checks = (args: readonly string[]): Work => ({ kind: "checks", runs: loaded(args) });
 

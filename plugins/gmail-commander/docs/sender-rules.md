@@ -38,7 +38,7 @@ never-sender me@example.org
 | `recipient-address <address>` | one bare address; its plus forms count too, and at Gmail its dots do not                                                                     |
 | `never-sender <address or domain>` | never writes to the people of this rule, also not when the owner has confirmed it |
 | `no-sending` | for everything: the guard refuses to send. Stands anywhere in the file |
-| `send-program <path> [sha256:<64 digits>]` | the guard lets this one program run although it can send or draft; the full path, one line each. With the hash only while its content is the same. A file may hold nothing but such lines; then it refuses nothing by itself |
+| `send-program <path> [sha256:<64 digits>]` | the guard lets this one program run although it can send or draft, also its merged versions in other worktrees; the full path, one line each. With the hash only while its content is the same. A file may hold nothing but such lines; then it refuses nothing by itself |
 | `confirm-drafts` | for everything: no draft without the owner's confirmation |
 | `confirm-key <type> <key>` | only confirmations that this public key signed count; without a comment behind it |
 
@@ -86,9 +86,16 @@ With `no-sending` these ways to send are refused for everybody: Gmail's send cal
 
 **Programs that may send.** Only those in a `send-program` line, by their full path: the owner writes it, and the list is empty by default. A program without such a line is refused when its code can send, also for other work and also when it is committed: an agent can write and commit a script. Without the hash the line trusts whatever the file holds later. The rules for covered people still count for the addresses that stand in the call or the code.
 
-A line opens all that the program does, its sending and drafting included, and it is for that one file: the same program in another worktree of its repository is another file and is refused.
+A line opens all that the program does, its sending and drafting included.
 
-**Checking a file is not running it.** Linters, formatters, type checkers and compilers (`ruff`, `tsc`, `prettier`, `python3 -m py_compile`, `node --check`, `bash -n`), and programs that read or copy, go on, whatever the file names. What they load themselves, such as a plugin or a configuration, is read like a program. A test runner does run code, so there the line is the file's name: a test by the runner's own convention (`test_x.py`, `x.test.ts`) goes on, because a test of mail code has to name the mail library; any other file given to `pytest` or `bun test` is read like one that is run, and so is a test that the same command writes. A test run by `python3` or `bun` itself is run. What stays open is a file with a test's name that really sends. The list is in [`hooks/lib/file-work.ts`](../hooks/lib/file-work.ts).
+**The same program in another worktree.** Programs write their data beside themselves, so run the copy of the worktree that you work in, never the one of another checkout. A line also covers the same path in every other worktree of its repository, when the content is a version that stood at that path on `origin/main`, the newest or an older one. Git is asked on this computer, without the network. Every other content is refused there, also a committed one, and so is a copy outside the repository. The refusal says so:
+
+- You did not change it: `git fetch origin`, and bring the branch up to date. The version can be merged and not known here yet.
+- You changed it: test it with its test file. A live run waits for the merge, or is the owner's decision.
+
+With a hash in the line the hash decides, in every worktree. Not seen: a changed module that an unchanged program loads, a file that `git checkout` or another program replaces in the same command, and somebody who moves `origin/main` on this computer by hand.
+
+**Checking a file is not running it.** Linters, formatters, type checkers and compilers (`ruff`, `tsc`, `prettier`, `python3 -m py_compile`, `node --check`, `bash -n`), and programs that read or copy, go on, whatever the file names. What they load themselves, such as a plugin or a configuration, is read like a program. A test runner does run code, so there the line is the file's name: a test by the runner's own convention (`test_x.py`, `x.test.ts`) goes on, because a test of mail code has to name the mail library; any other file given to `pytest` or `bun test` is read like one that is run, and so are a test that the same command writes and one with `live`, `e2e`, `smoke` or `prod` as a word of its name. A test run by `python3` or `bun` itself is run. What stays open is a file with an ordinary test's name that really sends, and one that the runner finds by itself. The list is in [`hooks/lib/file-work.ts`](../hooks/lib/file-work.ts).
 
 **A script written and run in one command** is judged by the text that the command writes: here-documents, `echo`, `printf`, `tee`, `cat`, copies and groups, into any file name.
 
