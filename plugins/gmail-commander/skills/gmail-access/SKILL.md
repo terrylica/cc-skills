@@ -965,7 +965,7 @@ mv ~/.claude/tools/gmail-tokens/<uuid>.json ~/.claude/tools/gmail-tokens/<uuid>.
 rm ~/.claude/tools/gmail-tokens/<uuid>.json.expired
 ```
 
-**Durable fix (stop the weekly death — "keep everything re-auth")**: publish the OAuth app to Production so refresh tokens stop expiring on the 7-day clock.
+**Durable fix (stop the weekly death — "keep everything re-auth")**: publish the OAuth app to Production so refresh tokens stop expiring on the 7-day clock. The person does this in their normal browser; an agent never drives these Google pages.
 
 1. If an account survives indefinitely while another dies weekly, they use **different OAuth apps** (check `accounts.json` `vault` per uuid). Only the dying one is stuck in Testing.
 2. Google Cloud Console → the project owning that OAuth client (the `client_id` prefix is the project number; the CLI prints the full `client_id` in the consent URL during re-auth).

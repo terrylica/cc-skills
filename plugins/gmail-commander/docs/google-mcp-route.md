@@ -33,7 +33,7 @@ An account that does not say it, the plain form `"google-mcp"` included, counts 
 
 Either route can also carry `closed_labels`, the names of labels that close a conversation: [closed-labels.md](./closed-labels.md).
 
-An account on `google-mcp` needs a sign-in from an OAuth client marked "Use this client for an AI-powered agent"; Google answers any other with HTTP 401. The [personal setup page](https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=desktop&isAgent=true) creates one. The scopes stay `gmail.readonly` and `gmail.compose`.
+An account on `google-mcp` needs a sign-in from an OAuth client marked "Use this client for an AI-powered agent"; Google answers any other with HTTP 401. The [personal setup page](https://console.cloud.google.com/auth/overview/personal?apis=ws,wsmcp,tasksmcp&clientType=desktop&isAgent=true) creates one; the person opens it in their normal browser and presses the buttons, never an agent. The scopes stay `gmail.readonly` and `gmail.compose`.
 
 ## How it fits
 
