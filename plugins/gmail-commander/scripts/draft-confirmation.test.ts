@@ -111,6 +111,12 @@ describe("the card", () => {
     expect(of(WRONG, TAKE("me@club.example"))).toEqual([{ ...WRONG, from: { name: "Me Myself", address: "me@club.example" }, outside: [], choices: [] }]);
     expect(of({ ...WRONG, replyTo: ["me@example.net", "me@club.example"] }, TAKE("me@club.example"))[0]!.replyTo).toEqual(["me@club.example"]);
   });
+  test("a note of the owner beside the yes makes it no yes", () => {
+    const q = cardText(F);
+    const said = (annotations: unknown) => of(F, YES, { tool_response: { answers: { [q]: YES }, annotations } });
+    expect([said({ [q]: { notes: "but change the subject" } }).length, said({ [q]: { notes: "" } }).length, said({ [q]: {} }).length, said(undefined).length]).toEqual([0, 1, 1, 1]);
+    expect(said({ "Another question?": { notes: "x" } })).toHaveLength(1);
+  });
   test("a card with other answers, another order or other words confirms nothing", () => {
     const q = cardFor(WRONG).questions[0]!;
     const yes = EXCEPTION("me@example.net");

@@ -28,10 +28,12 @@
  * NOT A LOCK. It reads what stands in the call and in the files that it runs. What it cannot see is listed in
  * docs/sender-rules.md. There is no escape token, on purpose: the owner asked for a block without one.
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { RECORDS, readCard } from "../scripts/gmail-cli/lib/draft-confirmation.ts";
+import { isChecker, isTest, workOf } from "./lib/file-work.ts";
 import { isNamed } from "./lib/named-program.ts";
 import { NO_RULES, SenderError, isCovered, judgeSenders, loadSenderRules, type SenderRules } from "../scripts/gmail-cli/lib/sender-rules.ts";
 
@@ -327,6 +329,11 @@ export function segmentsOf(command: string, level = 0): Segment[] {
           i = command.length;
         }
       }
+    } else if (c === ">") {
+      // `echo x>f`: the sign begins a word of its own, but for `2>`, `&>` and `>>`.
+      if (word && !/^(?:\d?|&)>?$/.test(word.text)) endWord();
+      put(c);
+      if (command[i + 1] === "|") i++;
     } else if (c === "|") {
       const or = command[i + 1] === "|";
       if (or || command[i + 1] === "&") i++;
@@ -341,7 +348,9 @@ export function segmentsOf(command: string, level = 0): Segment[] {
   return [...out, ...nested.flatMap((n) => segmentsOf(n, level + 1))];
 }
 
-const WRAPPERS = new Set(["sudo", "env", "command", "exec", "nohup", "time", "do", "then", "else", "if", "while", "until", "{", "!", "nice", "caffeinate", "builtin", "uv", "run", "npx", "xargs", "tool"]);
+const WRAPPERS = new Set(["sudo", "env", "command", "exec", "nohup", "time", "do", "then", "else", "if", "while", "until", "{", "!", "nice", "caffeinate", "builtin", "uv", "uvx", "run", "npx", "bunx", "xargs", "tool"]);
+/** `npm exec x`, `poetry run x`: two words before the program. Not `npm run x`, which names a task. */
+const STARTS = /^(?:(?:npm|pnpm|yarn) (?:exec|dlx|x)|(?:pipx|poetry|pdm|hatch|rye) run|bun x)$/;
 const baseName = (path: string) => path.split("/").pop() ?? path;
 
 const PLUGIN_ROOT = /\$\(\s*(?:\S{0,200}\/)?cc-plugin-root\s+["']?gmail-commander["']?(?:\s+["']?cc-skills["']?)?\s*(?:2>\s*\/dev\/null\s*)?\)/g;
@@ -377,21 +386,40 @@ function withVariables(all: Segment[]): Segment[] {
 /** The words from the program on, without assignments, wrappers and their flags. */
 function programOf(words: Word[]): Word[] {
   let i = 0;
+  let wrapped = false;
   for (; i < words.length; i++) {
     const w = words[i]!.text;
-    if (/^[A-Za-z_]\w*=/.test(w) || (WRAPPERS.has(baseName(w)) && w !== "")) continue;
-    if (/^g?timeout$/.test(baseName(w))) {
-      while (words[i + 1] && /^(?:-|\d)/.test(words[i + 1]!.text)) i++;
+    if (/^[A-Za-z_]\w*=/.test(w)) continue;
+    if (w === "function" && words[i + 1]) {
+      i++;
+      wrapped = true;
       continue;
     }
-    if (i > 0 && w.startsWith("-") && WRAPPERS.has(baseName(words[i - 1]!.text))) continue;
+    if (words[i + 1] && STARTS.test(`${baseName(w)} ${words[i + 1]!.text}`)) {
+      i++;
+      wrapped = true;
+      continue;
+    }
+    if (WRAPPERS.has(baseName(w)) && w !== "") {
+      wrapped = true;
+      continue;
+    }
+    if (/^g?timeout$/.test(baseName(w))) {
+      while (words[i + 1] && /^(?:-|\d)/.test(words[i + 1]!.text)) i++;
+      wrapped = true;
+      continue;
+    }
+    if (wrapped && w.startsWith("-")) continue;
     break;
   }
-  // `uv run --with x python a.py`, `sudo -u me mail ...`: a value of a flag stands where the program was looked for.
-  const known = (w: Word) => INTERPRETERS.has(baseName(w.text).replace(/^python[\d.]+$/, "python")) || SENDMAILS.has(baseName(w.text)) || /^(?:gws|gwscli|gam|curl|osascript)$/.test(baseName(w.text)) || SCRIPT.test(w.text);
-  if (i > 0 && words[i] && !known(words[i]!)) {
-    const later = words.findIndex((w, j) => j > i && known(w));
-    if (later > 0 && WRAPPERS.has(baseName(words[0]!.text))) return words.slice(later);
+  // Behind a wrapper the first word is the program, whatever files stand behind it: `sudo cp a.sh /opt`. Only behind a flag
+  // it can be that flag's value: `uv run --with x python a.py`, `sudo -u me mail ...`. Then the first known word counts.
+  const program = (w: Word) => baseName(w.text).replace(/^python[\d.]+$/, "python");
+  const starts = (w: Word) => INTERPRETERS.has(program(w)) || SENDMAILS.has(program(w)) || /^(?:gws|gwscli|gam|curl|osascript)$/.test(program(w));
+  const known = (w: Word) => starts(w) || isChecker(program(w)) || LOOKS.test(program(w)) || STARTS_NOTHING.has(program(w));
+  if (words[i] && words[i - 1]?.text.startsWith("-") && !known(words[i]!) && !SCRIPT.test(words[i]!.text)) {
+    const later = words.findIndex((w, j) => j > i && (known(w) || SCRIPT.test(w.text)));
+    if (later > 0) return words.slice(later);
   }
   return words.slice(i);
 }
@@ -406,7 +434,23 @@ function flag(words: Word[], ...names: string[]): Word[] {
 }
 
 const home = (p: string) => p.replace(/^(?:~|\$HOME|\$\{HOME\})(?=\/|$)/, homedir());
+/** What one call does with files: the texts that it writes itself, and the files that it runs. */
+interface Files {
+  written: Map<string, string>;
+  ran: Set<string>;
+}
+const FILES = new AsyncLocalStorage<Files>();
+const keyOf = (path: string, cwd: string) => resolve(cwd, home(path).replace(/\$\{(\w+)\}/g, "$$$1"));
+/** The text that this command itself writes into a file. Under another path, as with a folder in a variable, its name decides. */
+function writtenText(path: string, cwd: string): string | undefined {
+  const all = FILES.getStore()?.written;
+  const key = keyOf(path, cwd);
+  if (!all?.size || all.has(key)) return all?.get(key);
+  return existsSync(key) ? undefined : [...all].find(([k]) => basename(k) === basename(key))?.[1];
+}
 function fileText(path: string, cwd: string): string | undefined {
+  const fresh = writtenText(path, cwd);
+  if (fresh !== undefined) return fresh;
   try {
     const abs = isAbsolute(home(path)) ? home(path) : resolve(cwd, path);
     if (!existsSync(abs) || !statSync(abs).isFile() || statSync(abs).size > 2_000_000) return undefined;
@@ -417,10 +461,82 @@ function fileText(path: string, cwd: string): string | undefined {
 }
 
 /** The first word that names a file, but for the one that the output goes to. */
-const firstFile = (args: Word[], cwd: string) => args.find((w, i) => !/^\d?>{1,2}$|^&>{1,2}$/.test(args[i - 1]?.text ?? "") && fileText(w.text, cwd) !== undefined);
+const firstFile = (args: Word[], cwd: string) => outputs(args).rest.find((w) => fileText(w.text, cwd) !== undefined);
+
+/** `> f`, `>f`, `2>>f`, `&>f`: where the output goes. */
+const REDIRECT = /^(1|2|&)?(>{1,2})(.*)$/s;
+/** The words of a simple command without its redirects, and the files that its output goes to. */
+function outputs(words: Word[]): { rest: Word[]; to: Array<{ path: string; append: boolean }> } {
+  const rest: Word[] = [];
+  const to: Array<{ path: string; append: boolean }> = [];
+  for (let i = 0; i < words.length; i++) {
+    const m = REDIRECT.exec(words[i]!.text);
+    if (!m) rest.push(words[i]!);
+    else {
+      const path = m[3] || words[++i]?.text;
+      if (path && m[1] !== "2" && !/^&|^\/dev\//.test(path)) to.push({ path, append: m[2] === ">>" });
+    }
+  }
+  return { rest, to };
+}
+const unescaped = (text: string) => text.replace(/\\(n|t|\\|x27|047|x22|042)/g, (_, c: string) => ({ n: "\n", t: "\t", "\\": "\\", x27: "'", "047": "'", x22: '"', "042": '"' })[c]!);
+/** Programs that print the files they are given, as they are or little changed. */
+const PRINTS = new Set("cat tac head tail sed awk gawk perl grep rg sort uniq cut tr envsubst tee nl bat".split(" "));
+/** More than this is no script that somebody wrote in a command. */
+const MOST_TEXT = 1_000_000;
+/** What a simple command prints, as far as its words, its input and the files that it reads say so. */
+function printed(s: Segment, cwd: string, depth = 0): string {
+  const words = outputs(programOf(s.words)).rest;
+  const program = baseName(words[0]?.text ?? "");
+  const args = words.slice(1).map((w) => w.text);
+  if (program === "echo") return unescaped(args.filter((a, i) => i > 0 || !/^-[neE]+$/.test(a)).join(" "));
+  if (program === "printf") {
+    const [format = "", ...values] = args;
+    const slots = format.split(/%[-\d.]*[sbqd]/).length - 1;
+    if (slots === 0) return unescaped(format);
+    const lines: string[] = [];
+    for (let i = 0; i === 0 || i < values.length; i += slots) {
+      let at = i;
+      lines.push(format.replace(/%[-\d.]*[sbqd]/g, () => values[at++] ?? ""));
+    }
+    return unescaped(lines.join(""));
+  }
+  const input = [s.input, s.piped && depth < 10 ? printed(s.piped, cwd, depth + 1) : ""].filter(Boolean).join("\n");
+  const files = PRINTS.has(program) ? args.filter((a) => !a.startsWith("-")).map((a) => fileText(a, cwd) ?? "") : [];
+  return [input, ...files].filter(Boolean).join("\n").slice(0, MOST_TEXT);
+}
+/** Remembers what a simple command writes into files, so that a later part of the same command that runs one is judged by it. */
+function remember(s: Segment, cwd: string, before: Array<() => string>): void {
+  const written = FILES.getStore()?.written;
+  if (!written) return;
+  const { rest, to } = outputs(s.words);
+  const words = programOf(rest).filter((w) => w.text !== "}");
+  const program = baseName(words[0]?.text ?? "");
+  const args = words.slice(1).map((w) => w.text).filter((a) => !a.startsWith("-"));
+  const put = (path: string, text: string, append = false) => {
+    const key = keyOf(path, cwd);
+    written.set(key, (append ? `${fileText(path, cwd) ?? ""}\n${text}` : text).slice(-MOST_TEXT));
+  };
+  if (/^(?:cp|mv|install|ln)$/.test(program) && args.length > 1) {
+    const goal = args.at(-1)!;
+    const folder = goal.endsWith("/") || goal === "." || (existsSync(keyOf(goal, cwd)) && statSync(keyOf(goal, cwd)).isDirectory());
+    for (const from of args.slice(0, -1)) {
+      const text = fileText(from, cwd);
+      if (text !== undefined) put(folder ? join(goal, basename(from)) : goal, text);
+    }
+    return;
+  }
+  // `{ echo a; echo b; } > f`, `for ...; done > f`: all that was printed before.
+  const group = words.length === 0 || /^(?:done|fi|esac)$/.test(program);
+  if (to.length > 0 || program === "tee") {
+    const text = group ? before.splice(0).map((print) => print()).join("\n") : printed(s, cwd);
+    for (const { path, append } of to) put(path, text, append);
+    if (program === "tee") for (const path of args) put(path, text, rest.some((w) => /^-[a-z]*a|^--append$/.test(w.text)));
+  } else if (!group && /^(?:echo|printf|cat)$/.test(program)) before.push(() => printed(s, cwd));
+}
 
 const SHELLS = new Set(["bash", "sh", "zsh", "dash", "fish", "ksh"]);
-const INTERPRETERS = new Set([...SHELLS, "bun", "bunx", "node", "deno", "tsx", "ts-node", "python", "ruby", "perl", "php", "swift", "osascript", "playwright"]);
+const INTERPRETERS = new Set([...SHELLS, "bun", "node", "deno", "tsx", "ts-node", "python", "ruby", "perl", "php", "swift", "osascript", "playwright"]);
 const SCRIPT = /\.(?:[cm]?[jt]sx?|py|sh|bash|zsh|rb|pl|php|swift|scpt|applescript)$/i;
 const SENDMAILS = new Set(["sendmail", "msmtp", "ssmtp", "mail", "mailx", "mutt", "neomutt", "swaks", "himalaya", "s-nail", "aerc"]);
 const OPENERS = new Set(["open", "xdg-open", "orca", "agent-browser", "chrome-profile.sh", "google-chrome", "chromium", "bigarrow", "peekaboo", "browser"]);
@@ -446,6 +562,17 @@ async function segment(rules: SenderRules, s: Segment, all: Segment[], cwd: stri
   if (byHand.deny) return byHand;
   const open = (some: Word[]) => some.some((w) => w.open);
   const has = (re: RegExp) => args.some((w) => re.test(w.text));
+
+  const work = workOf(program, outputs(args).rest.map((w) => w.text));
+  if (work) {
+    // A test that this command writes itself is read, too: nobody can have looked at it.
+    const fresh = work.kind === "tests" ? outputs(args).rest.map((w) => w.text.replace(/::.*$/s, "")).filter((a) => isTest(a) && writtenText(a, cwd) !== undefined) : [];
+    for (const f of [...work.runs, ...fresh]) {
+      const r = await runs(rules, f, text, cwd, depth, false);
+      if (r.deny) return r;
+    }
+    return ALLOW;
+  }
 
   // This plugin's own mail tool judges again itself, with what only Gmail knows.
   const own = words.findIndex((w, i) => OWN.test(w.text) || (i === 0 && w.text === "gmail"));
@@ -538,10 +665,17 @@ async function segment(rules: SenderRules, s: Segment, all: Segment[], cwd: stri
     const inner = program === "eval" || program === "orca-float" || program === "watch" || program === "pueue" ? args.filter((w) => w.text !== "--").map((w) => w.text) : args.map((w) => w.text).filter((w) => /\s/.test(w));
     // `bash -c word`: a command although it has no space in it.
     if (SHELLS.has(program)) inner.push(...args.slice(args.findIndex((w) => /^-[a-z]*c$/i.test(w.text)) + 1, args.findIndex((w) => /^-[a-z]*c$/i.test(w.text)) + 2).filter(() => has(/^-[a-z]*c$/i)).map((w) => w.text));
-    const script = SHELLS.has(program) && !has(/^-[a-z]*c$/i) ? firstFile(args, cwd) : undefined;
+    const script = (SHELLS.has(program) && !has(/^-[a-z]*c$/i)) || /^(?:at|batch|crontab)$/.test(program) ? firstFile(args, cwd) : undefined;
+    // What comes through the pipe is the script when there is no other one; else it is only data.
+    const reads = !script && (/^(?:at|batch|crontab)$/.test(program) || (SHELLS.has(program) && !has(/^-[a-z]*c$/i)));
     const separate = program === "orca-float" || program === "pueue" || program === "ssh" ? [args.slice(Math.max(0, args.findIndex((w) => w.text === "--") + 1)).map((w) => (/^[\w./@:=-]+$/.test(w.text) ? w.text : `'${w.text.replace(/'/g, `'\\''`)}'`)).join(" ")] : [];
     if (program === "ssh") separate.push(args.slice(1).map((w) => (/^[\w./@:=-]+$/.test(w.text) ? w.text : `'${w.text.replace(/'/g, `'\\''`)}'`)).join(" "));
-    const said = /^(?:echo|printf)$/.test(s.piped?.words[0]?.text ?? "") ? [s.piped!.words.slice(1).map((w) => w.text).join(" ")] : [];
+    const said = s.piped && (reads || /^(?:echo|printf)$/.test(baseName(s.piped.words[0]?.text ?? ""))) ? [printed(s.piped, cwd)] : [];
+    // `bash -c "$(cat f)"`, `eval "$(< f)"`: the file runs.
+    for (const m of text.matchAll(/\$\(\s*(?:cat\s+|<\s*)["']?([^\s"'()<>|;&]{1,500})["']?\s*\)/g)) {
+      const r = depth < 4 ? await runs(rules, m[1]!, text, cwd, depth + 1, true) : ALLOW;
+      if (r.deny) return r;
+    }
     for (const c of [...inner, ...separate, ...said, s.input]) {
       const r = depth < 4 && c.trim() ? await shell(rules, c, cwd, depth + 1) : ALLOW;
       if (r.deny) return r;
@@ -551,10 +685,6 @@ async function segment(rules: SenderRules, s: Segment, all: Segment[], cwd: stri
 
   if (program === "source" || program === ".") return args[0] ? runs(rules, args[0].text, text, cwd, depth, true) : ALLOW;
   if (INTERPRETERS.has(program) || /^(?:\.{0,2}|~)\//.test(words[0]!.text) || SCRIPT.test(words[0]!.text)) {
-    // `bun test x.ts` and the like work on a file and do not run it as a mail program.
-    if (/^(?:bun|bunx|deno)$/.test(program) && /^(?:test|build|install|add|pm|check|lint|fmt)$/.test(args[0]?.text ?? "")) return ALLOW;
-    // `bunx tsc x.ts` and the like hand the file to another program.
-    if (program === "bunx" && !SCRIPT.test(args[0]?.text ?? "") && !INTERPRETERS.has(args[0]?.text ?? "")) return ALLOW;
     // The arguments count with the script: they can be the recipients.
     const ran = new Set(words.filter((w) => SCRIPT.test(w.text)).map((w) => baseName(w.text)));
     const here = all.filter((x) => x.input && x.words.some((w) => ran.has(baseName(w.text.replace(/^\d?>+/, ""))))).map((x) => x.input);
@@ -562,8 +692,23 @@ async function segment(rules: SenderRules, s: Segment, all: Segment[], cwd: stri
     // Behind code in the command itself (`python3 -c ... data.txt`) a file is its data.
     const inline = args.some((w) => /^(?:-[a-z]*[cepr]|--eval|--print)$/i.test(w.text));
     const called = !INTERPRETERS.has(program) ? words[0]! : inline ? undefined : firstFile(args, cwd);
-    for (const f of new Set([called, ...words.filter((w) => SCRIPT.test(w.text))])) {
+    // Behind `--` stands another command: `bun cap.ts -- bun test x.test.ts`.
+    const own = outputs(words).rest;
+    const split = own.findIndex((w) => w.text === "--");
+    if (split > 0 && split < own.length - 1 && !tail) {
+      const r = await segment(rules, { ...s, words: own.slice(split + 1) }, all, cwd, depth, true);
+      if (r.deny) return r;
+    }
+    // Code in the command that only reads does not run the files behind it: `perl -ne 'print' x.js`.
+    const starts = !inline || /exec|eval|import|require|runpy|spawn|system|popen|\$`|load|source/i.test(text);
+    for (const f of new Set([called, ...(starts ? own.slice(0, split < 0 ? undefined : split).filter((w) => SCRIPT.test(w.text)) : [])])) {
       const r = f ? await runs(rules, f.text, text, cwd, depth, false) : ALLOW;
+      if (r.deny) return r;
+    }
+    // `python -m a.b` runs a/b.py or a/b/__main__.py.
+    const module = program === "python" ? /^[\w.]+$/.exec(flag(args, "-m")[0]?.text ?? "")?.[0]?.replaceAll(".", "/") : undefined;
+    for (const f of module ? [`${module}.py`, `${module}/__main__.py`] : []) {
+      const r = await runs(rules, f, text, cwd, depth, false);
       if (r.deny) return r;
     }
     return first(
@@ -590,7 +735,7 @@ async function segment(rules: SenderRules, s: Segment, all: Segment[], cwd: stri
 }
 
 /** Programs that only name others, or work on files, and do not start what stands behind them. */
-const STARTS_NOTHING = new Set("brew apt apt-get dnf man which type whereis tldr cp mv rm mkdir touch chmod chown ln sed jq sort uniq cut tr test [ [[ export set unset local read cd pushd popd kill pkill pgrep killall npm pnpm yarn pip cargo rustup launchctl tar zip unzip open code vim nano less more bat biome eslint prettier tsc shellcheck ruff mypy for case select function true false return exit wait sleep".split(" "));
+const STARTS_NOTHING = new Set("brew apt apt-get dnf man which type whereis tldr cp mv rm mkdir touch chmod chown ln sed jq sort uniq cut tr test [ [[ export set unset local read cd pushd popd kill pkill pgrep killall npm pnpm yarn pip cargo rustup tar zip unzip open code vim nano less more bat biome eslint prettier tsc shellcheck ruff mypy for case select true false return exit wait sleep".split(" "));
 const MAILERS = new Set([...SENDMAILS, "gws", "gwscli", "gam", "curl", "orca", "m365", "gmail", "source"]);
 /**
  * A program that this guard does not know can start another one: `vault run x --`, `setsid`, `parallel`, `find -exec`.
@@ -618,7 +763,7 @@ async function behind(rules: SenderRules, s: Segment, words: Word[], all: Segmen
     const r = await judged(i);
     if (r.deny) return r;
   }
-  const own = !/^[\w.+-]+$/.test(program) || LOOKS.test(program) || STARTS_NOTHING.has(program) ? undefined : scriptOf(program);
+  const own = !/^[\w.+-]+$/.test(program) || LOOKS.test(program) || STARTS_NOTHING.has(program) || program === "orca" ? undefined : scriptOf(program); // orca: its commands are known above
   return own ? runs(rules, own, words.slice(1).map((w) => w.text).join("\n"), cwd, depth, false) : ALLOW;
 }
 const COMMANDS = new Map<string, string | undefined>();
@@ -642,6 +787,7 @@ const withOwnFolder = (script: string, folder: string) =>
 /** A file that is about to run. `asShell`: a shell reads it. */
 async function runs(rules: SenderRules, name: string, args: string, cwd: string, depth: number, asShell: boolean): Promise<Finding> {
   const path = resolve(cwd, home(name));
+  FILES.getStore()?.ran.add(path);
   const body = isInstalled(path) ? undefined : fileText(name, cwd);
   if (body === undefined || body.includes("\0")) return ALLOW;
   const named = isNamed(rules.programs, path);
@@ -693,11 +839,13 @@ function apple(rules: SenderRules, script: string): Finding {
 export async function shell(rules: SenderRules, command: string, cwd: string, depth = 0): Promise<Finding> {
   const all = withVariables(segmentsOf(command));
   let where = cwd;
+  const said: Array<() => string> = [];
   for (const s of all) {
     const words = programOf(s.words);
     if (/^(?:cd|pushd)$/.test(words[0]?.text ?? "") && words[1] && !words[1].open) where = isAbsolute(home(words[1].text)) ? home(words[1].text) : resolve(where, words[1].text);
     const r = await segment(rules, s, all, where, depth);
     if (r.deny) return r;
+    remember(s, where, said);
   }
   return ALLOW;
 }
@@ -777,7 +925,15 @@ const SHELL_TOOL = /^(?:bash|shell|sh|zsh|powershell|terminal|run_?shell_?comman
 const WRITE_TOOL = /^(?:write|edit|multi_?edit|notebook_?edit|apply_?patch|patch|create|create_?file|write_?file|write_?to_?file|replace|str_?replace.*|insert_?edit.*|replace_?string.*|multi_?replace.*)$/i;
 const READ_TOOL = /^(?:read|read_?file|grep|glob|ls|list_?dir.*|search.*|grep_?search|file_?search|web_?search|todo.*|view|think)$/i;
 
-export async function check({ tool, input, cwd }: Call, rules: SenderRules): Promise<Finding> {
+export const check = (call: Call, rules: SenderRules): Promise<Finding> => FILES.run({ written: new Map(), ran: new Set() }, () => judged(call, rules));
+/** The files that a command runs, and not only names, checks or writes. For the older guards of this plugin. */
+export async function filesRun(command: string, cwd: string): Promise<Set<string>> {
+  const files: Files = { written: new Map(), ran: new Set() };
+  stopAt = Date.now() + MOST_MS;
+  await FILES.run(files, () => shell(NO_RULES, command, cwd));
+  return files.ran;
+}
+async function judged({ tool, input, cwd }: Call, rules: SenderRules): Promise<Finding> {
   if (tool === "AskUserQuestion") {
     const asked = Array.isArray(input.questions) ? (input.questions as Json[]) : [];
     const filled = input.answers && Object.keys(input.answers).length > 0;
@@ -815,6 +971,13 @@ export async function decide(text: string, { mustExist = false } = {}): Promise<
 }
 
 if (import.meta.main) {
+  const only = process.argv.indexOf("--only-names");
+  if (only > 0) {
+    // For gmail-draft-guard.sh: exit 0 when the command names this file and does not run it.
+    const call = callFrom(JSON.parse(await Bun.stdin.text()) as Json);
+    const ran = await filesRun(String(call.input.command ?? ""), call.cwd).catch(() => undefined);
+    process.exit(ran && ![...ran].some((f) => existsSync(f) && realpathSync(f) === process.argv[only + 1]) ? 0 : 1);
+  }
   const at = process.argv.indexOf("--program");
   const program = at < 0 ? "plain" : process.argv[at + 1];
   let found: Finding = ALLOW;

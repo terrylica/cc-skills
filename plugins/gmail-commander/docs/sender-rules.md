@@ -38,13 +38,13 @@ never-sender me@example.org
 | `recipient-address <address>` | one bare address; its plus forms count too, and at Gmail its dots do not                                                                     |
 | `never-sender <address or domain>` | never writes to the people of this rule, also not when the owner has confirmed it |
 | `no-sending` | for everything: the guard refuses to send. Stands anywhere in the file |
-| `send-program <path> [sha256:<64 digits>]` | the guard lets this one program run although it can send or draft; the full path, one line each. With the hash only while its content is the same |
+| `send-program <path> [sha256:<64 digits>]` | the guard lets this one program run although it can send or draft; the full path, one line each. With the hash only while its content is the same. A file may hold nothing but such lines; then it refuses nothing by itself |
 | `confirm-drafts` | for everything: no draft without the owner's confirmation |
 | `confirm-key <type> <key>` | only confirmations that this public key signed count; without a comment behind it |
 
 Blank lines and lines that begin with `#` are ignored, capitals do not matter. A line that is not understood refuses every draft.
 
-**The companion.** `mail-sender-rules.txt.required` beside it names lines that the file has to hold, as for the private-address list. While it is there, a file that is lost, empty or lacks one of the lines refuses every draft to anybody. Without both files there is no rule, so that the public plugin changes nothing for others. The guard's `--require` refuses mail in that case too.
+**The companion.** `mail-sender-rules.txt.required` beside it names lines that the file has to hold, as for the private-address list. While it is there, a file that is lost, empty or lacks one of the lines refuses every draft to anybody. Without both files there is no rule, so that the public plugin changes nothing for others: there the two older guards also let a committed, unchanged program with their marker run as before ([gmail-send-guard](./gmail-send-guard.md)). The guard's `--require` refuses mail in that case too.
 
 **Before you put a file in place:** `gmail check-sender-rules <file>`. It needs no sign-in, asks nobody, and names faults by line number only.
 
@@ -86,22 +86,29 @@ With `no-sending` these ways to send are refused for everybody: Gmail's send cal
 
 **Programs that may send.** Only those in a `send-program` line, by their full path: the owner writes it, and the list is empty by default. A program without such a line is refused when its code can send, also for other work and also when it is committed: an agent can write and commit a script. Without the hash the line trusts whatever the file holds later. The rules for covered people still count for the addresses that stand in the call or the code.
 
+A line opens all that the program does, its sending and drafting included, and it is for that one file: the same program in another worktree of its repository is another file and is refused.
+
+**Checking a file is not running it.** Linters, formatters, type checkers and compilers (`ruff`, `tsc`, `prettier`, `python3 -m py_compile`, `node --check`, `bash -n`), and programs that read or copy, go on, whatever the file names. What they load themselves, such as a plugin or a configuration, is read like a program. A test runner does run code, so there the line is the file's name: a test by the runner's own convention (`test_x.py`, `x.test.ts`) goes on, because a test of mail code has to name the mail library; any other file given to `pytest` or `bun test` is read like one that is run, and so is a test that the same command writes. A test run by `python3` or `bun` itself is run. What stays open is a file with a test's name that really sends. The list is in [`hooks/lib/file-work.ts`](../hooks/lib/file-work.ts).
+
+**A script written and run in one command** is judged by the text that the command writes: here-documents, `echo`, `printf`, `tee`, `cat`, copies and groups, into any file name.
+
 **When the guard cannot judge.** A rules file that is broken or lost refuses whatever looks like mail and lets other work go on. So does a call that cannot be read, or that takes longer than five seconds: agent programs wait ten seconds and then go on without an answer. 200 KB of text take some hundredths of a second; the worst input that the tests try stays below four seconds.
 
-**False alarms that stay.** A one-off script that only names `smtplib` and calls any `.send(` is refused, and so is code that only reads the folder of records. Write such text with the Write or Edit tool.
+**False alarms that stay.** A one-off script that only names `smtplib` and calls any `.send(` is refused, and so is code that only reads the folder of records. So is a script that only prints a usage text with such a command in it. Write such text with the Write or Edit tool.
 
 Without those two lines, for a one-off command to Gmail even an allowed sender is refused, because Gmail may replace it and nobody would see that; the mail tool checks it. An MCP tool that answers a conversation, or sends a draft by its id, is refused for everybody: it cannot be seen there who takes part. Use the mail tool.
 
 ## What is not covered
 
 - A mailbox in the browser or in a mail program when a person, or an agent that only clicks and types, works there without the address and the mail page standing in one call.
-- A program started in a way that hides what it does: a task runner (`npm run`, `make`, `moon`), a script that loads another file as a module, a compiled program, a file above 2 MB, a command outside the home folder that sends by itself, text put together from pieces or encoded, a recipient that a script reads from a file or database.
+- A program started in a way that hides what it does: a task runner (`npm run`, `make`, `moon`), a script that loads another file as a module, a compiled program, a file above 2 MB, a command outside the home folder that sends by itself, text put together from pieces or encoded, a recipient that a script reads from a file or database, and a script that another program writes in the same command (a download, an archive, `python3` writing a file).
 - Text typed into a shell that is already running (Codex `write_stdin`, `tmux send-keys`, `orca terminal send`).
 - An AI service that sends on its own servers, such as a connector in a web chat or a scheduled cloud agent. No hook runs there.
 - A sender that is set in a repository's own program is believed when it stands in the code, although Gmail could replace it.
 - Changes to an existing calendar event that name no guest.
 - Services that run without an agent. Nothing of this touches them.
 - A click on Send when the call does not name the mail page, for example by the number of an element, and Send in an open mail program.
+- A session that was open before the guard was installed, until it is started again.
 - A hook that the program itself does not run: switched off, not trusted, over its time limit, or in Claude Code without `bun`. These programs then go on with the call. The mail tool still refuses by itself.
 - Whoever may write files can change the rules file or the guard. This stops mistakes, not an attack.
 
@@ -109,7 +116,7 @@ Without those two lines, for a one-off command to Gmail even an allowed sender i
 
 1. The agent runs the draft command. Without a confirmation it ends with exit 9 and prints a card: From with name and address, To, Cc, Bcc, Reply-To, subject, the attachments by name and hash, a hash of the text, whether it is a new mail, a reply or a forward, and the covered people in the conversation.
 2. The agent puts the card to the owner with the question tool, unchanged. The owner answers once; there is no second step.
-3. Claude Code hands question and answer to [`hooks/draft-confirmation-card.ts`](../hooks/draft-confirmation-card.ts), which writes the record. It counts only when the question, its answers and their order are those of the tool.
+3. Claude Code hands question and answer to [`hooks/draft-confirmation-card.ts`](../hooks/draft-confirmation-card.ts), which writes the record. It counts only when the question, its answers and their order are those of the tool, and when the owner wrote no note beside the answer: "yes, but ..." is no yes to this draft.
 4. The same command makes the draft. The record is good for all that the card names, for one draft and for 30 minutes, and is used up before the draft is made. Its content is deleted then, and a record that nobody used at the next draft after its time.
 
 **A sender that a rule does not allow.** The card begins with `WRONG SENDER FOR THIS MAIL`, the rule, the people because of whom it counts, and the allowed domains. The ordinary yes is not among its answers. First stand the allowed senders of the mailbox, at most two (or, when it has none, a no that asks for the right mailbox), then no draft, and last the exception, in words of its own and with the address. Choosing an allowed sender confirms the draft from that one. A record without this warning does not count for such a draft.
@@ -126,4 +133,4 @@ What no confirmation can change is refused before the owner is asked: a sender o
 
 ## Tests
 
-`scripts/sender-rules.test.ts` (the decision, the file, the real programs against a fake Gmail), `scripts/draft-confirmation.test.ts` (card, record, comparison), `hooks/mail-sender-guard.test.ts` (commands, tools, every program's format), `hooks/no-sending.test.ts` and `hooks/what-got-through.test.ts` (what a review got past the first version, and the time on long input). None can reach Google.
+`scripts/sender-rules.test.ts` (the decision, the file, the real programs against a fake Gmail), `scripts/draft-confirmation.test.ts` (card, record, comparison), `hooks/mail-sender-guard.test.ts` (commands, tools, every program's format), `hooks/no-sending.test.ts` `hooks/what-got-through.test.ts` (what a review got past the first version, and the time on long input) and `hooks/written-and-checked.test.ts` (scripts written and run in one command; checking and testing a file). None can reach Google.

@@ -261,6 +261,11 @@ describe("every program", () => {
     expect((await run([...PROGRAMS["gmail draft"]!, "--from", "me@example.net", "--to", "x@example.com"], { GMAIL_SENDER_RULES_FILE: join(dir, "not-there") })).code).toBe(SENDER_EXIT);
     expect(g.requests).toEqual([]);
   });
+  test("a file with nothing but send-program lines is valid, and refuses nothing by itself", () => {
+    const { rules, faults } = parseSenderRules("# this computer\nsend-program /opt/x/report.ts\n");
+    expect([faults, rules.programs.length, rules.noSending, rules.confirm]).toEqual([[], 1, false, false]);
+    expect(parseSenderRules("# nothing\n").faults).toHaveLength(1);
+  });
   test("check-sender and check-sender-rules ask nobody", async () => {
     const cli = (...a: string[]) => run(["gmail-cli/cli.ts", ...a]);
     expect((await cli("check-sender", "--to", "pat@club.example", "--from", "me@example.net")).code).toBe(SENDER_EXIT);

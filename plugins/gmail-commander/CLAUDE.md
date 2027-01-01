@@ -103,7 +103,7 @@ bun $HOME/.claude/plugins/marketplaces/cc-skills/plugins/gmail-commander/scripts
 
 - **The card:** a draft without confirmation is refused, and the refusal prints a card. Put it to the owner with AskUserQuestion, unchanged and in full, then run the same command again. It is good for one draft and 30 minutes. Never write a record, never fill in the answer, never change a word or the order of the answers, never take another yes for it.
 - **WRONG SENDER** on the card or in the refusal: take the allowed sender that it names. Only the owner makes an exception, by its own answer, which stands last.
-- **Programs that may send** stand in `send-program` lines of that file, written by the owner. That a script is committed, or has a marker, opens nothing.
+- **Programs that may send** stand in `send-program` lines of that file, written by the owner. That a script is committed, or has a marker, opens nothing where that file exists. Checking, formatting and testing a file with mail code is no run of it and goes on.
 - **A refusal is final:** never use another mailbox, sender, tool or wording to get round it. If no allowed address can send the mail, ask the owner. For one single mail the owner can confirm another sender, on the card, but none of the never list.
 - **Before Send:** every card or message that asks the owner to press Send names From, To and Reply-To in full, as the tool prints them after the draft. The tool compares what Gmail stored with what was confirmed; a difference is a failure, never a detail.
 - **About these people, but to somebody else:** no program can see that. Use an allowed sender there too.

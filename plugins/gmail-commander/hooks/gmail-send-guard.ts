@@ -34,7 +34,8 @@
  * The marker shown at the top of this header comment, with a colon and a reason of at least 10 characters, is no way to
  * send. It only says that a file holds such a call, as tests and mail programs do: the file may then be written. To run, a
  * program has to be named by the owner in a `send-program` line of the private rules file (docs/sender-rules.md); neither
- * the marker nor a commit does that (owner, 2026-12-31: an agent could do both itself).
+ * the marker nor a commit does that (owner, 2026-12-31: an agent could do both itself). Only on a computer without that file
+ * a committed, unchanged program with the marker runs as before.
  *
  * Not a containment boundary. It catches the shapes agents actually write; obfuscated code (split
  * strings, base64) passes. Fails open on unparseable input, because a wedged session costs more than
@@ -44,7 +45,7 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, resolve } from "node:path";
-import { isNamedHere } from "./lib/named-program.ts";
+import { mayRun } from "./lib/named-program.ts";
 
 // ── Detection patterns ────────────────────────────────────────────────────────
 
@@ -364,7 +365,8 @@ function carriesProse(cmd: string): boolean {
 const TOKEN_FILE_ARG_RE =
   /(?:^|\s)["']?(?:~|\$HOME|\$\{HOME\}|\/)[^\s"']*gmail-tokens\/[^\s"'<>]*\.json\b/;
 
-export function classifyBash(cmd: string, cwd: string): Verdict {
+/** `ran`: the files that the command runs, when the caller found them out; others in it are only read, checked or copied. */
+export function classifyBash(cmd: string, cwd: string, ran?: ReadonlySet<string>): Verdict {
   const prose = carriesProse(cmd);
 
   if (prose) {
@@ -413,10 +415,11 @@ export function classifyBash(cmd: string, cwd: string): Verdict {
   }
 
   for (const script of executedScripts(cmd, cwd)) {
+    if (ran && !ran.has(script)) continue;
     const src = readSmallFile(script);
-    if (src === undefined) continue;
+    if (src === undefined || !(textSendsGmail(src) || TOKEN_DIR_RE.test(src))) continue;
     // Neither the marker nor a commit lets a script run: an agent could do both itself (owner, 2026-12-31).
-    const named = isNamedHere(script);
+    const named = mayRun(script, ESCAPE_RE.test(src));
     if (!named && textSendsGmail(src)) {
       return {
         deny: true,
@@ -540,7 +543,16 @@ if (import.meta.main) {
   let verdict: Verdict = ALLOW;
   try {
     const raw = await Bun.stdin.text();
-    verdict = classify(JSON.parse(raw) as HookInput);
+    const input = JSON.parse(raw) as HookInput;
+    verdict = classify(input);
+    const command = input.tool_input?.command;
+    if (verdict.deny && input.tool_name === "Bash" && command) {
+      // Only now, because it is rare: a file that the command names and does not run is no reason.
+      const cwd = input.cwd ?? process.cwd();
+      const { filesRun } = await import("./mail-sender-guard.ts");
+      const ran = await filesRun(command, cwd).catch(() => undefined);
+      if (ran) verdict = classifyBash(command, cwd, ran);
+    }
   } catch {
     verdict = ALLOW; // fail open
   }

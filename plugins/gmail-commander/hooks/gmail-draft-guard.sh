@@ -148,8 +148,9 @@ try: print(json.load(sys.stdin).get("tool_input",{}).get("command",""))
 except Exception: print("")' 2>/dev/null || true)
 
 [ -z "$CMD" ] && exit 0
-# GMAIL_DRAFT_ADHOC_OK=1 is for a local build of the builder (LAYER 4) alone. It opens no raw write to the drafts API: an
-# agent could write it itself (owner, 2026-12-31).
+# GMAIL_DRAFT_ADHOC_OK=1 is for a local build of the builder (LAYER 4). It opens no raw write to the drafts API: an agent
+# could write it itself (owner, 2026-12-31). Only on a computer without a file of sender rules does a program that is
+# committed and unchanged still run with it (LAYER 5).
 ADHOC=""
 case "$CMD" in *GMAIL_DRAFT_ADHOC_OK=1*) ADHOC=1 ;; esac
 case "$CMD" in
@@ -261,9 +262,12 @@ if grep -qE "$INTERPRETER_RE" <<<"$CMD" || grep -qE "$DIRECT_EXEC_RE" <<<"$CMD";
       # prose, so the looser test that was wrong for one-liners is right here.
       if grep -qE "$ENDPOINT_RE" "$tok" 2>/dev/null \
          && { grep -qiE "$METHOD_RE" "$tok" 2>/dev/null || grep -qE "$IMPLICIT_POST_RE" "$tok" 2>/dev/null; }; then
-        # A program that the owner named in a send-program line of the private rules file may run; a commit opens nothing.
-        if command -v bun >/dev/null 2>&1 && bun "$(dirname "${BASH_SOURCE[0]}")/lib/named-program.ts" "$tok" >/dev/null 2>&1; then
-          continue
+        # A program that the owner named in a send-program line of the private rules file may run, and a file that the
+        # command only reads, checks or copies is no program at all.
+        if command -v bun >/dev/null 2>&1; then
+          here="$(dirname "${BASH_SOURCE[0]}")"
+          if bun "$here/lib/named-program.ts" "$(realpath "$tok")" ${ADHOC:+--marked} >/dev/null 2>&1; then continue; fi
+          if printf '%s' "$INPUT" | bun "$here/mail-sender-guard.ts" --only-names "$(realpath "$tok")" >/dev/null 2>&1; then continue; fi
         fi
         printf 'BLOCKED: %s writes to the Gmail drafts API directly.\n\n' "$tok" >&2
         emit_adhoc_block_message

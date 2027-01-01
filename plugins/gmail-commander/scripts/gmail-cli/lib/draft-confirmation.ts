@@ -210,13 +210,15 @@ export interface Answered {
   hook_event_name?: string;
   tool_name?: string;
   tool_input?: { questions?: Array<{ question?: unknown; options?: unknown }> };
-  tool_response?: { answers?: Record<string, unknown> };
+  tool_response?: { answers?: Record<string, unknown>; annotations?: Record<string, { notes?: unknown }> };
 }
 const sameOptions = (asked: unknown, mine: Array<{ label: string; description: string }>) =>
   Array.isArray(asked) && asked.length === mine.length && mine.every((o, i) => Object.keys(asked[i] ?? {}).length === 2 && asked[i].label === o.label && asked[i].description === o.description);
+/** Whether the owner wrote a note beside the answer of a card: "yes, but ..." is no yes to this draft. */
+export const notedIn = (input: Answered): boolean => Object.entries(input.tool_response?.annotations ?? {}).some(([question, a]) => readCard(question) !== undefined && typeof a?.notes === "string" && a.notes.trim() !== "");
 /** The drafts confirmed in one answered question dialog. A card with other answers, or in another order, confirms nothing. */
 export const confirmedIn = (input: Answered): Fields[] =>
-  input.hook_event_name !== "PostToolUse" || input.tool_name !== "AskUserQuestion"
+  input.hook_event_name !== "PostToolUse" || input.tool_name !== "AskUserQuestion" || notedIn(input)
     ? []
     : (input.tool_input?.questions ?? []).flatMap(({ question, options }) => {
         const fields = typeof question === "string" ? readCard(question) : undefined;

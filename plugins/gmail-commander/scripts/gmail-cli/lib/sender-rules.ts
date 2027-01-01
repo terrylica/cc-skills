@@ -20,7 +20,8 @@
  * and for the whole file, wherever they stand:
  *   no-sending                      the guard refuses every way to send that it knows, to anybody
  *   confirm-drafts                  the mail tool makes no draft without the owner's confirmation (draft-confirmation.ts)
- *   send-program /path/to/program [sha256:<64 digits>]   the guard lets this one program run although it can send or draft
+ *   send-program /path/to/program [sha256:<64 digits>]   the guards let this one program run although it can send or
+ *                                   draft. A file may hold nothing but such lines; then it refuses nothing by itself
  *   confirm-key ecdsa-sha2-nistp256 AAAA...   only confirmations signed by this key count
  * GMAIL_SENDER_RULES_FILE names a second file that counts beside it, for a deployment. No variable switches the first off.
  *
@@ -113,7 +114,7 @@ export function parseSenderRules(text: string): { rules: SenderRules; faults: st
     if (rule.domains.length + rule.addresses.entries.length === 0) faults.push(`rule ${rule.name} names no recipient`);
   }
   if (rules.confirmKeys.length > 0 && !rules.confirm) faults.push("there is a confirm-key, but no confirm-drafts");
-  if (rules.rules.length === 0 && !rules.noSending && !rules.confirm) faults.push("the file has no rule");
+  if (rules.rules.length === 0 && !rules.noSending && !rules.confirm && rules.programs.length === 0) faults.push("the file has no rule");
   return { rules, faults };
 }
 

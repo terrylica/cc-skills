@@ -4,15 +4,17 @@
  * mail tool asks for (scripts/gmail-cli/lib/draft-confirmation.ts). Claude Code hands over question and answer itself.
  *
  * Only an exact card with one of its own confirming answers counts: no free text, no changed word, no other order of the
- * answers. Silent for every other question. `mail-sender-guard.ts` refuses a question that comes with its answer already
- * filled in, and some plain ways to start this file or to write a record by hand, not all.
+ * answers, and no note beside it. Silent for every other question. `mail-sender-guard.ts` refuses a question that comes
+ * with its answer already filled in, and some plain ways to start this file or to write a record by hand, not all.
  */
-import { confirmedIn, payloadFor, writeRecord, type Answered } from "../scripts/gmail-cli/lib/draft-confirmation.ts";
+import { confirmedIn, notedIn, payloadFor, writeRecord, type Answered } from "../scripts/gmail-cli/lib/draft-confirmation.ts";
 import { loadSenderRules } from "../scripts/gmail-cli/lib/sender-rules.ts";
 
 if (import.meta.main) {
   try {
-    const found = confirmedIn(JSON.parse(await Bun.stdin.text()) as Answered);
+    const input = JSON.parse(await Bun.stdin.text()) as Answered;
+    const found = confirmedIn(input);
+    if (notedIn(input)) console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: "Nothing is recorded, because the owner wrote a note beside the answer. Do what the note says, and put the new card to the owner." } }));
     const rules = found.length > 0 ? loadSenderRules() : null;
     if (rules?.confirm && rules.confirmKeys.length === 0) {
       for (const fields of found) writeRecord({ payload: payloadFor(fields) });

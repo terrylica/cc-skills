@@ -27,6 +27,7 @@ The guard also refuses a command in which the folder's name is only text, such a
 ## What it allows
 
 - The canonical draft builder `scripts/gmail-draft.ts`, the gmail CLI, and `scripts/gmail-accounts.ts`. These read the tokens themselves and never need the path on their command line. They are recognised wherever the plugin lives: a checkout or the marketplace clone (`…/plugins/gmail-commander/scripts/`) and the versioned install `cc-plugin-root gmail-commander` returns (`…/plugins/cache/<marketplace>/gmail-commander/<version>/scripts/`). Until 2026-12-07 only the first was, so `bun "$(cc-plugin-root gmail-commander)/scripts/gmail-cli/cli.ts"` was denied (`SANCTIONED_SCRIPT_RE`).
+- A file that the command only reads, checks, tests or copies. `mail-sender-guard.ts` says which files a command runs.
 - Metadata operations on the token directory: `ls`, `stat`, `test -f`, `mv`, `rm`, `chmod`. The documented recovery steps (move an expired token aside, remove cached app credentials) use these.
 - Searching for the endpoint (`rg`, `grep`, `git grep`/`log`/`show`) when the command writes nothing.
 - `git commit`, `git tag`, `gh issue|pr|release` commands whose message or body discusses the endpoint or the directory. They still deny a token file passed as an argument (`gh gist create <token file>`).
@@ -43,7 +44,9 @@ For each cached token it prints the mailbox the token actually owns, the access-
 
 ## The marker, and why it is no escape
 
-The marker `GMAIL-SEND` followed by `-OK`, a colon and a reason of at least ten characters says that a file holds such a call, as a test or a mail program does. With it in a comment the file may be written, and that is all. In a command it does nothing, and a script does not run with it, committed to git or not. Until 2026-12-31 it did both, and an agent passed by writing it itself. To run, a program has to stand in a `send-program` line of the owner's private file ([sender-rules.md](./sender-rules.md)). A shorter reason is ignored, and so is a documentation placeholder. There is none for Read and Grep on the token directory.
+The marker `GMAIL-SEND` followed by `-OK`, a colon and a reason of at least ten characters says that a file holds such a call, as a test or a mail program does. With it in a comment the file may be written, and that is all. In a command it does nothing, and a script does not run with it, committed to git or not. Until 2026-12-31 it did both, and an agent passed by writing it itself. To run, a program has to stand in a `send-program` line of the owner's private file ([sender-rules.md](./sender-rules.md)).
+
+On a computer without that file nobody made this choice. There a program that is committed to git, unchanged, and has the marker runs as before; `GMAIL_DRAFT_ADHOC_OK=1` does the same for one that writes drafts. As soon as the file is there, only its lines count, also when it holds nothing else. A shorter reason is ignored, and so is a documentation placeholder. There is none for Read and Grep on the token directory.
 
 The marker is written in two parts on this page so that copying a sentence from it does not paste a working one.
 

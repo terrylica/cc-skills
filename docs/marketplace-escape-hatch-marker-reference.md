@@ -382,7 +382,7 @@ These markers are honored by PreToolUse/PostToolUse hooks at runtime — they su
 | **Window-semantics mode** | `FILE_WIDE` |
 | **Reason policy** | Reason required after colon — minimum 10 characters |
 
-**What it does**: Mark source code that holds a direct call to the Gmail send endpoints, such as a test or a mail program: the file may then be written with Write/Edit. It is no way to send: in a Bash command it does nothing, and a script does not run with it, committed or not. To run, a program has to be named by the owner in a `send-program` line of the private sender rules (owner, 2026-12-31). Place `GMAIL-SEND-OK: <reason of 10+ characters>` in a comment in the file. Spoke: plugins/gmail-commander/docs/gmail-send-guard.md.
+**What it does**: Mark source code that holds a direct call to the Gmail send endpoints, such as a test or a mail program: the file may then be written with Write/Edit. It is no way to send: in a Bash command it does nothing, and where the owner has a file of sender rules a script does not run with it, committed or not; there a program has to be named in a `send-program` line (owner, 2026-12-31). On a computer without that file a committed, unchanged program with it runs. Place `GMAIL-SEND-OK: <reason of 10+ characters>` in a comment in the file. Spoke: plugins/gmail-commander/docs/gmail-send-guard.md.
 
 **Example usage**:
 
