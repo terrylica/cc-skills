@@ -28,6 +28,17 @@
             "description": "Deny direct Gmail SENDS and raw reads of the cached OAuth tokens (incident 2026-10-08: a script read a token file and POSTed to the send endpoint with no From line, so Gmail used each account's default send-as identity, which was the wrong one). Send: REST messages/send or drafts/send, or client messages.send / drafts.send, with a Gmail context marker, in the Bash command, in a script the command executes, or in a code file written by Write/Edit/MultiEdit (prose files exempt). Tokens: Read/Grep inside gmail-tokens/, and Bash content readers (cat, jq, python, bun -e, cp, ...) aimed at it directly or via cd / a for loop; metadata ops (ls, stat, test -f, mv, rm) pass, and the plugin's own scripts are the sanctioned readers (scripts/gmail-accounts.ts shows mailbox, send-as aliases and DEFAULT). Escape: GMAIL-SEND-OK: <10+ char reason> in the command, written content, or executed script; none for Read/Grep. Fail-open. Spoke: docs/gmail-send-guard.md."
           }
         ]
+      },
+      {
+        "matcher": "Bash|Write|Edit|MultiEdit|mcp__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bun $HOME/.claude/plugins/marketplaces/cc-skills/plugins/gmail-commander/hooks/mail-sender-guard.ts --program claude",
+            "timeout": 10,
+            "description": "Sender rules: refuse mail, invitations, sharing notices and compose links to people whom ~/.claude/tools/mail-sender-rules.txt covers, unless the sender is at a domain that the file allows; a sender that is missing or cannot be read is refused too. Without the file there is no rule. One checker for every agent program (--program). No escape token, on purpose. Spoke: docs/sender-rules.md."
+          }
+        ]
       }
     ]
   }

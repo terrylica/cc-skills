@@ -798,6 +798,10 @@ $GMAIL_CLI draft --to "recipient@example.com" --from "you@example.com" --subject
 
 **Rule 3 - Always verify in output:** After draft creation, confirm the From address is shown in the output. If it's missing or wrong, delete the draft and recreate.
 
+### Sender rules (exit 9)
+
+A draft to somebody whom the owner's sender rules cover goes only from an allowed domain. Pass `--from` always, try it with `--dry-run` or `gmail check-sender --from … --to …`, and take exit 9 as final: no other mailbox, sender or tool. After the draft the tool prints From, To and Reply-To as Gmail stored them; name all three in full when you ask the owner to press Send. Rules: [`docs/sender-rules.md`](../../docs/sender-rules.md).
+
 ### MANDATORY Post-Draft Step (NON-NEGOTIABLE)
 
 After EVERY draft creation, you MUST present the user with a direct Gmail link to review the draft. This is critical because drafts should always be visually confirmed before sending.

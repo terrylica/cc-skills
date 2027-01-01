@@ -47,6 +47,8 @@ Write the marker `GMAIL-SEND` followed by `-OK`, then a colon and a reason of at
 
 The marker is written in two parts on this page so that copying a sentence from it does not paste a working escape.
 
+Whom a mail may go to from which sender is another check, without an escape: [sender-rules.md](./sender-rules.md).
+
 ## Known gaps
 
 This is a guard against the shapes agents actually write, not a containment boundary.

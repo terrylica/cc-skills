@@ -58,6 +58,7 @@
  *   Without the setting the check is not done, and the programs say so.
  */
 import type { gmail_v1 } from "@googleapis/gmail";
+import { SenderError, envelopeOf, envelopeToShow, judgeSenders, loadSenderRules, peopleIn, rememberEnvelope, type ShownEnvelope } from "./sender-rules.ts";
 import { DayCount, McpClient, ToolRefusedError, type Tool } from "./google-mcp-client.ts";
 import { addressesAsked, mailboxes, standsIn } from "./addresses.ts";
 import { ClosedLabels } from "./closed-labels.ts";
@@ -1036,6 +1037,7 @@ export class McpMailbox {
     const header = (name: string) => decodeEncodedWords(headerOf(mime.headers, name));
     const answered = message.threadId ? (await this.#shown(message.threadId)).find((m) => m.id === this.#answering) : undefined;
     if (message.threadId && !answered) throw new Error("the message this reply answers was not read in this run; no draft was made");
+    await this.#judgeSender(mime, message.threadId);
 
     const body = mime.texts.find((t) => t.type === "text/plain")?.text;
     const htmlBody = mime.texts.find((t) => t.type === "text/html")?.text;
@@ -1057,8 +1059,28 @@ export class McpMailbox {
     this.notes.length = 0;
     const stored = await this.#content(draftId, true).catch(() => undefined);
     this.notes.push(...draftNotes(stored, text(made.threadId), mime, answered));
-    // The ids are those of the answer that made the draft. What was read back is judged and never passed on.
-    return { id: draftId, message: { id: "", threadId: text(made.threadId) } };
+    // The ids are those of the answer that made the draft. Of what was read back only sender and recipients are passed on.
+    const result = { id: draftId, message: { id: "", threadId: text(made.threadId) } };
+    rememberEnvelope(result, envelopeToShow(stored?.headers ?? mime.headers, stored !== undefined));
+    return result;
+  }
+
+  /**
+   * The sender rules (sender-rules.ts). Google's connection takes no sender and does not say which one the draft will have,
+   * so for whoever a rule covers the sender counts as not readable and the draft is refused.
+   */
+  async #judgeSender(mime: MimeMessage, threadId: string | null | undefined): Promise<void> {
+    const rules = loadSenderRules();
+    if (!rules) return;
+    const conversation = threadId ? peopleIn((await this.#shown(threadId)).map((m) => ({ headers: m.headers, hidden: !m.whole }))) : [];
+    const refused = judgeSenders(rules, { recipients: envelopeOf(mime.headers).recipients, senders: [], conversation });
+    if (refused) throw new SenderError(`${refused.why} This account uses Google's connection, which cannot name the sender of a draft.`);
+  }
+  /** What `writeDraft` would check, without making the draft. */
+  async tryDraft(message: { raw?: string | null; threadId?: string | null }): Promise<ShownEnvelope> {
+    const mime = readMime(message.raw);
+    await this.#judgeSender(mime, message.threadId);
+    return { ...envelopeToShow(mime.headers, false), from: "(chosen by Google: this connection takes no sender)" };
   }
 
   /** The message a reply answers, by Gmail's id: its Message-ID can be hidden, so the MIME message cannot say it. */

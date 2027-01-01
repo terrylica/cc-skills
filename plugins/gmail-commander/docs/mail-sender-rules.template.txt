@@ -1,0 +1,20 @@
+# ~/.claude/tools/mail-sender-rules.txt
+# Mail to certain people may only leave from certain domains. Format: docs/sender-rules.md
+# While a line below still says REPLACE-ME, every draft is refused. Check a copy first:
+#   gmail check-sender-rules <file>
+
+rule REPLACE-ME
+
+# The only domains that may send to the people below. Exactly these, no subdomain.
+sender-domain REPLACE-ME
+
+# Domains of the people covered, with every subdomain. Add Google's test form as a line of its own:
+#   recipient-domain example.com.test-google-a.com
+recipient-domain REPLACE-ME
+
+# Private addresses of the same people, one a line. Plus forms count by themselves.
+# recipient-address ann@example.net
+
+# Off while there is no exception-key line: a second sender that the owner may allow for one single mail.
+# exception-sender me@example.org
+# exception-key ecdsa-sha2-nistp256 AAAA...

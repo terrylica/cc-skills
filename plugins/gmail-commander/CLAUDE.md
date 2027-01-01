@@ -87,14 +87,25 @@ bun $HOME/.claude/plugins/marketplaces/cc-skills/plugins/gmail-commander/scripts
   [--github-repo owner/repo]       # bare #N links to this repo; its links read #N
   [--github-reader <login>]...     # everyone who will open GitHub links; private repos are checked with gh
   [--github-access-ok '<reason>'] [--no-github-access-note]
+  [--dry-run]                      # every check, no draft
   [--google-authuser <work address>]  # Google file links open in this signed-in account
 # stdout: {"draftId":"…","threadId":"…","account":"…","replaced":…,"attachments":[…],"pruned":[…],"superseded":[…],"related":[…],"lingeringCheck":"ok","githubAccess":{…},"accessNote":"…","googleAuthuser":{"email":"…","links":N}|null}
-# exit: 0 clean · 1 failed · 3 earlier versions still linger · 4 the lingering check could not read the folder · 5 --reply-to a private thread · 6 private-address list unreadable · 7 --reply-to a thread that could not be checked
+# exit: 0 clean · 1 failed · 3 earlier versions still linger · 4 the lingering check could not read the folder · 5 --reply-to a private thread · 6 private-address list unreadable · 7 --reply-to a thread that could not be checked · 9 refused by the sender rules
 ```
 
 **GitHub issue links (2026-11-25).** Issue references become short links (`#12`, `acme/handbook#12`), every private repository linked is checked with `gh` for each `--github-reader` (the run refuses when one cannot open it), and the email gets a note that the links need access. Logic in `scripts/github-links.ts`; the rules: [`skills/gmail-access/SKILL.md`](./skills/gmail-access/SKILL.md) § "GitHub issue links".
 
 **No earlier version may linger (2026-11-21).** Every run compares the new draft with every other draft in the account (`scripts/lingering-drafts.ts`): the same sender, a shared recipient and the same subject, once Braille Tally cells and `Re:` are ignored, is an earlier version; another subject to the same people is reported as `related`. For a batch whose drafts in play are listed in a manifest, `scripts/gmail-drafts-audit.ts --account <tokenbase> --keep-file <manifest> [--prune]` flags everything else from the same sender to the same people. Procedure: [`skills/gmail-access/SKILL.md`](./skills/gmail-access/SKILL.md) § "No earlier version may linger".
+
+## Sender rules: who may write to certain people
+
+`~/.claude/tools/mail-sender-rules.txt` (private) can say that mail to certain people may only leave from certain domains. The mail tool refuses any other sender with **exit 9**, also one that is missing, and also in a conversation with such a person; the hook `mail-sender-guard.ts` refuses the other ways to write to them, in every agent program that starts it.
+
+- **A refusal is final:** never use another mailbox, sender, tool or wording to get round it. If no allowed address can send the mail, ask the owner. Only the owner can allow one single mail from another sender.
+- **Before Send:** every card or message that asks the owner to press Send names From, To and Reply-To in full, as the tool prints them after the draft.
+- **About these people, but to somebody else:** no program can see that. Use an allowed sender there too.
+
+The file, the table of programs, what is not covered, exceptions: [`docs/sender-rules.md`](./docs/sender-rules.md).
 
 ## Private addresses: mail only the owner reads
 
@@ -160,6 +171,7 @@ Gotcha the builder also absorbs: Gmail's `drafts.update` rejects with `400 Messa
 | `gmail-draft-guard.sh`       | PreToolUse (Bash)                                     | Blocks ad-hoc drafts-API writes; drafts go through `gmail-draft.ts` |
 | `gmail-mojibake-detector.sh` | PreToolUse (Bash)                                     | Blocks drafts whose Subject or body carries UTF-8-as-Latin-1 bytes  |
 | `gmail-send-guard.ts`        | PreToolUse (Bash, Write, Edit, MultiEdit, Read, Grep) | Denies direct Gmail sends and raw reads of the cached OAuth tokens  |
+| `mail-sender-guard.ts`       | PreToolUse (Bash, Write, Edit, MCP tools)             | Refuses mail, invitations and compose links against the sender rules |
 
 ## Conventions
 

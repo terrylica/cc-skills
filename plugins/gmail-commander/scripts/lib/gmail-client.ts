@@ -8,6 +8,7 @@
 
 import { auditLog } from "./audit.js";
 import { join } from "path";
+import { SENDER_EXIT } from "../gmail-cli/lib/sender-rules.ts";
 import { PRIVATE_EXIT, PRIVATE_LIST_EXIT, UNCHECKED_EXIT } from "../gmail-cli/lib/private-addresses.ts";
 
 /**
@@ -178,6 +179,7 @@ export async function createDraft(opts: DraftOptions): Promise<string> {
   const { stdout, stderr, exitCode } = await runGmailCli(args);
   if (exitCode !== 0) {
     auditLog("gmail.draft_error", { exitCode, stderr: stderr.slice(0, 500) });
+    if (exitCode === SENDER_EXIT) throw new Error(stderr.trim());
     throw new Error(`Gmail draft failed (exit ${exitCode}): ${stderr.slice(0, 200)}`);
   }
   return stdout;
@@ -199,6 +201,7 @@ export async function updateDraft(draftId: string, opts: DraftOptions): Promise<
   const { stdout, stderr, exitCode } = await runGmailCli(args);
   if (exitCode !== 0) {
     auditLog("gmail.draft_update_error", { draftId, exitCode, stderr: stderr.slice(0, 500) });
+    if (exitCode === SENDER_EXIT) throw new Error(stderr.trim());
     throw new Error(`Gmail draft-update failed (exit ${exitCode}): ${stderr.slice(0, 200)}`);
   }
   return stdout;
