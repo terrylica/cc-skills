@@ -47,6 +47,7 @@ grep -n "export async function buildBot" "$PLUGIN/scripts/bot.ts" || echo "build
 ## Safety Controls
 
 - **Read only**: only the CLI commands in `READ_COMMANDS` ([`scripts/lib/read-only.ts`](../../scripts/lib/read-only.ts)) can be started; `scripts/read-only.test.ts` guards the source
+- **Incomplete lists**: when some mail could not be checked, the bot shows the rest and always says that something is missing and why
 - **Mutex**: 1 agent query at a time
 - **Timeout**: `AGENT_TIMEOUT_MS` per query (2-minute default); at its end the model is stopped
 - **Circuit Breaker**: 3 failures in a row disables the agent for 10 minutes

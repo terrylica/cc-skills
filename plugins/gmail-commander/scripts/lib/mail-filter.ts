@@ -39,6 +39,8 @@ export function setMailFilter(f: MailFilter | undefined): void {
 /** How many messages of a list were left out, for the list that `onlyShown` gave back. */
 const left = new WeakMap<object, string>();
 export const leftOutLine = (list: object): string => left.get(list) ?? "";
+/** Adds why a list is not complete for another reason than the filter: fixed words of the `gmail` program. */
+export const alsoLeftOut = (list: object, why: string): void => void left.set(list, [leftOutLine(list), why].filter(Boolean).join(" "));
 
 const count = (n: number, why: string) => (n > 0 ? [`${n} message${n === 1 ? "" : "s"} left out: ${why}.`] : []);
 
