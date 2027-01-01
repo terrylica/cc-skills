@@ -140,4 +140,4 @@ What no confirmation can change is refused before the owner is asked: a sender o
 
 ## Tests
 
-`scripts/sender-rules.test.ts` (the decision, the file, the real programs against a fake Gmail), `scripts/draft-confirmation.test.ts` (card, record, comparison), `hooks/mail-sender-guard.test.ts` (commands, tools, every program's format), `hooks/no-sending.test.ts` `hooks/what-got-through.test.ts` (what a review got past the first version, and the time on long input) and `hooks/written-and-checked.test.ts` (scripts written and run in one command; checking and testing a file). None can reach Google.
+`scripts/sender-rules.test.ts` (the decision, the file, the real programs against a fake Gmail), `scripts/draft-confirmation.test.ts` (card, record, comparison), `hooks/mail-sender-guard.test.ts` (commands, tools, every program's format), `hooks/no-sending.test.ts`, `hooks/named-program.test.ts` (a named program in other worktrees), `hooks/what-got-through.test.ts` (what a review got past the first version, and the time on long input) and `hooks/written-and-checked.test.ts` (scripts written and run in one command; checking and testing a file). None can reach Google.
