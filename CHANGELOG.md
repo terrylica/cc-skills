@@ -1,3 +1,23 @@
+# [36.11.0](https://github.com/terrylica/cc-skills/compare/v36.10.2...v36.11.0) (2027-01-01)
+
+
+### Features
+
+* **gmail-commander:** agents draft, the owner confirms senders ([#105](https://github.com/terrylica/cc-skills/issues/105)) ([6f99b1b](https://github.com/terrylica/cc-skills/commit/6f99b1b3d33211d116b7feb60163f0732cea459c))
+
+Real mail went out from the wrong sender although a written rule forbade it. Agents now only make drafts where a private rules file says so: the owner confirms the sender of each draft on a card, and sends by hand. Without that file almost nothing changes. It is a guard against mistakes, not a lock; what it does not see is listed in plugins/gmail-commander/docs/sender-rules.md.
+
+- With `confirm-drafts` the mail tool makes no draft without the owner's answer on a card that names sender, recipients, subject, attachments, the kind of mail and the covered people in the conversation. The answer is good for one draft and 30 minutes.
+- For a covered person and a sender outside the allowed domains the card begins with WRONG SENDER. The ordinary yes is not on it; the allowed senders come first, the exception last.
+- After a draft the stored sender, recipients and subject are compared with the confirmation, and a draft that differs is deleted again on the direct route.
+- With `no-sending` one guard for all agent programs refuses the ways to send that it knows, also in scripts, behind other programs and in files that the same command writes. Checking, formatting and testing mail code goes on.
+- Programs that may send stand in `send-program` lines, which also cover their merged versions in other worktrees.
+- The marker GMAIL-SEND-OK and the variable GMAIL_DRAFT_ADHOC_OK no longer let a command or a one-off script send or write a raw draft. On a computer without a rules file a committed, unchanged program with them runs as before.
+- On Google's connection the new setting `drafts_from` names the address that drafts come from; with `confirm-drafts` it is required.
+- New commands: `gmail check-sender`, `gmail check-sender-rules`, and `--dry-run` for drafts.
+
+Co-authored-by: Claude Opus 5.6 <noreply@anthropic.com>
+
 ## [36.10.2](https://github.com/terrylica/cc-skills/compare/v36.10.1...v36.10.2) (2026-12-31)
 
 
