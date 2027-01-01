@@ -9,12 +9,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { parseSenderRules } from "../scripts/gmail-cli/lib/sender-rules.ts";
-import { check } from "./mail-sender-guard.ts";
+import { check, filesRun } from "./mail-sender-guard.ts";
 
 const { rules } = parseSenderRules("no-sending\nconfirm-drafts\nrule club\nsender-domain club.example\nrecipient-domain club.example\n");
 const dir = mkdtempSync(join(tmpdir(), "got-through-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 const judged = async (tool: string, input: Record<string, unknown>) => {
+  await filesRun("true", dir); // starts the time for one call, as the guard does for each; otherwise one that another test left runs out here
   const r = await check({ tool, input, cwd: dir }, rules);
   return r.deny ? r.reason : "";
 };

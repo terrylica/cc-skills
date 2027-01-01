@@ -8,7 +8,7 @@
 
 import { auditLog } from "./audit.js";
 import { join } from "path";
-import { assertShown, onlyShown } from "./mail-filter.js";
+import { alsoLeftOut, assertShown, onlyShown } from "./mail-filter.js";
 import { assertReadCommand, type ReadCommand } from "./read-only.js";
 import { PRIVATE_EXIT, PRIVATE_LIST_EXIT, UNCHECKED_EXIT } from "../gmail-cli/lib/private-addresses.ts";
 
@@ -80,34 +80,50 @@ async function runGmailCli(...args: [ReadCommand, ...string[]]): Promise<{ stdou
   return { stdout, stderr, exitCode };
 }
 
+/** The `gmail` program's exit code for a list that it could not complete: what it prints is right, and it says what is missing. */
+const PARTIAL_EXIT = 8;
+
 /**
  * The results of a list. When the drop list of the account left messages out, the CLI puts them in `results` beside a
  * count; if nothing else was found, that is an error with this count, so that the bot never says that there is no mail.
+ * `why`: what the CLI says about a list that is not complete. An answer that has another form than its exit code says is an error.
  */
-function parseResults<T>(stdout: string): T[] {
+function parseResults<T>(stdout: string, partial: boolean): { results: T[]; why: string } {
   let said: unknown;
   try {
     said = JSON.parse(stdout);
   } catch {
-    return [];
+    said = undefined;
   }
-  if (Array.isArray(said)) return said;
-  const { results, left_out: left } = (said ?? {}) as { results?: T[]; left_out?: { why?: string } };
-  if (!Array.isArray(results)) return [];
+  const { complete, results, left_out: left, why } = (said && !Array.isArray(said) ? said : {}) as { complete?: boolean; results?: T[]; left_out?: { why?: string }; why?: string };
+  if (partial) {
+    if (complete !== false || !Array.isArray(results) || typeof why !== "string" || !why) throw new Error("The list is not complete, and its answer could not be read, so nothing is shown.");
+    return { results, why: [...(left?.why ? [left.why] : []), why].join(" ") };
+  }
+  if (Array.isArray(said)) return { results: said as T[], why: "" };
+  if (!Array.isArray(results)) return { results: [], why: "" };
   if (left && results.length === 0) throw new Error(`Nothing to show, but ${left.why}`);
-  return results;
+  return { results, why: "" };
 }
-/** The mail of a list that may be shown; the caller's filter (mail-filter.ts) decides last. */
-const parseEmailJson = (stdout: string, until?: number): Promise<Email[]> => onlyShown(parseResults<Email>(stdout), (m) => m.id, until);
 
-export async function fetchRecentEmails(hours: number): Promise<Email[]> {
-  const { stdout, stderr, exitCode } = await runGmailCli("search", `newer_than:${hours}h`, "-n", "50", "--json");
-  if (exitCode !== 0) {
-    auditLog("gmail.error", { exitCode, stderr: stderr.slice(0, 500) });
-    throw new Error(`Gmail CLI failed (exit ${exitCode}): ${stderr.slice(0, 200)}`);
+/**
+ * One list of the `gmail` program: the mail that may be shown, where the caller's filter (mail-filter.ts) decides last. A
+ * list that is not complete is shown with the program's own words about it, for the chat and for the model (`leftOutLine`).
+ */
+async function listOf<T extends object>(what: { log: string; error: string }, args: [ReadCommand, ...string[]], idOf: (item: T) => string, until?: number): Promise<T[]> {
+  const { stdout, stderr, exitCode } = await runGmailCli(...args, "--json");
+  if (exitCode !== 0 && exitCode !== PARTIAL_EXIT) {
+    auditLog(what.log, { exitCode, stderr: stderr.slice(0, 500) });
+    throw new Error(`${what.error} (exit ${exitCode}): ${stderr.slice(0, 200)}`);
   }
-  return parseEmailJson(stdout);
+  const { results, why } = parseResults<T>(stdout, exitCode === PARTIAL_EXIT);
+  const shown = await onlyShown(results, idOf, until);
+  if (why) alsoLeftOut(shown, why);
+  return shown;
 }
+const byId = (m: Email) => m.id;
+
+export const fetchRecentEmails = (hours: number): Promise<Email[]> => listOf({ log: "gmail.error", error: "Gmail CLI failed" }, ["search", `newer_than:${hours}h`, "-n", "50"], byId);
 
 export async function readEmail(messageId: string, until?: number): Promise<string> {
   const { stdout, exitCode } = await runGmailCli("read", messageId);
@@ -121,23 +137,9 @@ export async function readEmail(messageId: string, until?: number): Promise<stri
   return stdout;
 }
 
-export async function searchEmails(query: string, count: number = 10, until?: number): Promise<Email[]> {
-  const { stdout, stderr, exitCode } = await runGmailCli("search", query, "-n", String(count), "--json");
-  if (exitCode !== 0) {
-    auditLog("gmail.search_error", { exitCode, stderr: stderr.slice(0, 500) });
-    throw new Error(`Gmail search failed (exit ${exitCode}): ${stderr.slice(0, 200)}`);
-  }
-  return parseEmailJson(stdout, until);
-}
+export const searchEmails = (query: string, count: number = 10, until?: number): Promise<Email[]> => listOf({ log: "gmail.search_error", error: "Gmail search failed" }, ["search", query, "-n", String(count)], byId, until);
 
-export async function listInboxEmails(count: number = 10, until?: number): Promise<Email[]> {
-  const { stdout, stderr, exitCode } = await runGmailCli("list", "-n", String(count), "--json");
-  if (exitCode !== 0) {
-    auditLog("gmail.list_error", { exitCode, stderr: stderr.slice(0, 500) });
-    throw new Error(`Gmail list failed (exit ${exitCode}): ${stderr.slice(0, 200)}`);
-  }
-  return parseEmailJson(stdout, until);
-}
+export const listInboxEmails = (count: number = 10, until?: number): Promise<Email[]> => listOf({ log: "gmail.list_error", error: "Gmail list failed" }, ["list", "-n", String(count)], byId, until);
 
 export interface DraftSummary {
   draftId: string;
@@ -150,11 +152,4 @@ export interface DraftSummary {
   date: string;
 }
 
-export async function listDrafts(count: number = 10): Promise<DraftSummary[]> {
-  const { stdout, stderr, exitCode } = await runGmailCli("drafts", "-n", String(count), "--json");
-  if (exitCode !== 0) {
-    auditLog("gmail.drafts_error", { exitCode, stderr: stderr.slice(0, 500) });
-    throw new Error(`Gmail drafts failed (exit ${exitCode}): ${stderr.slice(0, 200)}`);
-  }
-  return onlyShown(parseResults<DraftSummary>(stdout), (d) => d.messageId);
-}
+export const listDrafts = (count: number = 10): Promise<DraftSummary[]> => listOf<DraftSummary>({ log: "gmail.drafts_error", error: "Gmail drafts failed" }, ["drafts", "-n", String(count)], (d) => d.messageId);

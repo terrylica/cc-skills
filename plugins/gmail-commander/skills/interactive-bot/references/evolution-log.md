@@ -4,6 +4,16 @@
 
 ---
 
+## 2027-01-01: A list that is not complete is shown with its reason
+
+**Trigger**: The bot took exit 8 of the `gmail` program, "this list may not be complete", for a failure. On Google's MCP connection one mail with a file is enough for it, so hardly any list could be shown.
+
+**Fix**: `listOf` in `scripts/lib/gmail-client.ts` takes the results and the reason of such an answer. Every list says the reason, for the model too. An answer without a reason shows nothing.
+
+**Files**: `SKILL.md`, `scripts/lib/gmail-client.ts`, `scripts/lib/mail-filter.ts`
+
+---
+
 ## 2026-12-31: The bot only reads mail
 
 **Trigger**: The bot wrote drafts without asking who the sender is, and let the model choose one.
