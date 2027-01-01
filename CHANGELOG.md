@@ -1,3 +1,19 @@
+# [36.12.0](https://github.com/terrylica/cc-skills/compare/v36.11.0...v36.12.0) (2027-01-01)
+
+
+### Features
+
+* **gmail-commander:** the bot only reads mail and takes a mail filter ([#103](https://github.com/terrylica/cc-skills/issues/103)) ([5df8b64](https://github.com/terrylica/cc-skills/commit/5df8b649197daf7420f9fa36af5934d8a6246d7c))
+
+The Telegram bot of gmail-commander could make drafts without asking who the sender is: a new mail got the mailbox's default sender, and in a free question the model could choose one. Who sends a mail is a person's decision, so the bot now only reads mail. A deployment can also have rules about which mail may be shown, and those rules do not belong in a public plugin. So buildBot takes a filter from its caller and asks it on every way from mail to the chat or to the model.
+
+- Removed: /compose, /reply, /abort, the Reply buttons, the sessions behind them, the draft counter, the model's draft tool, and the draft functions of the bot's own Gmail client.
+- Changed: a typed command or an old button of that kind gets one answer, "This bot only reads mail. Drafts are made in Gmail."; neither Gmail nor the model hears of it.
+- Added: the bot can start only the commands list, search, read and drafts of the gmail program, and a test fails when code that writes mail comes into the bot.
+- Added: buildBot({ mailFilter }), a hook that answers show, hide or unchecked for each message. It fails closed, and what it leaves out is counted in the chat.
+- Changed: one free question has one time limit (AGENT_TIMEOUT_MS), checks included, and the model is stopped at its end.
+- Unchanged: the gmail command-line program and gmail-draft.ts, and the bot's reading when no filter is given.
+
 # [36.11.0](https://github.com/terrylica/cc-skills/compare/v36.10.2...v36.11.0) (2027-01-01)
 
 
