@@ -42,7 +42,9 @@ grep -n "export async function buildBot" "$PLUGIN/scripts/bot.ts" || echo "build
 
 **Tier 1 — Deterministic**: Slash commands call the Gmail CLI directly (through `scripts/lib/gmail-client.ts`, which runs the binary named by `GMAIL_CLI_BIN`).
 
-**Tier 2 — Intelligent**: Free-text messages route through the Agent SDK (`HAIKU_MODEL`) with 3 Gmail MCP tools (list, search, read). There is no tool that writes, and the model is told to say so when it is asked for a draft.
+**Tier 2 — Intelligent**: Free-text messages route through the Agent SDK (`HAIKU_MODEL`) with 4 Gmail MCP tools (list, search, read, list drafts). There is no tool that writes.
+
+**Asked to write a mail**, the bot answers "This bot only reads mail. Drafts are made in Gmail." The code gives that answer ([`scripts/lib/writing-request.ts`](../../scripts/lib/writing-request.ts)): a plain English request never reaches the model, for any other the model calls a fifth tool and is stopped, and a mail in an answer without a look at mail is not shown. Questions about drafts that exist are answered from the mailbox. What stays up to the model: whether it takes unusual words for a request, and a text that it writes after it has looked at mail. Such a text stands in the chat only.
 
 ## Safety Controls
 
@@ -61,6 +63,7 @@ grep -n "export async function buildBot" "$PLUGIN/scripts/bot.ts" || echo "build
 | Command list and handlers                | [`scripts/lib/commands.ts`](../../scripts/lib/commands.ts)               |
 | Inline-keyboard callbacks                | [`scripts/lib/callbacks.ts`](../../scripts/lib/callbacks.ts)             |
 | Free-text routing, MCP tools             | [`scripts/lib/agent-router.ts`](../../scripts/lib/agent-router.ts)       |
+| The answer to a request to write         | [`scripts/lib/writing-request.ts`](../../scripts/lib/writing-request.ts) |
 | Email rendering, HTML escaping           | [`scripts/lib/telegram-format.ts`](../../scripts/lib/telegram-format.ts) |
 | Message chunking (4096-char limit)       | [`scripts/lib/telegram-chunk.ts`](../../scripts/lib/telegram-chunk.ts)   |
 

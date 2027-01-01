@@ -4,6 +4,16 @@
 
 ---
 
+## 2027-01-01: The code answers a request to write a mail
+
+**Trigger**: Asked to draft a mail, the model wrote one into the chat. The rule stood only in its instructions, and the text before each question told it to focus only on the request. Its mail tools were also not named as allowed, so a current Claude Code refused all of them.
+
+**Fix**: `scripts/lib/writing-request.ts` decides in code, a tool for the model ends such a question, `list_drafts` answers questions about drafts, and `allowedTools` names exactly the tools of the bot.
+
+**Files**: `SKILL.md`, `scripts/lib/agent-router.ts`, `scripts/lib/writing-request.ts`, `scripts/lib/gmail-client.ts`
+
+---
+
 ## 2026-12-31: The bot only reads mail
 
 **Trigger**: The bot wrote drafts without asking who the sender is, and let the model choose one.

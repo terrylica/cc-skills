@@ -150,11 +150,11 @@ export interface DraftSummary {
   date: string;
 }
 
-export async function listDrafts(count: number = 10): Promise<DraftSummary[]> {
+export async function listDrafts(count: number = 10, until?: number): Promise<DraftSummary[]> {
   const { stdout, stderr, exitCode } = await runGmailCli("drafts", "-n", String(count), "--json");
   if (exitCode !== 0) {
     auditLog("gmail.drafts_error", { exitCode, stderr: stderr.slice(0, 500) });
     throw new Error(`Gmail drafts failed (exit ${exitCode}): ${stderr.slice(0, 200)}`);
   }
-  return onlyShown(parseResults<DraftSummary>(stdout), (d) => d.messageId);
+  return onlyShown(parseResults<DraftSummary>(stdout), (d) => d.messageId, until);
 }
