@@ -41,6 +41,8 @@ The scope holds three values by fixed names: `GMAIL_OAUTH_CLIENT_ID`, `GMAIL_OAU
 - When the storm breaker of the vault stops the storing, the exit code is 75. Then stop, do not repeat the consent, and tell the owner.
 - When the consent was given for another mailbox, it names that address and stores nothing.
 
+**Reading only.** `gmail auth --read-only` stores a sign-in that can only read mail, and nothing when Google gave more: [`oauth-sign-in.md`](./oauth-sign-in.md#a-sign-in-that-only-reads-mail).
+
 **Two more rights.** Beside the rights for Gmail, the consent asks for `openid` and `email`. With them, Google's answer to each sign-in names the address of the account. They give no further access to the mailbox. Without them the address could not be compared on Google's MCP connection, which never says which mailbox it is.
 
 ## What a run does

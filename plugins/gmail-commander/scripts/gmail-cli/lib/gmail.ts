@@ -21,7 +21,7 @@ import type { gmail_v1 } from "@googleapis/gmail";
 import { ClosedLabels } from "./closed-labels.ts";
 import { checkOutgoing, guardedGmail, shownOf, type Rest, type ShownEnvelope } from "./sender-rules.ts";
 import { DropRules, withDropHeaders } from "./drop-rules.ts";
-import { getAuthClient } from "./auth.ts";
+import { getAuthClient, type AuthClientOptions } from "./auth.ts";
 import { getOpUuid, useSignIn } from "./config.ts";
 import { RouteCannotError, mailboxOf, openMcpMailbox } from "./google-mcp.ts";
 import { closedLabelsOf, dropsOf, readsOf, routeOf, signInOf } from "./route.ts";
@@ -237,13 +237,13 @@ export const tryDraft: (client: gmail_v1.Gmail, message: Parameters<Check>[0]) =
 };
 
 /** Create the Gmail client of the signed-in account, over the route its settings name (route.ts). */
-export async function createGmailClient(): Promise<gmail_v1.Gmail> {
+export async function createGmailClient(options: Pick<AuthClientOptions, "readOnly" | "writes"> = {}): Promise<gmail_v1.Gmail> {
   const account = getOpUuid();
   const route = routeOf(account);
   const reads = readsOf(account);
   forReader(loadPrivateAddresses(), reads); // a reader that does not fit the list stops here, before the sign-in
   useSignIn(signInOf(account));
-  const auth = await getAuthClient({ account });
+  const auth = await getAuthClient({ ...options, account });
   if (route === "google-mcp") {
     const token = async () => (await auth.getAccessToken()).token ?? "";
     return openMcpMailbox(account, token, loadPrivateAddresses()).client();

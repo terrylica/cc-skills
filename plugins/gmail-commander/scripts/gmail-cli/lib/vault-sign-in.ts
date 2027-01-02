@@ -109,6 +109,7 @@ interface GoogleTokens {
   refresh_token?: unknown;
   expires_in?: unknown;
   id_token?: unknown;
+  scope?: unknown;
 }
 /** One request to Google's token endpoint. Google's own words can repeat what was sent, so none is passed on. */
 export async function askGoogle(params: Record<string, string>): Promise<GoogleTokens> {
@@ -148,6 +149,8 @@ export interface SignedIn extends VaultValues {
   /** When the access token ends, in ms. */
   until: number;
   address: string;
+  /** The permission names in Google's answer. */
+  scope: unknown;
 }
 /** Signs in with these values. Whether it is the right mailbox, `onlyAs` decides. */
 async function signInWith(v: VaultValues, scope: string): Promise<SignedIn> {
@@ -157,7 +160,7 @@ async function signInWith(v: VaultValues, scope: string): Promise<SignedIn> {
   if (typeof tokens.access_token !== "string" || !tokens.access_token) throw new SignInError("Not signed in: Google's answer to the sign-in holds no access. Try again later.");
   const address = addressIn(tokens, v.id);
   if (!address) throw new SignInError("Not signed in: Google's answer does not say in a valid way which address the sign-in in the vault belongs to. The owner has to run `gmail auth` for this account in a terminal.", 1, true);
-  return { ...v, access: tokens.access_token, until: Date.now() + (Number(tokens.expires_in) || 0) * 1000, address };
+  return { ...v, access: tokens.access_token, until: Date.now() + (Number(tokens.expires_in) || 0) * 1000, address, scope: tokens.scope };
 }
 function onlyAs(setting: VaultSetting, got: SignedIn): SignedIn {
   if (!sameAddress(got.address, setting.address)) throw new SignInError("Not signed in: the sign-in in the vault belongs to another address than gmail-routes.json names for this account.", 1, true);
