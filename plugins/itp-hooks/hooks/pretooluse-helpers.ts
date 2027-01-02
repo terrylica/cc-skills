@@ -11,7 +11,7 @@
 
 import { AsyncLocalStorage } from "node:async_hooks";
 import { createHookLogger, type HookLogContext } from "./lib/logger.ts";
-import { trackHookError } from "./lib/hook-error-tracker.ts";
+import { rememberHookSession, trackHookError } from "./lib/hook-error-tracker.ts";
 import { validateToolInput, TOOL_SCHEMAS } from "./lib/tool-schemas.ts";
 import {
   isPlanMode,
@@ -231,6 +231,7 @@ export async function parseStdinOrAllow(
   try {
     const stdin = await Bun.stdin.text();
     const input = JSON.parse(stdin) as PreToolUseInput;
+    rememberHookSession(input);
     logger.debug("Parsed stdin", {
       hook_event: "PreToolUse",
       tool_name: input.tool_name,

@@ -263,7 +263,9 @@ export async function executeBunSubprocessAsyncWithAbortSignalCooperativeTimeout
       stdoutText: stdoutText.trim(),
       stderrText: stderrText.trim(),
       spawnFailed: shellReportedMissingProgram,
-      timedOut: false,
+      // An abort after the spawn kills the process but throws nothing: `exited` resolves with exitCode null.
+      // Without this line a timed-out tool read as one that had ended by itself and printed nothing.
+      timedOut: abortSignal.aborted && subprocess.exitCode === null,
       killedForExceedingMemoryCeiling:
         residentMemoryWatchdog?.wasKilledForExceedingMemoryCeiling() ?? false,
       observedPeakResidentMegabytes: residentMemoryWatchdog?.observedPeakResidentMegabytes() ?? 0,

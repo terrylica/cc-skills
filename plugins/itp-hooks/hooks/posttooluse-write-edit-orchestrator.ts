@@ -81,6 +81,7 @@ import { classifyTypeScriptUpgradeReminderForPostToolUseOrchestrator } from "./p
 import { classifyMarkdownHardWrapReminderForPostToolUseOrchestrator } from "./posttooluse-markdown-hard-wrap-reminder.ts";
 import { classifyLeakageTaxonomyForPostToolUseOrchestrator } from "./posttooluse-leakage-taxonomy-reminder.ts";
 import { classifyPublishingStandardReminderForPostToolUseOrchestrator } from "./publishing-standard-reminder.ts";
+import { rememberHookSession } from "./lib/hook-error-tracker.ts";
 import { recordSubhookTiming } from "./lib/orchestrator-subhook-timing.ts";
 
 // ══════════════════════════════════════════════════════════════════════════
@@ -358,6 +359,7 @@ async function runPostToolUseEditTimeOrchestratorMain(): Promise<void> {
     // Malformed stdin → silent allow (orchestrator never blocks on parse error)
     process.exit(0);
   }
+  rememberHookSession(parsedInput);
 
   // Iter-93 invariant: run ALL subhooks (no short-circuit). Use Promise.all
   // to parallelize — each subhook is internally isolated by try/catch, and

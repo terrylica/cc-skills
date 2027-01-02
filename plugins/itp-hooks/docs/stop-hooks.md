@@ -21,6 +21,12 @@ So on Stop, `additionalContext` is not a passive note: every emission keeps Clau
 
 A subhook that genuinely needs Claude to act before stopping returns `decision: "block"` with a `reason`; the orchestrator joins those reasons and emits them on stdout. Only `stop-cloudflare-sitemap-pending.ts` does so, at most a fixed number of times per deploy.
 
+## Whose errors the error summary shows
+
+`stop-hook-error-summary.ts` shows the errors that hooks recorded in `~/.claude/logs/hook-errors.jsonl` for the session named by `session_id` in its own stdin JSON. The hook that fails files its error under the `session_id` of its stdin JSON in the same way: `parseStdinOrAllow()` hands it to the tracker, and a hook that reads stdin itself calls `rememberHookSession(input)` right after parsing. The tracker never reads stdin, because a second read would leave the hook with an empty one. `hooks/hook-session-handover.test.ts` fails for a registered hook that forgets.
+
+An error without a session id (stdin that does not parse, for example) is logged with `session_id: null` and appears in no summary. Until 2027-01 the tracker fell back to the parent process id, which the system reuses, so a summary could show another session's old errors; those entries (`ppid-…`) are not shown any more.
+
 ## A Stop hook never ends work
 
 Stop fires at the end of every turn, not at the end of the session. A `run_in_background` command, a Monitor, a subagent's command and a queued pueue task are all meant to outlive the turn, so no Stop subhook may signal a process or touch the pueue queue. `hooks/stop-keeps-background-work.test.ts` runs the real orchestrator and fails if one does.

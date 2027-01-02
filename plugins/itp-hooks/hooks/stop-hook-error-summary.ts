@@ -6,16 +6,17 @@
  * outputs a summary if any errors occurred. Uses additionalContext for
  * informational, non-blocking output.
  *
- * Registration: Stop hook in ~/.claude/settings.json and hooks.json
+ * Run by stop-orchestrator.ts, which forwards the Stop payload on stdin.
  */
 
-import { getSessionErrors, getSessionId } from "./lib/hook-error-tracker.ts";
+import { getSessionErrors, sessionIdOf } from "./lib/hook-error-tracker.ts";
 
-function main(): void {
-  const sessionId = getSessionId();
-  const errorsByHook = getSessionErrors(sessionId);
+async function main(): Promise<void> {
+  // The session comes from the Stop payload. Without one there is no way to tell whose errors these are: show none.
+  const sessionId = sessionIdOf(JSON.parse(await Bun.stdin.text()));
+  const errorsByHook = sessionId === null ? null : getSessionErrors(sessionId);
 
-  if (errorsByHook.size === 0) {
+  if (errorsByHook === null || errorsByHook.size === 0) {
     // No errors this session - output empty JSON (no noise)
     console.log(JSON.stringify({}));
     return;
@@ -51,7 +52,7 @@ function main(): void {
 }
 
 try {
-  main();
+  await main();
 } catch {
   // Graceful degradation - summary failure must not block session end
   console.log(JSON.stringify({}));

@@ -17,7 +17,7 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { Glob, $ } from "bun";
-import { trackHookError } from "./lib/hook-error-tracker.ts";
+import { rememberHookSession, trackHookError } from "./lib/hook-error-tracker.ts";
 import { isEditedFilePathInsideTemporaryScratchDirectoryWhereLintingIsWastefulForThrowawayScripts } from "./lib/shared-temp-dir-edit-path-detection-iter124.ts";
 
 // ============================================================================
@@ -440,6 +440,7 @@ async function runHook(): Promise<HookResult> {
   if (!input) {
     return { exitCode: 0 };
   }
+  rememberHookSession(input);
 
   const { tool_name, tool_input } = input;
   const filePath = tool_input?.file_path || "";

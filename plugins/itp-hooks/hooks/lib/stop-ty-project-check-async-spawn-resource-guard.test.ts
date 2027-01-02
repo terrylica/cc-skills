@@ -113,8 +113,8 @@ describe("Stop-hook async spawn with resource guard", () => {
         },
       );
 
-    // Timeout should result in either timedOut=true or a non-zero exit (AbortSignal kills)
-    expect(result.timedOut || result.exitCode !== 0).toBe(true);
+    expect(result.timedOut).toBe(true);
+    expect(result.exitCode).toBe(null);
   }, 15_000);
 
   test("async spawn without guard still works", async () => {

@@ -30,7 +30,7 @@
 import { statSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, relative, resolve } from "node:path";
-import { trackHookError } from "./lib/hook-error-tracker.ts";
+import { rememberHookSession, trackHookError } from "./lib/hook-error-tracker.ts";
 import {
   contentHash,
   type FileWrapReport,
@@ -192,6 +192,7 @@ interface BashPostToolUseInput {
 
 async function main(): Promise<void> {
   const input = JSON.parse(await Bun.stdin.text()) as BashPostToolUseInput;
+  rememberHookSession(input);
   if (input.tool_name !== "Bash") return;
   const command = input.tool_input?.command ?? "";
   if (!command.trim()) return;

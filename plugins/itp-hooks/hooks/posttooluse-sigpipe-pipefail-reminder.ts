@@ -43,6 +43,7 @@
  * Detector + its fidelity evidence: lib/sigpipe-under-pipefail-detector-iter125.ts
  */
 
+import { rememberHookSession } from "./lib/hook-error-tracker.ts";
 import { trackHookError } from "./pretooluse-helpers.ts";
 import {
   detectSigpipeUnderPipefailSites,
@@ -141,6 +142,7 @@ async function main(): Promise<void> {
   } catch {
     process.exit(0); // invalid JSON → fail-open
   }
+  rememberHookSession(input);
 
   if (!["Write", "Edit"].includes(input.tool_name)) process.exit(0);
 

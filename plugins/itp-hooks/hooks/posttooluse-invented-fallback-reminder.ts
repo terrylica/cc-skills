@@ -42,7 +42,7 @@
  * Fail-open: any error or non-detection exits 0 silently.
  */
 
-import { trackHookError } from "./lib/hook-error-tracker.ts";
+import { rememberHookSession, trackHookError } from "./lib/hook-error-tracker.ts";
 import { hasFileWideEscapeHatchMarkerInContent } from "./lib/escape-hatch-marker-detection-iter107.ts";
 import {
   bashCommandWritesThrowawayScriptIntoTemporaryScratchDirectory,
@@ -231,6 +231,7 @@ async function main(): Promise<void> {
   } catch {
     process.exit(0); // invalid JSON → fail-open
   }
+  rememberHookSession(input);
 
   if (!["Bash", "Write", "Edit"].includes(input.tool_name)) process.exit(0);
 

@@ -22,7 +22,7 @@
 import { readFileSync, existsSync } from "fs";
 import { join, basename } from "path";
 import { execSync } from "child_process";
-import { trackHookError } from "./lib/hook-error-tracker.ts";
+import { rememberHookSession, trackHookError } from "./lib/hook-error-tracker.ts";
 // Iter-112: route the SETPROCTITLE-OK escape-hatch detection through the
 // iter-107 canonical helper rather than a raw `fileContent.includes()`
 // substring check. Closes the iter-111 registry-consistency gap and
@@ -734,6 +734,7 @@ async function main(): Promise<void> {
     // Invalid JSON - exit silently
     process.exit(0);
   }
+  rememberHookSession(input);
 
   const toolName = input.tool_name || "";
   let reminder: string | null = null;

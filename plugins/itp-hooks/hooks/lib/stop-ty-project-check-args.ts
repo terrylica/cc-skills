@@ -12,8 +12,11 @@
  * ty discovers the same project configuration for each.
  */
 
-/** Flags common to both checks. Deliberately contains no Python-version flag. */
-const TY_SHARED_OUTPUT_ARGS: readonly string[] = ["--output-format", "concise"];
+/**
+ * Flags common to both checks. Deliberately contains no Python-version flag. `gitlab` is JSON, read by
+ * ty-diagnostics.ts; ty 0.0.64 and 1.5.0 both have it, and `sarif`, the other JSON format, is newer.
+ */
+const TY_SHARED_OUTPUT_ARGS: readonly string[] = ["--output-format", "gitlab"];
 
 /** Stop hook: whole project; `--exit-zero` so diagnostics never fail the hook. */
 export const TY_PROJECT_CHECK_ARGS: readonly string[] = [
