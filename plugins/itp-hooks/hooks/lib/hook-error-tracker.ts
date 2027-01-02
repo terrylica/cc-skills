@@ -77,7 +77,8 @@ export interface HookErrorEntry {
   ts: string;
   hook: string;
   message: string;
-  session_id: string;
+  /** null when the hook had no session id (unparseable stdin, for example). Never shown in a summary. */
+  session_id: string | null;
 }
 
 interface ErrorCounts {
@@ -87,16 +88,29 @@ interface ErrorCounts {
 // --- Session ID ---
 
 /**
- * Derive session ID from environment or fallback.
- * Claude Code sets CLAUDE_SESSION_ID when hooks run.
- * Falls back to parent PID (groups hooks from same session).
+ * The session this hook process serves. One hook process handles one event, so one value is enough, in-process
+ * orchestrators included.
  */
-export function getSessionId(): string {
-  return (
-    process.env.CLAUDE_SESSION_ID ||
-    process.env.CLAUDE_CONVERSATION_ID ||
-    `ppid-${process.ppid}`
-  );
+let currentSessionId: string | null = null;
+
+/**
+ * Hand over the hook's parsed stdin JSON, whose `session_id` names the session for every later trackHookError().
+ * Every hook calls this right after it parses its input; `parseStdinOrAllow()` does it for its callers
+ * (hook-session-handover.test.ts fails for a registered hook that forgets).
+ *
+ * The tracker takes the parsed value and never reads stdin: a second read would leave the hook with an empty one.
+ * Until 2027-01 the session came from CLAUDE_SESSION_ID, which Claude Code does not set for hooks, or else from the
+ * parent process id, which sessions share over time, so a summary could show another session's old errors.
+ */
+export function rememberHookSession(input: unknown): void {
+  currentSessionId = sessionIdOf(input);
+}
+
+/** The non-empty string `session_id` of a hook input, or null. */
+export function sessionIdOf(input: unknown): string | null {
+  if (typeof input !== "object" || input === null) return null;
+  const id = (input as { session_id?: unknown }).session_id;
+  return typeof id === "string" && id !== "" ? id : null;
 }
 
 // --- Core ---
@@ -108,17 +122,20 @@ const ESCALATION_THRESHOLD = 3;
  *
  * @param hookName - Short identifier (e.g., "posttooluse-reminder")
  * @param message - Error message to log
- * @param sessionId - Optional session ID override (for testing)
+ * @param sessionId - Optional session ID override (for testing); default: the one handed to rememberHookSession()
  */
 export function trackHookError(
   hookName: string,
   message: string,
   sessionId?: string,
 ): void {
-  const sid = sessionId ?? getSessionId();
+  const sid = sessionId ?? currentSessionId;
 
   // 1. Always log to JSONL file
   logToFile(hookName, message, sid);
+
+  // Without a session there is no "this session" to count in: the log entry is the whole record.
+  if (sid === null) return;
 
   // 2. Increment count and check threshold
   const count = incrementCount(hookName, sid);
@@ -134,7 +151,7 @@ export function trackHookError(
 /**
  * Append error entry to JSONL log file.
  */
-function logToFile(hook: string, message: string, sessionId: string): void {
+function logToFile(hook: string, message: string, sessionId: string | null): void {
   try {
     const logDir = getLogDir();
     if (!existsSync(logDir)) {
@@ -190,12 +207,12 @@ function incrementCount(hookName: string, sessionId: string): number {
 
 /**
  * Read all errors for a given session from the JSONL log.
- * Returns entries grouped by hook name.
+ * Returns entries grouped by hook name. Entries without a session id, and old ones that carry a parent
+ * process id ("ppid-123"), match no session.
  */
 export function getSessionErrors(
-  sessionId?: string,
+  sessionId: string,
 ): Map<string, HookErrorEntry[]> {
-  const sid = sessionId ?? getSessionId();
   const result = new Map<string, HookErrorEntry[]>();
 
   try {
@@ -208,7 +225,7 @@ export function getSessionErrors(
       if (!line) continue;
       try {
         const entry: HookErrorEntry = JSON.parse(line);
-        if (entry.session_id === sid) {
+        if (entry.session_id === sessionId) {
           const existing = result.get(entry.hook) || [];
           existing.push(entry);
           result.set(entry.hook, existing);

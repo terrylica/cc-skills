@@ -44,14 +44,14 @@ describe("Stop-hook ty arguments (#157)", () => {
 
   test.skipIf(!tyAvailable)("defaults to 3.14 when nothing is pinned", () => {
     const out = checkWithPin("README", "no pin\n");
-    expect(out).toContain("All checks passed");
+    expect(out).toBe("[]");
   });
 });
 
 describe("PostToolUse per-file ty arguments (#157)", () => {
   test("never forces --python-version, and the hook builds its argv from this helper", () => {
     const argv = tyPerFileCheckArgs("/repo/pkg/mod.py");
-    expect(argv).toEqual(["ty", "check", "/repo/pkg/mod.py", "--output-format", "concise"]);
+    expect(argv).toEqual(["ty", "check", "/repo/pkg/mod.py", "--output-format", "gitlab"]);
     expect(argv).not.toContain("--python-version");
     expect(argv).not.toContain("--target-version");
     const hookSource = readFileSync(join(import.meta.dir, "..", "posttooluse-ty-type-check.ts"), "utf8");

@@ -34,7 +34,8 @@
  * is exactly "Python 3.14 default — repo pin wins" (#157).
  * Uses --exit-zero to prevent non-zero exit codes from failing the hook.
  *
- * Output: { additionalContext: "..." } for informational, non-blocking output.
+ * Output: { additionalContext: "..." } for stop-orchestrator.ts, which writes it to stderr: informational, it
+ * never blocks a turn and never enters Claude's context. A failure of ty itself is reported the same way.
  * Fail-open everywhere -- outputs {} on any error, never blocks session end.
  */
 
@@ -44,12 +45,15 @@ import {
   executeBunSubprocessAsyncWithAbortSignalCooperativeTimeoutAndConcurrentStreamDrainAndMaxBufferGuardrail,
 } from "./lib/posttooluse-subhook-async-helpers-iter95";
 import { TY_PROJECT_CHECK_ARGS } from "./lib/stop-ty-project-check-args";
+import { TY_MAX_OUTPUT_BYTES, capTyLines, readTyOutcome } from "./lib/ty-diagnostics";
 import { tyEditGateFilePathForSession } from "./lib/ty-edit-gate";
 
 // --- Constants ---
 
-const MAX_DIAGNOSTIC_LINES = 20;
-const TY_SUBPROCESS_TIMEOUT_MILLISECONDS = 15000; // 15s budget for project-wide check
+const MAX_DIAGNOSTIC_LINES = 10;
+// Below the 15 s after which stop-orchestrator.ts kills this whole hook: a kill from there would leave ty running
+// and its timeout unreported.
+const TY_SUBPROCESS_TIMEOUT_MILLISECONDS = 12000;
 
 // --- Main ---
 
@@ -109,6 +113,10 @@ async function main(): Promise<void> {
     return;
   }
 
+  // Remove this session's gate before the run, not after it: if this hook is killed meanwhile, the same slow check
+  // must not come back at the end of every later turn.
+  cleanup(gateFilePath);
+
   // Run ty check on the entire project via the guarded async spawn path
   const tyExecutionResult =
     await executeBunSubprocessAsyncWithAbortSignalCooperativeTimeoutAndConcurrentStreamDrainAndMaxBufferGuardrail(
@@ -116,6 +124,7 @@ async function main(): Promise<void> {
       {
         cwd,
         timeoutMs: TY_SUBPROCESS_TIMEOUT_MILLISECONDS,
+        maxBufferBytes: TY_MAX_OUTPUT_BYTES,
         // Incident 2026-07-31: one unguarded Stop-hook run reached 14.4 GB and was killed by
         // the kernel at 17 minutes old. Multiple concurrent sessions exiting would spawn
         // several whole-tree checks simultaneously — the exact pattern that caused 2026-07-30
@@ -125,9 +134,6 @@ async function main(): Promise<void> {
         residentMemoryGuardedToolName: "ty",
       },
     );
-
-  // Always remove this session's gate after running
-  cleanup(gateFilePath);
 
   // Handle resource-guard outcomes
   if (tyExecutionResult.skippedBecauseConcurrencySlotsBusy) {
@@ -148,60 +154,21 @@ async function main(): Promise<void> {
   }
 
   if (tyExecutionResult.timedOut) {
-    // The subprocess was aborted after 15 s. This is less severe than a memory kill but
+    // The subprocess was aborted. This is less severe than a memory kill but
     // still worth reporting to the operator.
-    console.log(JSON.stringify({ additionalContext: "[TY] Project type check timed out (15s)" }));
+    console.log(JSON.stringify({ additionalContext: `[TY] Project type check timed out (${TY_SUBPROCESS_TIMEOUT_MILLISECONDS / 1000}s)` }));
     return;
   }
 
-  // Collect output
-  const output = tyExecutionResult.stdoutText || tyExecutionResult.stderrText;
-
-  if (!output) {
-    // Clean project -- no diagnostics
+  const outcome = readTyOutcome(tyExecutionResult);
+  if (outcome.kind === "clean") {
     console.log(JSON.stringify({}));
     return;
   }
-
-  // Parse concise output
-  const lines = output.split("\n").filter((l) => l.trim() !== "");
-
-  if (lines.length === 0) {
-    console.log(JSON.stringify({}));
-    return;
-  }
-
-  const errorCount = lines.filter((l) => l.includes(": error:")).length;
-  const warningCount = lines.filter((l) => l.includes(": warning:")).length;
-
-  if (errorCount === 0 && warningCount === 0) {
-    // Output exists but no recognizable diagnostics -- skip
-    console.log(JSON.stringify({}));
-    return;
-  }
-
-  // Count unique files from concise format (file:line:col: ...)
-  const uniqueFiles = new Set<string>();
-  for (const line of lines) {
-    const match = line.match(/^([^:]+):\d+:\d+:/);
-    if (match) {
-      uniqueFiles.add(match[1]);
-    }
-  }
-  const fileCount = uniqueFiles.size;
-
-  // Truncate if needed
-  let diagnostics: string;
-  if (lines.length > MAX_DIAGNOSTIC_LINES) {
-    diagnostics =
-      lines.slice(0, MAX_DIAGNOSTIC_LINES).join("\n") +
-      `\n... (${lines.length} total, showing first ${MAX_DIAGNOSTIC_LINES})`;
-  } else {
-    diagnostics = lines.join("\n");
-  }
-
-  const summary = `[TY] Project type check: ${errorCount} error(s), ${warningCount} warning(s) across ${fileCount} file(s)\n\n${diagnostics}`;
-
+  const summary =
+    outcome.kind === "failed"
+      ? `[TY] Project type check did not run: ${outcome.reason}`
+      : `[TY] Project type check: ${outcome.counts} across ${outcome.fileCount} file(s)\n\n${capTyLines(outcome.lines, MAX_DIAGNOSTIC_LINES)}`;
   console.log(JSON.stringify({ additionalContext: summary }));
 }
 

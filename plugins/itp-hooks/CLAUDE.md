@@ -103,7 +103,7 @@ Orchestrator arc: [posttooluse-write-edit-orchestrator.md](./docs/posttooluse-wr
 | Hook                         | Purpose                                            | Spoke                          |
 | ---------------------------- | -------------------------------------------------- | ------------------------------ |
 | `stop-hook-error-summary.ts` | Summarizes session hook errors on Claude exit      | [→](./docs/stop-hooks.md)      |
-| `stop-ty-project-check.ts`   | Project-wide ty check on exit (only if .py edited) | [→](./docs/ty-type-checker.md) |
+| `stop-ty-project-check.ts`   | Project-wide ty check at turn end (if .py edited)  | [→](./docs/ty-type-checker.md) |
 
 ## Escape hatches
 
@@ -113,11 +113,10 @@ Every escape marker, its consumer hook, case and window rules and reason length:
 
 ## Environment variables (hook context)
 
-Set by Claude Code when a hook fires — hooks read them, users do not set them.
+Set by Claude Code when a hook fires — hooks read them, users do not set them. The session id is not among them: take `session_id` from the hook's stdin JSON (`CLAUDE_SESSION_ID` is not set for hooks), and hand it to the error tracker ([stop-hooks.md](./docs/stop-hooks.md)).
 
 | Variable                 | Description                                                         |
 | ------------------------ | ------------------------------------------------------------------- |
-| `CLAUDE_SESSION_ID`      | Session UUID; per-session gate files and session-scoped caches      |
 | `CLAUDE_CONVERSATION_ID` | Conversation UUID (alias surfaced by some hook events)              |
 | `CLAUDE_PROJECT_DIR`     | Project root Claude is working in; resolves `.claude/` config       |
 | `CLAUDE_HOOK_SPAWNED`    | `1` when running via a wrapper; guards against recursive invocation |

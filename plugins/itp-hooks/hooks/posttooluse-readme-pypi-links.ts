@@ -13,7 +13,7 @@
  */
 
 import { basename, dirname, resolve } from "node:path";
-import { trackHookError } from "./lib/hook-error-tracker.ts";
+import { rememberHookSession, trackHookError } from "./lib/hook-error-tracker.ts";
 import { isEditedFilePathInsideTemporaryScratchDirectoryWhereLintingIsWastefulForThrowawayScripts } from "./lib/shared-temp-dir-edit-path-detection-iter124.ts";
 
 // ============================================================================
@@ -105,6 +105,7 @@ async function runHook(): Promise<HookResult> {
   if (!input) {
     return { exitCode: 0 };
   }
+  rememberHookSession(input);
 
   const toolName = input.tool_name || "";
   const filePath = input.tool_input?.file_path || "";

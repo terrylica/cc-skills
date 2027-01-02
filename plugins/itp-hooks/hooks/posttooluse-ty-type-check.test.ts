@@ -1,5 +1,5 @@
 /**
- * Tests for posttooluse-ty-type-check.ts when ty is NOT installed.
+ * Tests for posttooluse-ty-type-check.ts when ty is NOT installed, and when it is but fails.
  *
  * Run with: bun test plugins/itp-hooks/hooks/posttooluse-ty-type-check.test.ts
  *
@@ -11,7 +11,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { executeBunSubprocessAsyncWithAbortSignalCooperativeTimeoutAndConcurrentStreamDrainAndMaxBufferGuardrail as spawnGuarded } from "./lib/posttooluse-subhook-async-helpers-iter95.ts";
@@ -66,5 +66,60 @@ describe("posttooluse ty check with ty absent", () => {
     } finally {
       process.env.PATH = savedPath;
     }
+  });
+});
+
+describe("posttooluse ty check with a stand-in ty", () => {
+  const binDir = join(fixtureDir, "bin");
+
+  /** Texts and exit codes are copied from real runs of ty 1.5.0. */
+  function installFakeTy(stdout: string, stderr: string, exitCode: number): void {
+    mkdirSync(binDir, { recursive: true });
+    writeFileSync(join(binDir, "stdout"), stdout);
+    writeFileSync(join(binDir, "stderr"), stderr);
+    writeFileSync(join(binDir, "ty"), `#!/bin/sh\ncat "${binDir}/stdout"\ncat "${binDir}/stderr" >&2\nexit ${exitCode}\n`);
+    chmodSync(join(binDir, "ty"), 0o755);
+  }
+
+  /**
+   * The message of one real hook process (a changed PATH reaches a spawned ty only that way). ty's two machine-wide
+   * slots can be busy with live sessions; the check is then skipped, so retry.
+   */
+  function messageOf(sessionId: string): string | null {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const run = Bun.spawnSync(["bun", join(import.meta.dir, "posttooluse-ty-type-check.ts")], {
+        env: { ...process.env, PATH: `${binDir}:${savedPath}`, CLAUDE_TY_EDIT_GATE_DIR: join(fixtureDir, "gates") },
+        stdin: Buffer.from(JSON.stringify({ tool_name: "Write", tool_input: { file_path: pyFile }, session_id: sessionId })),
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const out = run.stdout.toString().trim();
+      if (out !== "") return JSON.parse(out).reason;
+      Bun.sleepSync(500);
+    }
+    return null;
+  }
+
+  test("diagnostics are counted and shown", () => {
+    const report = [
+      {
+        check_name: "invalid-assignment",
+        description: 'invalid-assignment: Object of type `Literal["a"]` is not assignable to `int`',
+        severity: "major",
+        fingerprint: "77ae48826b9bcd8b",
+        location: { path: "module.py", positions: { begin: { line: 1, column: 10 }, end: { line: 1, column: 13 } } },
+      },
+    ];
+    installFakeTy(JSON.stringify(report, null, 2), "", 1);
+    expect(messageOf(`ty-fake-${process.pid}-${Date.now()}`)).toBe(
+      '[TY] 1 error(s), 0 warning(s) in module.py:\n\nmodule.py:1:10: error[invalid-assignment] Object of type `Literal["a"]` is not assignable to `int`',
+    );
+  });
+
+  test("a failure of ty itself is said once per session, not after every edit", () => {
+    installFakeTy("", "ty failed\n  Cause: /p/pyproject.toml is not a valid `pyproject.toml`\n", 2);
+    const sessionId = `ty-fake-failure-${process.pid}-${Date.now()}`;
+    expect(messageOf(sessionId)).toContain("not being type-checked: ty exited with 2: ty failed Cause: /p/pyproject.toml");
+    expect(messageOf(sessionId)).toBe(null);
   });
 });

@@ -35,6 +35,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { allow, output, parseStdinOrAllow, trackHookError } from "./pretooluse-helpers.ts";
+import { rememberHookSession } from "./lib/hook-error-tracker.ts";
 import { perUserGateDirectory } from "./lib/posttooluse-subhook-async-helpers-iter95.ts";
 import {
   type EscapeHatchMarkerDetectionConfiguration,
@@ -221,6 +222,7 @@ async function standaloneMain() {
     trackHookError("pretooluse-headless-browser-tier-reminder", `Failed to parse stdin: ${String(err)}`);
     return;
   }
+  rememberHookSession(input);
   const text = reminderFor(input);
   if (text !== null) remind(text);
 }

@@ -22,7 +22,7 @@
  */
 
 import { existsSync } from "node:fs";
-import { trackHookError } from "./lib/hook-error-tracker.ts";
+import { rememberHookSession, trackHookError } from "./lib/hook-error-tracker.ts";
 import {
   buildTableReminder,
   detectBrokenTables,
@@ -94,6 +94,7 @@ async function parseStdin(): Promise<PostToolUseInput | null> {
 async function runHook(): Promise<string | null> {
   const input = await parseStdin();
   if (!input) return null;
+  rememberHookSession(input);
 
   const filePath = input.tool_input?.file_path || "";
   if (!isMarkdownTableGuardEligibleTarget(input.tool_name, filePath)) return null;

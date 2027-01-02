@@ -1207,7 +1207,11 @@ Per [Claude Code official docs](https://code.claude.com/docs/en/hooks) and the [
 Use `trackHookError()` from `lib/hook-error-tracker.ts` instead of `console.error()`:
 
 ```typescript
-import { trackHookError } from "./lib/hook-error-tracker.ts";
+import { rememberHookSession, trackHookError } from "./lib/hook-error-tracker.ts";
+
+// Right after parsing stdin (parseStdinOrAllow() does this itself):
+const input = JSON.parse(await Bun.stdin.text());
+rememberHookSession(input);
 
 // In catch blocks that exit 0 (fail-open):
 } catch (err: unknown) {
@@ -1216,7 +1220,7 @@ import { trackHookError } from "./lib/hook-error-tracker.ts";
 }
 ```
 
-**Behavior**: Logs to `~/.claude/logs/hook-errors.jsonl` silently. On 3rd error from the same hook in a session, emits ONE stderr escalation. Session-end Stop hook provides aggregate summary.
+**Behavior**: Logs to `~/.claude/logs/hook-errors.jsonl` silently. On 3rd error from the same hook in a session, emits ONE stderr escalation. The Stop hook summarizes the session's errors at the end of a turn; an error recorded before `rememberHookSession()` has no session and is only in the log.
 
 ### Fail-Open Error Handling (Bash)
 

@@ -13,7 +13,7 @@ import {
   HOOK_ERROR_LOG_DIR_ENV,
   trackHookError,
   getSessionErrors,
-  getSessionId,
+  rememberHookSession,
   resolveHookErrorPaths,
   type HookErrorEntry,
 } from "./hook-error-tracker.ts";
@@ -254,43 +254,34 @@ describe("getSessionErrors", () => {
   });
 });
 
-describe("getSessionId", () => {
-  const origSessionId = process.env.CLAUDE_SESSION_ID;
-  const origConversationId = process.env.CLAUDE_CONVERSATION_ID;
-
+describe("the session comes from the hook's input", () => {
+  beforeEach(enterThrowawayDirs);
   afterEach(() => {
-    // Restore original values
-    if (origSessionId !== undefined) {
-      process.env.CLAUDE_SESSION_ID = origSessionId;
-    } else {
-      delete process.env.CLAUDE_SESSION_ID;
+    rememberHookSession(null);
+    leaveThrowawayDirs();
+  });
+
+  const loggedSessions = () =>
+    readFileSync(TEST_LOG_FILE, "utf8").trim().split("\n").map((line) => (JSON.parse(line) as HookErrorEntry).session_id);
+
+  it("files errors under the session_id that was handed over", () => {
+    rememberHookSession({ session_id: "session-abc", tool_name: "Write" });
+    trackHookError("some-hook", "broke");
+
+    expect(loggedSessions()).toEqual(["session-abc"]);
+    expect(getSessionErrors("session-abc").size).toBe(1);
+  });
+
+  it("records an error without a session as null, never escalates it, and shows it to nobody", () => {
+    const spy = spyOn(console, "error").mockImplementation(() => {});
+    for (const input of [null, "text", {}, { session_id: "" }, { session_id: 7 }]) {
+      rememberHookSession(input);
+      trackHookError("some-hook", "broke");
     }
-    if (origConversationId !== undefined) {
-      process.env.CLAUDE_CONVERSATION_ID = origConversationId;
-    } else {
-      delete process.env.CLAUDE_CONVERSATION_ID;
-    }
-  });
 
-  it("prefers CLAUDE_SESSION_ID when set", () => {
-    process.env.CLAUDE_SESSION_ID = "session-abc";
-    process.env.CLAUDE_CONVERSATION_ID = "conv-xyz";
-
-    expect(getSessionId()).toBe("session-abc");
-  });
-
-  it("falls back to CLAUDE_CONVERSATION_ID", () => {
-    delete process.env.CLAUDE_SESSION_ID;
-    process.env.CLAUDE_CONVERSATION_ID = "conv-xyz";
-
-    expect(getSessionId()).toBe("conv-xyz");
-  });
-
-  it("falls back to ppid-based ID when no env vars set", () => {
-    delete process.env.CLAUDE_SESSION_ID;
-    delete process.env.CLAUDE_CONVERSATION_ID;
-
-    const result = getSessionId();
-    expect(result).toStartWith("ppid-");
+    expect(loggedSessions()).toEqual([null, null, null, null, null]);
+    expect(spy).not.toHaveBeenCalled();
+    spy.mockRestore();
+    expect(getSessionErrors("session-abc").size).toBe(0);
   });
 });

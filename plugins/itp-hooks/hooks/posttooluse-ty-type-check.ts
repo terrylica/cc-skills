@@ -9,7 +9,7 @@
  * Python version: no --python-version is passed, so the repository's own pin
  * wins exactly as in the Stop check (ty.toml -> requires-python -> active env ->
  * ty's 3.14 default; argv SSoT in lib/stop-ty-project-check-args.ts, #157).
- * Uses --output-format concise for one-line diagnostics. If ty is not
+ * Reads ty's JSON report (lib/ty-diagnostics.ts). If ty is not
  * installed, surfaces a once-per-session install reminder via the iter-95
  * shared helper. Tracks .py edits via a per-session gate file
  * (lib/ty-edit-gate.ts) for the Stop hook (stop-ty-project-check.ts).
@@ -45,17 +45,35 @@ import {
 import { truncateHookOutputToStayBelowClaudeFileSpilloverThreshold } from "./lib/shared-truncation-helper-iter106.ts";
 import {
   executeBunSubprocessAsyncWithAbortSignalCooperativeTimeoutAndConcurrentStreamDrainAndMaxBufferGuardrail,
+  tryAtomicallyClaimOncePerSessionGenericReminderGateFileForReminderByName,
   tryAtomicallyClaimOncePerSessionInstallReminderGateFileForToolByName,
 } from "./lib/posttooluse-subhook-async-helpers-iter95.ts";
 // Iter-124: skip linting/type-checking throwaway scripts edited in temp dirs.
 import { isEditedFilePathInsideTemporaryScratchDirectoryWhereLintingIsWastefulForThrowawayScripts } from "./lib/shared-temp-dir-edit-path-detection-iter124.ts";
 import { tyPerFileCheckArgs } from "./lib/stop-ty-project-check-args.ts";
+import { TY_MAX_OUTPUT_BYTES, capTyLines, readTyOutcome } from "./lib/ty-diagnostics.ts";
 import { tyEditGateFilePathForSession } from "./lib/ty-edit-gate.ts";
 
 // --- Constants ---
 
 const MAX_TYPE_CHECK_DIAGNOSTIC_LINES_BEFORE_TRUNCATION = 30;
 const TY_SUBPROCESS_COOPERATIVE_TIMEOUT_MILLISECONDS = 4000;
+
+/**
+ * ty itself failed, so the edit was NOT checked. Said once per session: the cause (a broken configuration file, a
+ * project too large for the time limit) stays, and would otherwise be repeated after every Python edit.
+ */
+function buildTyFailureDecisionOncePerSession(
+  sessionId: string | undefined,
+  reason: string,
+): PostToolUseSubhookDecision {
+  if (!tryAtomicallyClaimOncePerSessionGenericReminderGateFileForReminderByName("ty-failure", sessionId || "unknown")) {
+    return POSTTOOLUSE_SUBHOOK_NOOP_DECISION;
+  }
+  return buildPostToolUseAdditionalContextDecision(
+    `[TY] Python files are not being type-checked: ${reason}. Silence after an edit does not mean "no errors". Shown once per session.`,
+  );
+}
 
 function touchPythonEditGateFileForStopHookHandoffSwallowingAllFilesystemErrors(
   payloadSessionId: unknown,
@@ -105,6 +123,7 @@ export async function classifyTyPythonTypeCheckOnEditedFileForPostToolUseOrchest
         tyPerFileCheckArgs(filePath),
         {
           timeoutMs: TY_SUBPROCESS_COOPERATIVE_TIMEOUT_MILLISECONDS,
+          maxBufferBytes: TY_MAX_OUTPUT_BYTES,
           // Incident 2026-07-30: four concurrent `ty` reached 73 GB and froze the
           // machine (jetsam named ty as largestProcess; iTerm2 was 1.5 GB). The
           // timeout above did not help — those processes were 7-9 s old and already
@@ -133,8 +152,6 @@ ty is 60x faster than mypy (4.7ms incremental) — fast enough to run on every e
       );
     }
 
-    if (tyExecutionResult.timedOut) return POSTTOOLUSE_SUBHOOK_NOOP_DECISION;
-
     // Slots busy => another session is already type-checking. Advisory check, skip quietly.
     if (tyExecutionResult.skippedBecauseConcurrencySlotsBusy) {
       return POSTTOOLUSE_SUBHOOK_NOOP_DECISION;
@@ -160,34 +177,16 @@ that triggered it upstream at https://github.com/astral-sh/ty/issues`,
       );
     }
 
-    if (tyExecutionResult.exitCode === 2 || tyExecutionResult.exitCode === 101) {
-      return POSTTOOLUSE_SUBHOOK_NOOP_DECISION;
-    }
-    if (tyExecutionResult.exitCode === 0) {
-      return POSTTOOLUSE_SUBHOOK_NOOP_DECISION;
-    }
-
-    const tyOutputTextForOperator = tyExecutionResult.stdoutText || tyExecutionResult.stderrText;
-    if (!tyOutputTextForOperator) return POSTTOOLUSE_SUBHOOK_NOOP_DECISION;
-
-    const diagnosticLines = tyOutputTextForOperator.split("\n").filter((l) => l.trim() !== "");
-    const tyErrorDiagnosticCount = diagnosticLines.filter((l) => l.includes(": error:")).length;
-    const tyWarningDiagnosticCount = diagnosticLines.filter((l) => l.includes(": warning:")).length;
-    const editedFileBaseName = basename(filePath);
-
-    let renderedDiagnostics: string;
-    if (diagnosticLines.length > MAX_TYPE_CHECK_DIAGNOSTIC_LINES_BEFORE_TRUNCATION) {
-      renderedDiagnostics =
-        diagnosticLines.slice(0, MAX_TYPE_CHECK_DIAGNOSTIC_LINES_BEFORE_TRUNCATION).join("\n") +
-        `\n... (${diagnosticLines.length} total diagnostics, showing first ${MAX_TYPE_CHECK_DIAGNOSTIC_LINES_BEFORE_TRUNCATION})`;
-    } else {
-      renderedDiagnostics = diagnosticLines.join("\n");
+    if (tyExecutionResult.timedOut) {
+      return buildTyFailureDecisionOncePerSession(
+        input.session_id,
+        `ty did not finish within ${TY_SUBPROCESS_COOPERATIVE_TIMEOUT_MILLISECONDS / 1000} s`,
+      );
     }
 
-    const diagnosticSummaryLine =
-      tyErrorDiagnosticCount > 0
-        ? `[TY] ${tyErrorDiagnosticCount} error(s), ${tyWarningDiagnosticCount} warning(s) in ${editedFileBaseName}`
-        : `[TY] ${tyWarningDiagnosticCount} warning(s) in ${editedFileBaseName}`;
+    const outcome = readTyOutcome(tyExecutionResult);
+    if (outcome.kind === "clean") return POSTTOOLUSE_SUBHOOK_NOOP_DECISION;
+    if (outcome.kind === "failed") return buildTyFailureDecisionOncePerSession(input.session_id, outcome.reason);
 
     // Iter-105: defense-in-depth against Claude's 10K-character hook-output
     // file-spillover threshold. The classifier's own per-line truncation
@@ -196,7 +195,10 @@ that triggered it upstream at https://github.com/astral-sh/ty/issues`,
     // still overflow. The canonical helper provides the absolute guarantee.
     return buildPostToolUseAdditionalContextDecision(
       truncateHookOutputToStayBelowClaudeFileSpilloverThreshold(
-        `${diagnosticSummaryLine}:\n\n${renderedDiagnostics}`,
+        `[TY] ${outcome.counts} in ${basename(filePath)}:\n\n${capTyLines(
+          outcome.lines,
+          MAX_TYPE_CHECK_DIAGNOSTIC_LINES_BEFORE_TRUNCATION,
+        )}`,
       ),
     );
   } catch {
