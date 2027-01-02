@@ -4,6 +4,16 @@
 
 ---
 
+## 2027-01-02: The caller says where Claude starts
+
+**Trigger**: A deployment ran in `/`. Claude Code lists its working folder at every start, also without tools and settings, so it walked the whole disk, and macOS asked the person at the screen for access to the data of other apps.
+
+**Fix**: `buildBot({ claudeStart })` gives the working folder and all variables of each Claude. It is asked before each start; when it throws, none starts. Without it nothing changes.
+
+**Files**: `scripts/lib/claude-start.ts`, `scripts/lib/agent-router.ts`, `scripts/lib/commands.ts`, `scripts/bot.ts`
+
+---
+
 ## 2027-01-01: The code answers a request to write a mail
 
 **Trigger**: Asked to draft a mail, the model wrote one into the chat. The rule stood only in its instructions, and the text before each question told it to focus only on the request. Its mail tools were also not named as allowed, so a current Claude Code refused all of them.

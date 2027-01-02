@@ -11,6 +11,7 @@ import { registerCommands, setCommandMenu } from "./lib/commands.js";
 import { registerCallbacks } from "./lib/callbacks.js";
 import { loadBotState } from "./lib/state.js";
 import { auditLog } from "./lib/audit.js";
+import { setClaudeStart, type ClaudeStart } from "./lib/claude-start.js";
 import { setMailFilter, type MailFilter } from "./lib/mail-filter.js";
 import { handleAgentQuery } from "./lib/agent-router.js";
 import { acquireLock, releaseLock } from "./lib/session-guard.js";
@@ -37,10 +38,12 @@ const PID_FILE = "/tmp/gmail-commander-bot.pid";
  * the periodic timers. Those belong to whoever owns the process lifecycle.
  *
  * `mailFilter` is a rule of the caller about the mail (lib/mail-filter.ts). It is given back, so that a caller can prove
- * that this version of the plugin knows it: an older one ignores the argument and gives nothing back.
+ * that this version of the plugin knows it: an older one ignores the argument and gives nothing back. `claudeStart` says
+ * in which folder and with which variables each Claude starts (lib/claude-start.ts), and is given back for the same reason.
  */
-export async function buildBot({ mailFilter }: { mailFilter?: MailFilter } = {}) {
+export async function buildBot({ mailFilter, claudeStart }: { mailFilter?: MailFilter; claudeStart?: ClaudeStart } = {}) {
   setMailFilter(mailFilter);
+  setClaudeStart(claudeStart);
   const config = loadBotCredentials();
   const bot = createTelegramBot(config);
   const state = loadBotState();
@@ -67,7 +70,7 @@ export async function buildBot({ mailFilter }: { mailFilter?: MailFilter } = {})
     console.error(`Command menu registration failed (non-fatal, commands still work): ${msg}`);
   }
 
-  return { bot, state, config, mailFilter };
+  return { bot, state, config, mailFilter, claudeStart };
 }
 
 async function main() {
