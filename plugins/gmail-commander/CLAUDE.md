@@ -64,7 +64,7 @@ SSoT: `BOT_COMMANDS` in [`scripts/lib/commands.ts`](./scripts/lib/commands.ts).
 
 ## Canonical Gmail draft builder + guard
 
-**Every Gmail draft create/replace goes through `scripts/gmail-draft.ts`** — enforced by the PreToolUse(Bash) hook `hooks/gmail-draft-guard.sh`, which BLOCKS ad-hoc drafts-API writes (no escape for a raw write; read-only GET fetches pass).
+**Every Gmail draft create/replace goes through `scripts/gmail-draft.ts`** — enforced by the PreToolUse(Bash) hook `hooks/gmail-draft-guard.sh`, which BLOCKS ad-hoc drafts-API writes (no escape for a raw write; read-only GET fetches pass, and so does one fixed `curl` form to a local helper that an administrator [put on a list](./docs/draft-integrity-guards.md#approved-sockets-a-local-helper-that-an-administrator-vouches-for-2027-01-02)).
 
 → **Six layers now stand between a composed message and a draft** (builder enforcement, mojibake detection, a builder test gate, a post-write read-back, one draft per thread, and no earlier version lingering). What each is _observed_ to do, how two of them were caught silently not working, and the both-directions checks to re-run after touching any of them: [`docs/draft-integrity-guards.md`](./docs/draft-integrity-guards.md).
 

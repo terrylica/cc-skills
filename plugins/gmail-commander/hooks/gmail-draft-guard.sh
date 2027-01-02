@@ -293,6 +293,10 @@ if grep -qE "$ENDPOINT_RE" <<<"$CMD"; then
   # A guard that blocks reads while permitting writes is worse than no guard: it teaches people to
   # reach for the escape hatch by reflex, and then it is not there when it matters.
   if grep -qiE "$METHOD_RE" <<<"$CMD" || grep -qE "$IMPLICIT_POST_RE" <<<"$CMD"; then
+    # The one way through: a call in one fixed form to a local helper that an administrator put on a list in /etc.
+    # Asked only here, where the answer is otherwise no. It starts in its own folder because bun obeys a bunfig.toml
+    # in the folder where it starts, and an agent can write one in its own.
+    if (cd "$(dirname "${BASH_SOURCE[0]}")/lib" && bun draft-sockets.ts) <<<"$INPUT" >/dev/null 2>&1; then exit 0; fi
     emit_adhoc_block_message
     exit 2
   fi
