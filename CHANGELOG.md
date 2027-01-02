@@ -1,3 +1,18 @@
+# [36.13.0](https://github.com/terrylica/cc-skills/compare/v36.12.1...v36.13.0) (2027-01-02)
+
+
+### Features
+
+* **gmail-commander:** a sign-in that may only read mail ([#109](https://github.com/terrylica/cc-skills/issues/109)) ([1d4a9f2](https://github.com/terrylica/cc-skills/commit/1d4a9f24c3c490f2d61d80bb389aae1c1f59405e))
+
+The normal sign-in of the gmail program may read mail and make drafts, and Google's permission for drafts also covers sending. A program that only reads, such as one on a server, should not hold that. So the program can now make a sign-in that only reads, and it can say what a stored sign-in may really do, in Google's words and not in those of a file.
+
+- Added: `gmail auth --read-only` asks Google for reading mail alone. When Google's answer names anything more, or does not name reading, nothing is stored. It never replaces a stored sign-in that may do more.
+- Added: `gmail auth --show-permissions [--json]` prints the permission names that Google gives for the stored sign-in. It opens no consent, changes nothing and prints nothing of the sign-in.
+- Changed: with a sign-in that only reads, every command that makes, changes or deletes a draft stops with one plain sentence before Gmail is asked.
+- Documented: withdrawing one sign-in at Google ends every sign-in of the same Google Cloud project for that mailbox, also on other computers. So never withdraw one to tidy up.
+- Unchanged: everything for whoever does not use the new options.
+
 ## [36.12.1](https://github.com/terrylica/cc-skills/compare/v36.12.0...v36.12.1) (2027-01-02)
 
 
