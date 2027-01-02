@@ -846,7 +846,7 @@ $GMAIL_CLI draft \
 # 3. ALWAYS present the review link + From address to user
 ```
 
-**Note:** After creating drafts, users need to re-authenticate if they previously only had read access. The CLI will prompt for OAuth consent to add the `gmail.compose` scope.
+**A sign-in that only reads mail** makes no draft: the command ends with "This sign-in only reads mail, so it cannot make, change or delete a draft." Tell the owner; do not look for another account or sign-in. See [Read-only sign-in](#read-only-sign-in).
 
 ## Gmail Search Syntax
 
@@ -943,6 +943,10 @@ To force a fresh 1Password lookup (e.g., after rotating OAuth app credentials):
 ```bash
 rm ~/.claude/tools/gmail-tokens/<uuid>.app-credentials.json
 ```
+
+### Read-only sign-in
+
+For a program that only reads mail, such as one on a server. The owner runs `gmail auth --read-only` at a terminal, under an account name of its own: it asks Google for `gmail.readonly` alone and stores nothing that may do more. `gmail auth --show-permissions [--json]` prints the permission names that Google gives for the stored sign-in, opens no consent and prints no token; an agent may run it. Never withdraw a sign-in at Google to tidy up, because that ends every sign-in of the same Google Cloud project for the mailbox, on other computers too. Details and sources: [`docs/oauth-sign-in.md`](../../docs/oauth-sign-in.md#a-sign-in-that-only-reads-mail).
 
 ### Diagnosing `invalid_grant`
 

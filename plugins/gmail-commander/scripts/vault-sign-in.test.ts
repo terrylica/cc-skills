@@ -355,9 +355,9 @@ describe("the setting", () => {
 
 describe("gmail auth, with a person at a terminal", () => {
   /** Runs it on a terminal and plays the browser: Google's page answers with this code. */
-  const auth = async (more: Record<string, string> = {}, answer = "code=the-code") => {
+  const auth = async (more: Record<string, string> = {}, answer = "code=the-code", flags: string[] = []) => {
     let screen = "";
-    const p = Bun.spawn(command([CLI, "auth"]), { cwd: root, env: env(more), terminal: { cols: 200, rows: 50, data: (_t, data) => void (screen += Buffer.from(data).toString("utf-8")) } });
+    const p = Bun.spawn(command([CLI, "auth", ...flags]), { cwd: root, env: env(more), terminal: { cols: 200, rows: 50, data: (_t, data) => void (screen += Buffer.from(data).toString("utf-8")) } });
     let ended = false;
     void p.exited.then(() => (ended = true));
     let page: URL | undefined;
@@ -400,6 +400,39 @@ describe("gmail auth, with a person at a terminal", () => {
     expect([ask.get("access_type"), ask.get("prompt"), ask.get("client_id"), ask.get("login_hint")]).toEqual(["offline", "consent", ID, ME]);
     for (const scope of ["openid", "email", "https://www.googleapis.com/auth/gmail.readonly", "https://www.googleapis.com/auth/gmail.compose"]) expect(ask.get("scope")!.split(" ")).toContain(scope);
     expect(notes("google").map((n) => n.asked.refresh_token ?? n.asked.code)).toEqual(["the-code", NEW]);
+  });
+  const READ = "https://www.googleapis.com/auth/gmail.readonly";
+  const COMPOSE = "https://www.googleapis.com/auth/gmail.compose";
+  const ADDRESS = "openid https://www.googleapis.com/auth/userinfo.email";
+  test("--read-only asks for reading alone, stores that and proves it", async () => {
+    scopes({ "mail-one": {} });
+    google({ "the-code": token(ME, { refresh_token: NEW, scope: `${READ} ${ADDRESS}` }), [NEW]: token(ME, { scope: `${ADDRESS} ${READ}` }) });
+    const r = await auth(withClient(), undefined, ["--read-only"]);
+    expect([r.code, r.screen.includes(`is ${ME}`), calls()]).toEqual([0, true, "list set run"]);
+    expect(r.page!.searchParams.get("scope")!.split(" ").toSorted()).toEqual(["email", READ, "openid"].toSorted());
+    expect([r.page!.searchParams.has("include_granted_scopes"), r.page!.searchParams.get("prompt")]).toEqual([false, "consent"]);
+    expect(stored().GMAIL_OAUTH_REFRESH_TOKEN).toBe(NEW);
+  });
+  test("--read-only stores nothing when Google gives more", async () => {
+    scopes({ "mail-one": {} });
+    google({ "the-code": token(ME, { refresh_token: NEW, scope: `${READ} ${COMPOSE} ${ADDRESS}` }) });
+    const r = await auth(withClient(), undefined, ["--read-only"]);
+    expect([r.code, r.screen.includes(COMPOSE), r.screen.includes("Nothing was stored"), calls(), stored()]).toEqual([1, true, true, "list", {}]);
+  });
+  test("--read-only leaves a stored sign-in that may do more, and opens nothing", async () => {
+    google({ [REFRESH]: token(ME, { scope: `${READ} ${COMPOSE}` }) });
+    const r = await auth({}, undefined, ["--read-only"]);
+    expect([r.code, r.page, r.screen.includes("left as it is"), calls(), stored()]).toEqual([1, undefined, true, "list run", VALUES]);
+  });
+  test("--show-permissions prints what Google names, without a terminal and with one question to the vault", async () => {
+    google({ [REFRESH]: token(ME, { scope: `${READ} ${ADDRESS}` }) });
+    const r = await run([CLI, "auth", "--show-permissions", "--json"]);
+    expect([r.code, JSON.parse(r.stdout), calls(), g.requests]).toEqual([0, { permissions: [READ, ...ADDRESS.split(" ")], reads_only: true }, "run", []]);
+  });
+  test.each([["the CLI", [CLI, "draft", "--to", "you@example.com", "--subject", "s", "--body", "b"]], ["the builder", ["gmail-draft.ts", "--account", "home", "--body", join(root, "body.md"), "--from", ME, "--to", "you@example.com", "--subject", "s"]]] as Array<[string, string[]]>)("with a sign-in that only reads, %s makes no draft and asks Gmail nothing", async (_name, args) => {
+    google({ [REFRESH]: token(ME, { scope: `${READ} ${ADDRESS}` }) });
+    const r = await run(args);
+    expect([r.code, r.stderr.trim(), g.requests]).toEqual([1, "This sign-in only reads mail, so it cannot make, change or delete a draft.", []]);
   });
   test("a stored sign-in that works is only proven", async () => {
     const r = await auth();

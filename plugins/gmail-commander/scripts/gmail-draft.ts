@@ -171,6 +171,7 @@ import {
   type ThreadSource,
 } from "./gmail-cli/lib/private-addresses.ts";
 import { getTokenPath } from "./gmail-cli/lib/config.ts";
+import { assertMayWrite } from "./gmail-cli/lib/permissions.ts";
 import { RouteCannotError, oldDraftStays, openMcpMailbox, type McpMailbox } from "./gmail-cli/lib/google-mcp.ts";
 import { ClosedLabels } from "./gmail-cli/lib/closed-labels.ts";
 import { AddressError, addressesAsked, entriesOf } from "./gmail-cli/lib/addresses.ts";
@@ -400,9 +401,10 @@ export async function loadDraftParts(
 
 const TOKENS_DIR = `${process.env.HOME}/.claude/tools/gmail-tokens`;
 
-export async function accessToken(account: string, waitMs = 15_000): Promise<string> {
+export async function accessToken(account: string, waitMs = 15_000, writes = false): Promise<string> {
   assertSafeStart();
   const tok = await Bun.file(getTokenPath(account)).json();
+  if (writes) assertMayWrite(tok.scope);
   const app = await Bun.file(`${TOKENS_DIR}/${account}.app-credentials.json`).json().catch(() => ({}));
   const clientId = tok.client_id ?? app.client_id;
   const clientSecret = tok.client_secret ?? app.client_secret;
@@ -455,12 +457,14 @@ const labelAnswers = (call: Call) => ({
   },
 });
 
-/** Sign in to an account and reach it over the route its settings name (gmail-cli/lib/route.ts). */
-export async function connect(account: string, list: PrivateAddresses | null): Promise<Connection> {
+/** Sign in to an account and reach it over the route its settings name (gmail-cli/lib/route.ts). With `writes` a sign-in that only reads mail stops here. */
+export async function connect(account: string, list: PrivateAddresses | null, writes = false): Promise<Connection> {
   const route = routeOf(account); // before the sign-in, so that a broken setting sends nothing
   const reads = readsOf(account);
   forReader(list, reads); // the same for a reader that does not fit the list
-  const at = (await vaultSignIn(account))?.access ?? (await accessToken(signInOf(account)));
+  const fromVault = await vaultSignIn(account);
+  if (fromVault && writes) assertMayWrite(fromVault.scope);
+  const at = fromVault?.access ?? (await accessToken(signInOf(account), undefined, writes));
   if (route === "google-mcp") {
     const mailbox = openMcpMailbox(account, async () => at, list);
     return { call: (path, method, body) => mailbox.rest(path, method, body), source: mailbox.source, mailbox };
@@ -1624,7 +1628,7 @@ if (import.meta.main) {
     console.error((e as Error).message);
     process.exit(PRIVATE_LIST_EXIT);
   }
-  const { call, source, mailbox } = await connect(args.account, privateList);
+  const { call, source, mailbox } = await connect(args.account, privateList, true);
   privateList = forReader(privateList, source.reads);
   const checks = screeningRun(); // one time budget for every check of this run
   const screenThreads = (refs: MessageRef[]) => privateThreadsOrThrow(source, refs, privateList, checks);

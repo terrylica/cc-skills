@@ -54,6 +54,7 @@ SSoT: `BOT_COMMANDS` in [`scripts/lib/commands.ts`](./scripts/lib/commands.ts).
 
 - An account signs in from its two sign-in files or from the owner's vault (`sign_in_from`), never from both. The CLI refreshes an expired access token itself.
 - **Consent is for a person at a terminal.** Without a saved sign-in the CLI exits 1 and names the `gmail auth` command for Orca's floating terminal. Never loop over accounts to see which ones work, and never set `GMAIL_ALLOW_BROWSER_CONSENT` for an agent.
+- **Reading only:** `gmail auth --read-only` makes a sign-in that cannot draft or send, and `gmail auth --show-permissions` prints what Google says a stored one may do: [`docs/oauth-sign-in.md`](./docs/oauth-sign-in.md#a-sign-in-that-only-reads-mail).
 - "Not signed in", or `invalid_grant`: tell the owner. The files, the causes, a host without 1Password and a rotated client: [`docs/oauth-sign-in.md`](./docs/oauth-sign-in.md). The vault: [`docs/vault-sign-in.md`](./docs/vault-sign-in.md).
 
 ## Environment Variables
@@ -136,7 +137,7 @@ From 2027-02-01 Google's terms require AI agents to use Google's Gmail MCP serve
 
 **For every agent that uses the tools:**
 
-- Never run `gmail approve` or `gmail auth` for the owner, and never answer Google's approval question.
+- Never run `gmail approve` or `gmail auth` for the owner (`gmail auth --show-permissions` is allowed), and never answer Google's approval question.
 - No variable switches a protection off (labels, private addresses, drop list, folders): what the standard files close stays closed. The file that `GMAIL_ROUTES_FILE` names can choose an account's route and daily limit, and can close more.
 - Requests on `google-mcp` are dear (5,000 a day by default, a search counts 10).
 - On `google-mcp` drafts are only ever made, never changed or deleted.

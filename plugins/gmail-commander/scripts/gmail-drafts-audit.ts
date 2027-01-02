@@ -94,7 +94,7 @@ if (import.meta.main) {
   let drafts: DraftMeta[];
   let connection: Connection;
   try {
-    connection = await connect(args.account, privateList);
+    connection = await connect(args.account, privateList, args.prune);
   } catch (e) {
     console.error((e as Error).message);
     process.exit(e instanceof SignInError ? e.exitCode : 1);

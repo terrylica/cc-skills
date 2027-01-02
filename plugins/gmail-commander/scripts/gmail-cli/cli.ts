@@ -29,10 +29,13 @@ import {
   incompleteOf,
   threadSourceOf,
   authorizeVault,
+  grantedPermissions,
+  WIDER_STAYS,
   getOpUuid,
 } from "./lib/index.ts";
 import { vaultOf } from "./lib/route.ts";
 import { SignInError } from "./lib/sign-in-error.ts";
+import { assertReadsOnly, readsOnly } from "./lib/permissions.ts";
 import { addressesAsked } from "./lib/addresses.ts";
 import { SENDER_EXIT, SenderError, checkSenderRules, envelopeLines, judgeAsked } from "./lib/sender-rules.ts";
 import { ArgumentError, atMost, readArguments, type Flag } from "./lib/arguments.ts";
@@ -140,6 +143,10 @@ USAGE:
 
 COMMANDS:
   auth              Complete browser consent for GMAIL_OP_UUID (or confirm its token works)
+                    --read-only: a sign-in that can only read mail. It asks Google for
+                    gmail.readonly alone and stores nothing that may do more
+                    --show-permissions: only print the permission names that Google gives
+                    for the stored sign-in. It opens no consent and changes nothing
   approve [query]   Show Google's question whether an agent may read this mail, to a
                     person at a terminal, and pass on their answer. Only for accounts
                     on Google's connection; see APPROVAL
@@ -382,11 +389,13 @@ const FLAGS: Record<string, Flag> = {
   cc: { value: "the recipients in copy" },
   bcc: { value: "the hidden recipients" },
   "dry-run": {},
+  "read-only": {},
+  "show-permissions": {},
 };
 const DRAFT = ["to", "from", "subject", "body", "body-file", "attach", "reply-to", "dry-run"];
 /** How many words follow a command, and which flags it uses beside --json and --help. Anything else would be ignored, so it is refused. */
 const COMMANDS: Record<string, { words: number; flags: string[] }> = {
-  auth: { words: 0, flags: [] },
+  auth: { words: 0, flags: ["read-only", "show-permissions"] },
   approve: { words: Number.POSITIVE_INFINITY, flags: [] },
   list: { words: 0, flags: ["number", "label"] },
   // Words without quotes around them are one search.
@@ -425,6 +434,7 @@ function commandLine(argv: string[]) {
   const useless = values.given.find((name) => name !== "json" && !uses.flags.includes(name));
   if (useless) throw new ArgumentError(`--${useless} does nothing for "${command}"${uses.flags.length > 0 ? `, which takes --${uses.flags.join(", --")}` : ""}`);
   atMost(uses.words, args);
+  if (values.has("read-only") && values.has("show-permissions")) throw new ArgumentError("--read-only and --show-permissions do not go together");
   const number = values.one("number") ?? "10";
   if (!/^[1-9]\d*$/.test(number)) throw new ArgumentError(`--number needs a whole number from 1 up, not ${JSON.stringify(number)}`);
   return { command, args, values, maxResults: Number(number), asJson: values.has("json") };
@@ -471,8 +481,16 @@ async function main() {
   }
 
   try {
+    const readOnly = values.has("read-only");
+    if (values.has("show-permissions")) {
+      const permissions = await grantedPermissions();
+      const reads = readsOnly(permissions);
+      if (asJson) printJson({ permissions, reads_only: reads });
+      else console.log([...permissions, reads ? "This sign-in only reads mail." : "This sign-in may do more than read mail."].join("\n"));
+      return;
+    }
     if (command === "auth" && vaultOf(getOpUuid())) {
-      const address = await authorizeVault(getOpUuid());
+      const address = await authorizeVault(getOpUuid(), readOnly);
       console.log(`Authorized: GMAIL_OP_UUID=${getOpUuid()} is ${address}. The sign-in is in the vault, and nothing of it is on the disk.`);
       return;
     }
@@ -492,7 +510,9 @@ async function main() {
       // The sender of a reply is found from the answered message; createDraft judges it then.
       if (from || !values.has("reply-to")) judgeAsked(recipients, from ? addressesAsked("--from", from) : []);
     }
-    const client = await createGmailClient();
+    const client = await createGmailClient({ readOnly, writes: ["draft", "draft-update", "draft-delete"].includes(command) });
+    // A sign-in that was there before, or the new one as it is stored: what counts is what Google says now.
+    if (readOnly) assertReadsOnly((await grantedPermissions()).join(" "), WIDER_STAYS);
 
     switch (command) {
       case "auth": {
