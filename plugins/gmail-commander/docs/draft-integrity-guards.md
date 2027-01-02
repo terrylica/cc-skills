@@ -42,10 +42,46 @@ unwraps paragraphs and emits `multipart/alternative` with a `text/html` part.
 - Detection is deliberately **coarse** — any `POST|PUT|PATCH` token in a drafts-API command
   blocks. A precise regex was defeated by quote-escaping variants; a rare false positive is a
   loud pointer to the right tool, not damage.
-- Read-only `GET` passes. There is no escape for a raw write (since 2026-12-31); `GMAIL_DRAFT_ADHOC_OK=1` only opens a local build of the builder. A program of yours that writes drafts itself runs only when the owner named it in a `send-program` line ([sender-rules](./sender-rules.md)); on a computer without that file a committed, unchanged one still runs with the variable.
+- Read-only `GET` passes. There is no escape for a raw write (since 2026-12-31), and one way through for a helper on this computer, [below](#approved-sockets-a-local-helper-that-an-administrator-vouches-for-2027-01-02); `GMAIL_DRAFT_ADHOC_OK=1` only opens a local build of the builder. A program of yours that writes drafts itself runs only when the owner named it in a `send-program` line ([sender-rules](./sender-rules.md)); on a computer without that file a committed, unchanged one still runs with the variable.
 - **Fails open** on parse errors — advisory infrastructure must never wedge a session.
 
 A copy of the builder other than the installed marketplace one is refused when its path and one of `--account`, `--body` or `--from` stand anywhere in one call, also when both are only text. For text, use the Edit or Write tool or leave the options out. Known limits, not refused: an option in quotes, and the bare script name after a change into its folder.
+
+#### Approved sockets: a local helper that an administrator vouches for (2027-01-02)
+
+On some computers an administrator runs a local helper that holds the mailbox sign-in, only creates and changes drafts, refuses to send, and checks the sender itself. Agents reach it with `curl --unix-socket`. Layer 1 lets that one call through when the socket is on a list, and nothing else. Without a list nothing changes.
+
+**The list** is `/etc/gmail-commander/draft-sockets.txt`: one absolute socket path per line, made of letters, digits and `_ . / : @ % + , = -`. Blank lines and lines that begin with `#` are ignored.
+
+```text
+# the draft helper
+/run/example-drafts.sock
+```
+
+It counts only when the file and its folder belong to root and neither the group nor others can write them (file 644, folder 755), neither is a link, and the file is an ordinary one of at most 64 KB. In every other case, and with one line that is not understood, the guard answers as if there were no list. No variable and no option moves the path, because an agent could set it. On macOS the rights are the ordinary ones; an access control list that root added is not seen.
+
+**The command** is one `curl` and nothing around it:
+
+```bash
+curl -sS --unix-socket /run/example-drafts.sock -X POST http://localhost/gmail/v1/users/me/drafts --json @draft.json
+curl -sS --unix-socket /run/example-drafts.sock -X PUT http://localhost/gmail/v1/users/me/drafts/<id> -H "Content-Type: application/json" -d @draft.json
+```
+
+| Part   | Exactly                                                                                                                                        |
+| ------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| socket | `--unix-socket <path>`, equal to a line of the list, character by character                                                                    |
+| create | `-X POST` with `http://localhost/gmail/v1/users/me/drafts`                                                                                     |
+| change | `-X PUT` with the same address and `/<id>` (letters, digits, `-`, `_`)                                                                         |
+| body   | `--json @<file>` without a header, or `-d @<file>` or `--data-binary @<file>` with `-H "Content-Type: application/json"`; never standard input |
+| output | `-s` or `-sS`, or neither                                                                                                                      |
+
+Each option stands once, in any order, as a word of its own, plain or quoted as a whole, with spaces between the words. Everything else is decided by the rule above, as if there were no list: a second command or address, a pipe, redirect, variable, glob, backslash, line break or comment, any other option, `/send`, `DELETE`, and an assignment or program in front. Name the file with the characters above; inside quotes it can hold spaces.
+
+**The administrator vouches for the helper.** The plugin no longer checks these drafts: not the sender, the format, the read-back or an earlier version that lingers. So the helper must refuse to send and must check the sender itself. Put its socket in a folder where only the helper and root can write, or another program can take its place.
+
+**The sender rules stand above the list.** [`mail-sender-guard.ts`](./sender-rules.md) judges the same call by itself and does not know the list. Without a rules file it lets the call through. With `confirm-drafts` it refuses every such draft. `no-sending` refuses what sends, not a draft, so alone it lets the call through. A `rule` for certain people refuses it when it finds one of them in the body file.
+
+**Not seen:** a `.curlrc` in the home folder, which curl reads by itself and which can add options, and what the helper does with the call. The code is [`hooks/lib/draft-sockets.ts`](../hooks/lib/draft-sockets.ts): it compares the whole text with this form and never works out what a command does. Keep it that way. Tests, both directions: `hooks/draft-sockets.test.ts`.
 
 ### Layer 2 — mojibake detector
 
