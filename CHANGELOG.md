@@ -1,3 +1,19 @@
+## [36.12.1](https://github.com/terrylica/cc-skills/compare/v36.12.0...v36.12.1) (2027-01-02)
+
+
+### Bug Fixes
+
+* **gmail-commander:** the bot answers questions again and says in code that it only reads ([#107](https://github.com/terrylica/cc-skills/issues/107)) ([2ad1ea4](https://github.com/terrylica/cc-skills/commit/2ad1ea4265b437cafe338cb965b1c1b38f00dc95))
+
+The Telegram bot of gmail-commander did not answer questions in free words: a current Claude Code refuses tools that the caller does not name, so the model could not look at any mail and said that it needs permission. In the other direction, when asked to write a mail, it could put a whole mail into the chat instead of its documented answer, because that rule stood only in the prompt. Both are now decided in code. The bot still only reads mail.
+
+- Fixed: questions in free words work again. The bot names exactly its own five tools, four that read and one that says that writing is not possible; the caller's mail filter applies to each as before.
+- Fixed: a plain request to write a mail gets the fixed sentence, "This bot only reads mail. Drafts are made in Gmail.", without asking the model.
+- Added: for other wordings the model has a tool that gives the same sentence and stops it, and the answer is checked once more before it goes to the chat.
+- Added: the model can list drafts, so "which drafts do I have?" gets a real answer.
+- Changed: text goes to the chat only after the bot has decided that the answer is not a written mail.
+- Tests: two tests no longer depend on the settings or the timers of whoever runs them.
+
 # [36.12.0](https://github.com/terrylica/cc-skills/compare/v36.11.0...v36.12.0) (2027-01-01)
 
 
