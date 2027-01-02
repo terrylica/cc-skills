@@ -1,3 +1,12 @@
+## [36.13.1](https://github.com/terrylica/cc-skills/compare/v36.13.0...v36.13.1) (2027-01-02)
+
+
+### Bug Fixes
+
+* **gmail-commander:** the bot can start Claude in a folder of its own ([#110](https://github.com/terrylica/cc-skills/issues/110)) ([dc6ffc2](https://github.com/terrylica/cc-skills/commit/dc6ffc243a5c64e63c550da17e5775c60799a0a8))
+
+buildBot takes an optional claudeStart: the program that runs the bot says in which folder, and with which variables, each Claude starts. Claude Code lists its whole working folder at every start, so a background service that runs in `/` walked the disk and macOS asked for access at the screen. Without the argument nothing changes.
+
 # [36.13.0](https://github.com/terrylica/cc-skills/compare/v36.12.1...v36.13.0) (2027-01-02)
 
 
