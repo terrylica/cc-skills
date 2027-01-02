@@ -10,6 +10,7 @@ import { query } from "@anthropic-ai/claude-agent-sdk";
 import { Bot, InlineKeyboard } from "grammy";
 import type { BotState } from "./state.js";
 import { listInboxEmails, searchEmails, readEmail, fetchRecentEmails, listDrafts } from "./gmail-client.js";
+import { claudeOptions } from "./claude-start.js";
 import { leftOutLine } from "./mail-filter.js";
 import { READ_ONLY_MESSAGE } from "./read-only.js";
 import { escapeHtml, formatEmailList, formatDigestHtml, formatEmailReadView } from "./telegram-format.js";
@@ -324,9 +325,7 @@ export function registerCommands(
       const result = query({
         prompt,
         options: {
-          // See agent-router.ts: a bundled SDK cannot find its own vendored CLI, so point it at an
-          // explicit binary when CLAUDE_BIN is set (the mca tenant sets it). Harmless when unset.
-          ...(process.env.CLAUDE_BIN ? { pathToClaudeCodeExecutable: process.env.CLAUDE_BIN } : {}),
+          ...claudeOptions(),
           model: model as "haiku",
           maxTurns: 1,
           persistSession: false,

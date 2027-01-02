@@ -14,6 +14,7 @@ import { z } from "zod";
 import type { Context } from "grammy";
 import type { BotState } from "./state.js";
 import { listDrafts, listInboxEmails, searchEmails, readEmail } from "./gmail-client.js";
+import { claudeOptions } from "./claude-start.js";
 import { assertQuestion, leftOutLine } from "./mail-filter.js";
 import { READ_ONLY_MESSAGE } from "./read-only.js";
 import { asksToWrite, looksWritten, WRITING_TOOL, WRITING_TOOL_DESCRIPTION } from "./writing-request.js";
@@ -216,13 +217,7 @@ export async function handleAgentQuery(
       const result = ask({
         prompt,
         options: {
-          // When this module is BUNDLED (the Restate gmail-commander tenant inlines it with
-          // `bun build`), the SDK can no longer locate its own vendored CLI: it resolves that path
-          // relative to its package directory, which does not survive bundling to a single file
-          // elsewhere. The symptom is a bare "claude code process exited with code 1" even though
-          // `claude -p` works perfectly from the same shell with the same env — measured on mca.
-          // Pointing the SDK at an explicit binary is the supported escape hatch.
-          ...(process.env.CLAUDE_BIN ? { pathToClaudeCodeExecutable: process.env.CLAUDE_BIN } : {}),
+          ...claudeOptions(),
           abortController: stop,
           model: model as "haiku",
           maxTurns: 3,
