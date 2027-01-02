@@ -296,6 +296,7 @@ export function hasFileWideEscapeHatchMarkerInContent(
     EscapeHatchMarkerDetectionConfiguration,
     | "markerNameTokenIncludingSuffix"
     | "requireMinimumReasonCharacterCountAfterColonOrZeroForOptional"
+    | "caseSensitivityMode"
   >,
 ): boolean {
   const markerRegex = buildEscapeHatchMarkerRegexForConfiguration({

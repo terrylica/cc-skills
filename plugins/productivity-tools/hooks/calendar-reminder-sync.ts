@@ -141,26 +141,26 @@ set dueDate to date "${escAppleScript(event.startDate)}"
 
 tell application "Reminders"
     set defaultList to default list
-    make new reminder in defaultList with properties {name:"${esc(event.summary)}", due date:dueDate, body:"${esc(event.location)}${event.location && event.notes ? "\\n" : ""}${esc(event.notes)}"}
+    make new reminder in defaultList with properties {name:"${escAppleScript(event.summary)}", due date:dueDate, body:"${escAppleScript(event.location)}${event.location && event.notes ? "\\n" : ""}${escAppleScript(event.notes)}"}
 end tell
 
-set earlyDate to date "${esc(event.startDate)}"
+set earlyDate to date "${escAppleScript(event.startDate)}"
 set earlyDate to earlyDate - 1 * days
 
 tell application "Reminders"
     set defaultList to default list
-    make new reminder in defaultList with properties {name:"TOMORROW: ${esc(event.summary)}", due date:earlyDate, body:"Event tomorrow! ${esc(event.location)}"}
+    make new reminder in defaultList with properties {name:"TOMORROW: ${escAppleScript(event.summary)}", due date:earlyDate, body:"Event tomorrow! ${escAppleScript(event.location)}"}
 end tell
 
-set morningDate to date "${esc(event.startDate)}"
+set morningDate to date "${escAppleScript(event.startDate)}"
 set time of morningDate to 9 * hours
 
 tell application "Reminders"
     set defaultList to default list
-    make new reminder in defaultList with properties {name:"TODAY: ${esc(event.summary)}", due date:morningDate, body:"Today at ${esc(event.startDate)}! ${esc(event.location)}"}
+    make new reminder in defaultList with properties {name:"TODAY: ${escAppleScript(event.summary)}", due date:morningDate, body:"Today at ${escAppleScript(event.startDate)}! ${escAppleScript(event.location)}"}
 end tell
 
-return "Created 3 reminders for: ${esc(event.summary)}"
+return "Created 3 reminders for: ${escAppleScript(event.summary)}"
 '`;
 }
 
